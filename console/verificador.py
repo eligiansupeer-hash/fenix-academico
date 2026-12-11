@@ -465,17 +465,22 @@ class Verificador(tk.Tk):
     def _panel_izquierdo(self, paned: ttk.Panedwindow) -> None:
         caja = ttk.Frame(paned)
         paned.add(caja, weight=1)
+        caja.rowconfigure(1, weight=1)
+        caja.columnconfigure(0, weight=1)
 
         cabecera = ttk.Frame(caja, padding=(0, 0, 0, 4))
-        cabecera.pack(fill="x")
+        cabecera.grid(row=0, column=0, sticky="ew")
         ttk.Label(cabecera, text="LO QUE PRODUJO EL PARSER", style="Sec.TLabel").pack(
             anchor="w"
         )
 
         marco = ttk.Frame(caja)
-        marco.pack(fill="both", expand=True)
+        marco.grid(row=1, column=0, sticky="nsew")
         self._marco_arbol = marco
         self._construir_editor_cita(caja)
+        ttk.Separator(caja, orient="horizontal").grid(
+            row=3, column=0, sticky="ew", pady=(4, 0)
+        )
         self.lienzo = tk.Canvas(marco, bg=BG, highlightthickness=0, width=640)
         barra = ttk.Scrollbar(marco, orient="vertical", command=self.lienzo.yview)
         self.lienzo.configure(yscrollcommand=barra.set)
@@ -589,6 +594,8 @@ class Verificador(tk.Tk):
             anchor="w",
             font=("DejaVu Sans", 8),
         ).pack(fill="x", pady=(2, 0))
+        self.editor_cita.grid(row=2, column=0, sticky="ew")
+        self.editor_cita.grid_remove()
 
     def _panel_derecho(self, paned: ttk.Panedwindow) -> None:
         caja = ttk.Frame(paned)
@@ -1452,9 +1459,7 @@ class Verificador(tk.Tk):
         if estado is None:
             return
         if not self.editor_cita.winfo_manager():
-            self.editor_cita.pack(
-                side="bottom", fill="x", before=self._marco_arbol
-            )
+            self.editor_cita.grid()
         cita = estado["cita"]
         pagina = cita.get("pagina")
         titulo = estado["cruda"][:140]
@@ -1533,7 +1538,7 @@ class Verificador(tk.Tk):
             self._aplicar_editor_cita(silencioso=True)
         self.cita_activa = None
         if self.editor_cita.winfo_manager():
-            self.editor_cita.pack_forget()
+            self.editor_cita.grid_remove()
 
     def _subtitulo(self, texto: str, sangria: int) -> None:
         tk.Label(
