@@ -78,11 +78,16 @@ def test_citas_con_alcance_y_pagina():
     assert all(c["fuente_id"] == "F01" for c in r["citas"])
 
 
-def test_citas_de_unidad_quedan_vinculadas_a_un_punto():
+def test_citas_de_unidad_no_se_inventan_un_punto():
+    """La bibliografía de unidad no pertenece a ningún punto por parecido."""
     r = _parseado()
     de_unidad = [c for c in r["citas"] if c["alcance"] == "UNIDAD"]
-    assert all(c["punto"] is not None for c in de_unidad)
+    assert de_unidad
+    assert all(c["alcance_mapeo"] == "unidad" for c in de_unidad)
+    assert all(c["punto"] is None and c["puntos"] == [] for c in de_unidad)
     assert all(c["unidad"] == 1 for c in de_unidad)
+    assert r["unidades"][0]["bibliografia_unidad"]
+    assert all(p["bibliografia"] == [] for p in r["unidades"][0]["puntos"])
 
 
 def test_apellido_con_particula():

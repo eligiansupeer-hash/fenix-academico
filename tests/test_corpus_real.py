@@ -73,3 +73,31 @@ def test_contabilidad_captura_cuerpo_en_prosa():
     r = parsear(_paginas("contabilidad"), "F01")
     con_cuerpo = [u for u in r["unidades"] if len(u["cuerpo"]) > 100]
     assert len(con_cuerpo) >= 4
+
+
+def test_derecho_bibliografia_general_no_de_la_ultima_bolilla():
+    r = parsear(_paginas("derecho"), "F01")
+    assert len(r["citas"]) == 56
+    assert [c for c in r["citas"] if c["alcance_mapeo"] == "general"] == r["citas"]
+    assert not any(c["alcance_mapeo"] == "unidad" for c in r["citas"])
+    assert all(c["unidad"] == 0 for c in r["citas"])
+    assert r["tiene_general"] is True
+    assert len(r["bibliografia_general"]) == 56
+    assert all(u["bibliografia_unidad"] == [] for u in r["unidades"])
+    puntos = [p for u in r["unidades"] for p in u["puntos"]]
+    assert puntos
+    assert all(p["fuente_bibliografia"] == "general" for p in puntos)
+    assert not any(p["fuente_bibliografia"] == "ninguna" for p in puntos)
+    assert not any(p["sin_bibliografia"] for p in puntos)
+
+
+def test_contabilidad_bibliografia_sigue_siendo_de_unidad():
+    r = parsear(_paginas("contabilidad"), "F01")
+    assert len(r["citas"]) == 14
+    assert all(c["alcance_mapeo"] == "unidad" for c in r["citas"])
+    assert r["tiene_general"] is False
+    assert r["bibliografia_general"] == []
+    puntos = [p for u in r["unidades"] for p in u["puntos"]]
+    assert puntos
+    assert all(p["fuente_bibliografia"] == "unidad" for p in puntos)
+    assert not any(p["sin_bibliografia"] for p in puntos)

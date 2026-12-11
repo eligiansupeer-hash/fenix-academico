@@ -54,7 +54,51 @@
           "fuente_id": { "type": "string" },
           "pagina": { "type": "integer", "minimum": 1 },
           "texto_exacto": { "type": "string", "minLength": 12 },
-          "verificada": { "type": "boolean" }
+          "verificada": { "type": "boolean" },
+          "alcance": { "enum": ["UNIDAD", "GENERAL", "INLINE"] },
+          "alcance_mapeo": { "enum": ["punto", "unidad", "general"] },
+          "punto": { "type": ["string", "null"] },
+          "puntos": { "type": "array", "items": { "type": "string" } },
+          "punto_sugerido": { "type": ["string", "null"] },
+          "afinidad": { "type": "number", "minimum": 0 }
+        }
+      }
+    },
+    "bibliografia_general": { "type": "array", "items": { "type": "string" } },
+    "tiene_general": { "type": "boolean" },
+    "unidades": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["numero", "etiqueta", "titulo", "pagina", "puntos"],
+        "properties": {
+          "numero": { "type": "integer", "minimum": 1 },
+          "etiqueta": { "type": "string" },
+          "titulo": { "type": "string" },
+          "pagina": { "type": "integer", "minimum": 1 },
+          "implicita": { "type": "boolean" },
+          "cuerpo": { "type": "string" },
+          "bibliografia_unidad": { "type": "array", "items": { "type": "string" } },
+          "puntos": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["codigo", "titulo", "pagina"],
+              "properties": {
+                "codigo": { "type": "string" },
+                "titulo": { "type": "string" },
+                "pagina": { "type": "integer", "minimum": 1 },
+                "contenido": { "type": "string" },
+                "conceptos": { "type": "array", "items": { "type": "string" } },
+                "subpuntos": { "type": "array", "items": { "type": "object" } },
+                "bibliografia": { "type": "array", "items": { "type": "string" } },
+                "fuente_bibliografia": {
+                  "enum": ["punto", "unidad", "general", "ninguna"]
+                },
+                "sin_bibliografia": { "type": "boolean" }
+              }
+            }
+          }
         }
       }
     },

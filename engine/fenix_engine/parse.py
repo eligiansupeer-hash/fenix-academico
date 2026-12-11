@@ -124,6 +124,17 @@ _BIB_GENERAL = re.compile(
     r"\s*:?\s*$",
     re.IGNORECASE,
 )
+# Rótulo SIN calificador, en mayúsculas: es candidato a bibliografía general.
+# En minúsculas/Altas mixtas ("Bibliografía:") es la bibliografía de la unidad.
+_BIB_SOLA = re.compile(
+    r"^(?:BIBLIOGRAF[IÍ]A|REFERENCIAS\s+BIBLIOGR[AÁ]FICAS)\s*:?$"
+)
+_BIB_GENERAL_TITULOS = {
+    "general",
+    "de la catedra",
+    "del programa",
+    "general de la catedra",
+}
 _BIB_UNIDAD = re.compile(
     r"^\s*(?:•|\-|\*|\d+[\.\)])?\s*(?:BIBLIOGRAF[IÍ]A(?:\s+DE\s+LA\s+UNIDAD|\s+ESPEC[IÍ]FICA"
     r"|\s+DEL\s+M[OÓ]DULO|\s+DE\s+LA\s+BOLILLA)?|LECTURAS\s+RECOMENDADAS"
@@ -131,6 +142,17 @@ _BIB_UNIDAD = re.compile(
     r"|FUENTES\s+DE\s+INFORMACI[OÓ]N)\s*:?\s*(.*)$",
     re.IGNORECASE,
 )
+# Marcador explícito de punto dentro de la bibliografía: la línea es SOLO códigos
+# ("1.1.", "1.1. y 1.2.", "Punto 1.2", "Para 1.2", "Corresponde a 1.1").
+_CODIGO_PUNTO = r"\d{1,2}(?:\.\d{1,2}){1,3}\.?"
+_MARCADOR_PUNTOS = re.compile(
+    r"^\s*(?:(?:punto|puntos|para|corresponde\s+a|corresponden\s+a|correspondiente\s+a"
+    r"|bibliograf[ií]a\s+(?:del?\s+)?punto)\s*:?\s*)?"
+    r"(?P<codes>" + _CODIGO_PUNTO + r"(?:\s*(?:,|;|y|e|/|&|–|—|-|\ba\b)\s*" + _CODIGO_PUNTO + r")*)"
+    r"\s*$",
+    re.IGNORECASE,
+)
+_CODIGO_EN_MARCADOR = re.compile(r"\d{1,2}(?:\.\d{1,2}){1,3}")
 _SUB_OBLIGATORIA = re.compile(
     r"\b(OBLIGATORIA|TRONCAL|DOCTRINA\s+CENTRAL|FUNDAMENTAL|B[AÁ]SICA|ESPEC[IÍ]FICA)\b",
     re.IGNORECASE,
@@ -235,8 +257,14 @@ class Cita:
     anio: int | None
     paginas: tuple[int | None, int | None]
     alcance: str
-    global_ref: bool = False
+    # Alcance declarado por el documento: "punto" | "unidad" | "general".
+    alcance_mapeo: str = "unidad"
+    puntos: list[str] = field(default_factory=list)
+    # Señal informativa del reconciliador. NO es asignación: el punto real sale
+    # de los marcadores explícitos de la bibliografía.
+    punto_sugerido: str | None = None
     afinidad: float = 0.0
+    global_ref: bool = False
     confianza: str = "alta"
 
 
@@ -247,6 +275,41 @@ class Cita:
 
 def colapsar(texto: str) -> str:
     return _ESPACIOS.sub(" ", texto).strip()
+
+
+_PUNTUACION_FINAL = " .;:!?…,–—-"
+
+
+def limpiar_titulo(linea: str) -> str:
+    """Título de un ítem: la línea COMPLETA, sin la puntuación final.
+
+    No corta en ".", ";" ni ":" internos. "Concepto de Datos. Constantes y
+    variables." es el título completo, no "Concepto de Datos".
+    """
+    return colapsar(linea).rstrip(_PUNTUACION_FINAL)
+
+
+def titulo_de_item(texto: str) -> str:
+    """Título de un punto a partir del texto del ítem (sin el código)."""
+    return limpiar_titulo(colapsar(texto))
+
+
+def es_titulo_general(linea: str) -> bool:
+    """Calificador suelto de bibliografía general: GENERAL, DE LA CÁTEDRA..."""
+    return normalizar(linea).strip(" .:") in _BIB_GENERAL_TITULOS
+
+
+def es_encabezado_unidad(linea: str, familia_letras: bool) -> bool:
+    """¿La línea abre una unidad? (mismo criterio que el FSM, sin side effects)."""
+    m = _MACRO.fullmatch(linea)
+    if m:
+        tipo = m.group(1).upper()
+        titulo = limpiar_titulo(m.group(3))
+        if tipo not in ("PARTE", "SECCIÓN", "CAPÍTULO") or (
+            titulo and titulo[0].isupper() and len(titulo) >= 3
+        ):
+            return True
+    return bool(familia_letras and _LETRA_UNIDAD.fullmatch(linea))
 
 
 def termina_oracion(linea: str) -> bool:
@@ -312,7 +375,15 @@ def _titulo_de_cita(cruda: str, apellido: str, anio: int | None) -> str:
     return re.sub(r"[.,;\s\-—]+$", "", trabajo).lstrip()
 
 
-def _leer_cita(linea: str, alcance: str, unidad: int, punto: str | None) -> Cita | None:
+def _leer_cita(
+    linea: str,
+    alcance: str,
+    unidad: int,
+    punto: str | None,
+    *,
+    alcance_mapeo: str | None = None,
+    puntos: list[str] | None = None,
+) -> Cita | None:
     limpia = linea.strip().lstrip("-•*").strip()
     if len(limpia) < 10:
         return None
@@ -341,6 +412,14 @@ def _leer_cita(linea: str, alcance: str, unidad: int, punto: str | None) -> Cita
     rango = _RANGO_PAGINAS.search(limpia)
     desde = int(rango.group(1)) if rango else None
     hasta = (int(rango.group(2)) if rango and rango.group(2) else desde) if rango else None
+    if puntos is None:
+        puntos = [punto] if punto else []
+    elif puntos:
+        punto = puntos[0]
+    else:
+        punto = None
+    if alcance_mapeo is None:
+        alcance_mapeo = "general" if alcance == "GENERAL" else ("punto" if punto else "unidad")
     return Cita(
         id=_cita_id(apellido, anio, titulo),
         fuente_id="",
@@ -353,6 +432,8 @@ def _leer_cita(linea: str, alcance: str, unidad: int, punto: str | None) -> Cita
         anio=anio,
         paginas=(desde, hasta),
         alcance=alcance,
+        alcance_mapeo=alcance_mapeo,
+        puntos=list(puntos),
     )
 
 
@@ -427,6 +508,40 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         and sum(1 for _, linea in lineas if _LETRA_UNIDAD.fullmatch(linea.strip())) >= 3
     )
 
+    def bibliografia_sola_es_general(idx: int) -> bool:
+        """Desambigua un rótulo "BIBLIOGRAFÍA" suelto (a veces partido por el PDF).
+
+        1. Si en las 2 líneas siguientes aparece un calificador general
+           ("GENERAL", "DE LA CÁTEDRA"...), es general.
+        2. Si aparece un rótulo calificado de unidad ("Bibliografía Obligatoria"),
+           es de unidad.
+        3. Respaldo: si no queda ningún encabezado de unidad en el resto del
+           documento, también es general.
+        """
+        siguientes = [texto.strip() for _, texto in lineas[idx + 1 :] if texto.strip()][:2]
+        for siguiente in siguientes:
+            if _BIB_GENERAL.fullmatch(siguiente) or es_titulo_general(siguiente):
+                return True
+            if _BIB_UNIDAD.fullmatch(siguiente) or _MARCADOR_PUNTOS.fullmatch(siguiente):
+                return False
+        if not any(
+            es_encabezado_unidad(texto.strip(), familia_letras)
+            for _, texto in lineas[:idx]
+        ):
+            # Sin unidad previa no hay "general" que desambiguar: se mantiene
+            # como bibliografía de unidad (comportamiento histórico).
+            return False
+        return not any(
+            es_encabezado_unidad(texto.strip(), familia_letras)
+            for _, texto in lineas[idx + 1 :]
+        )
+
+    bib_general_idx = {
+        idx
+        for idx, (_, texto) in enumerate(lineas)
+        if _BIB_SOLA.fullmatch(texto.strip()) and bibliografia_sola_es_general(idx)
+    }
+
     unidades: list[Unidad] = []
     citas: list[Cita] = []
     rechazadas: list[dict] = []
@@ -449,6 +564,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     bib_pagina = 1
     bib_alcance = "UNIDAD"
     bib_unidad = 0
+    bib_puntos: list[str] = []
 
     def volcar_bib() -> None:
         nonlocal bib_buffer
@@ -463,7 +579,20 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         if not tiene_anio and not parece:
             rechazadas.append({"pagina": bib_pagina, "cruda": bloque, "motivo": "no_es_cita"})
             return
-        cita = _leer_cita(bloque, bib_alcance, bib_unidad, None)
+        if bib_alcance == "GENERAL":
+            alcance_mapeo, puntos = "general", []
+        elif bib_puntos:
+            alcance_mapeo, puntos = "punto", list(bib_puntos)
+        else:
+            alcance_mapeo, puntos = "unidad", []
+        cita = _leer_cita(
+            bloque,
+            bib_alcance,
+            bib_unidad,
+            puntos[0] if puntos else None,
+            alcance_mapeo=alcance_mapeo,
+            puntos=puntos,
+        )
         if cita is None:
             rechazadas.append({"pagina": bib_pagina, "cruda": bloque, "motivo": "no_es_cita"})
             return
@@ -471,7 +600,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         cita.confianza = "alta" if tiene_anio else "baja"
         citas.append(cita)
 
-    for pagina, cruda in lineas:
+    for idx, (pagina, cruda) in enumerate(lineas):
         linea = cruda.strip()
         pagina_actual = pagina
 
@@ -479,6 +608,16 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         if _BIB_GENERAL.fullmatch(linea):
             estado = "BIB_GENERAL"
             punto = None
+            bib_puntos = []
+            continue
+
+        # 1.5 Rótulo suelto (posible rótulo partido por la extracción del PDF).
+        if _BIB_SOLA.fullmatch(linea):
+            if bib_buffer:
+                volcar_bib()
+            estado = "BIB_GENERAL" if idx in bib_general_idx else "BIB_UNIDAD"
+            punto = None
+            bib_puntos = []
             continue
 
         # 2. Macro-contenedor
@@ -488,7 +627,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         if m:
             tipo = m.group(1).upper()
             token = m.group(2)
-            titulo = colapsar(m.group(3))
+            titulo = limpiar_titulo(m.group(3))
             # PARTE / SECCIÓN / CAPÍTULO son contenedores débiles: aparecen en reglamentos
             # y resoluciones. Solo valen como unidad si traen título propio.
             if tipo in ("PARTE", "SECCIÓN", "CAPÍTULO") and not (
@@ -501,6 +640,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 estilo = tipo
                 unidad = nueva_unidad(numero, etiqueta, titulo, pagina)
                 punto = None
+                bib_puntos = []
                 estado = "CABECERA_UNIDAD"
                 continue
 
@@ -508,10 +648,11 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         if familia_letras:
             ml = _LETRA_UNIDAD.fullmatch(linea)
             if ml and len(ml.group(2)) < 100:
-                letra, titulo = ml.group(1), colapsar(ml.group(2))
+                letra, titulo = ml.group(1), limpiar_titulo(ml.group(2))
                 numero = a_entero(letra, len(unidades) + 1)
                 unidad = nueva_unidad(numero, f"SECCIÓN {letra}", titulo, pagina)
                 punto = None
+                bib_puntos = []
                 estado = "CONTENIDOS"
                 cerro_oracion = True
                 estilo = "SECCIONES_LETRADAS"
@@ -521,6 +662,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         mb = _BIB_UNIDAD.fullmatch(linea)
         if mb and estado != "BIB_GENERAL":
             estado = "BIB_UNIDAD"
+            bib_puntos = []
             continue
 
         # 3.5 Bloque CONTENIDOS
@@ -542,9 +684,20 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
 
         # 4. Sub-encabezados de bibliografía
         if estado in ("BIB_UNIDAD", "BIB_GENERAL"):
+            if estado == "BIB_GENERAL" and es_titulo_general(linea):
+                continue
             if len(linea) < 65 and not _DETECTOR_CITA.search(linea):
                 if _SUB_COMPLEMENTARIA.search(linea) or _SUB_OBLIGATORIA.search(linea):
                     continue
+
+        # 4.5 Marcador explícito de punto: "1.1.", "1.1. y 1.2.", "Punto 1.2".
+        # Las citas que siguen pertenecen a esos puntos hasta el próximo marcador.
+        if estado in ("BIB_UNIDAD", "BIB_GENERAL"):
+            marcador = _MARCADOR_PUNTOS.fullmatch(linea)
+            if marcador:
+                volcar_bib()
+                bib_puntos = _CODIGO_EN_MARCADOR.findall(marcador.group("codes"))
+                continue
 
         # 5. Bibliografía: se acumula por bloques, no línea por línea.
         if estado in ("BIB_UNIDAD", "BIB_GENERAL"):
@@ -573,7 +726,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 temas = _separar_temas(cuerpo)
                 punto = Punto(
                     f"{unidad.numero}.{letra}",
-                    colapsar(temas[0]) if temas else colapsar(cuerpo),
+                    titulo_de_item(cuerpo),
                     pagina,
                     colapsar(cuerpo),
                     temas,
@@ -581,14 +734,14 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 unidad.puntos.append(punto)
             elif decimal and unidad_decimal == unidad.numero:
                 temas = _separar_temas(decimal.group(2).strip())
-                punto = Punto(codigo_decimal, colapsar(temas[0]) if temas else "", pagina,
+                punto = Punto(codigo_decimal, titulo_de_item(decimal.group(2)), pagina,
                               colapsar(decimal.group(2)), temas)
                 unidad.puntos.append(punto)
             else:
                 if punto is None or (cerro_oracion and empieza_oracion(linea)):
                     temas = _separar_temas(linea)
                     codigo = f"{unidad.numero}.{len(unidad.puntos) + 1}"
-                    punto = Punto(codigo, colapsar(temas[0]) if temas else colapsar(linea), pagina,
+                    punto = Punto(codigo, titulo_de_item(linea), pagina,
                                   colapsar(linea), temas)
                     unidad.puntos.append(punto)
                 else:
@@ -638,7 +791,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     if punto is not None:
                         punto.contenido = colapsar(f"{punto.contenido} {linea}")
                     continue
-                punto = Punto(codigo, colapsar(temas[0]) if temas else "", pagina,
+                punto = Punto(codigo, titulo_de_item(decimal.group(2)), pagina,
                               colapsar(decimal.group(2)), temas)
                 unidad.puntos.append(punto)
             estado = "CUERPO_PUNTO"
@@ -663,7 +816,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     punto.conceptos.extend(_separar_temas(linea))
                 continue
             temas = _separar_temas(ordinal.group(3).strip())
-            punto = Punto(f"{unidad.numero}.{numero}", colapsar(temas[0]) if temas else "", pagina,
+            punto = Punto(f"{unidad.numero}.{numero}", titulo_de_item(ordinal.group(3)), pagina,
                           colapsar(ordinal.group(3)), temas)
             unidad.puntos.append(punto)
             estado = "CUERPO_PUNTO"
@@ -688,7 +841,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     and len(linea) < 110
                     and not _es_item(linea)
                 ):
-                    unidad.titulo = colapsar(linea)
+                    unidad.titulo = limpiar_titulo(linea)
                 continue
             if tiene_contenedores and estado == "PREAMBULO":
                 continue
@@ -697,7 +850,8 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     continue
                 unidad = nueva_unidad(1, "UNIDAD 1", "Contenidos Analíticos Unidad 1", pagina, True)
             codigo = f"{unidad.numero}.{len(unidad.puntos) + 1}"
-            punto = Punto(codigo, colapsar(linea), pagina, colapsar(linea), [colapsar(linea)])
+            punto = Punto(codigo, limpiar_titulo(linea), pagina, colapsar(linea),
+                          _separar_temas(linea) or [colapsar(linea)])
             unidad.puntos.append(punto)
             estado = "CUERPO_PUNTO"
             if not tiene_contenedores:
@@ -707,7 +861,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         # 10. Continuación
         if estado == "CABECERA_UNIDAD" and unidad is not None:
             if unidad.titulo == unidad.etiqueta and len(linea) < 110 and not _es_item(linea):
-                unidad.titulo = colapsar(linea)
+                unidad.titulo = limpiar_titulo(linea)
             else:
                 unidad.cuerpo = colapsar(f"{unidad.cuerpo} {linea}")
         elif estado == "CUERPO_PUNTO" and punto is not None:
@@ -719,8 +873,8 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     if not unidades:
         unidad = nueva_unidad(1, "UNIDAD 1", "Contenidos Analíticos", pagina_actual, True)
         texto = " ".join(t for _, t in lineas[:15]).strip() or "Contenidos Analíticos"
-        unidad.puntos.append(Punto("1.1", colapsar(texto)[:120], pagina_actual, colapsar(texto),
-                                   [colapsar(texto)[:120]]))
+        titulo = limpiar_titulo(texto[:120])
+        unidad.puntos.append(Punto("1.1", titulo, pagina_actual, colapsar(texto), [titulo]))
     for u in unidades:
         if not u.puntos:
             u.puntos.append(Punto(f"{u.numero}.1", u.titulo, u.pagina, u.titulo, [u.titulo]))
@@ -762,11 +916,31 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         calidad = {"nivel": "no_aplica", "motivos": ["documento_no_es_programa_de_catedra"],
                    "unidades": len(unidades), "puntos": sum(len(u.puntos) for u in unidades),
                    "citas": len(citas), "citas_rechazadas": len(rechazadas)}
+    citas_por_punto: dict[str, list[str]] = {}
+    citas_por_unidad: dict[int, list[str]] = {}
+    for c in citas:
+        if c.alcance_mapeo == "punto":
+            for codigo in c.puntos:
+                citas_por_punto.setdefault(codigo, []).append(c.id)
+        elif c.alcance_mapeo == "unidad":
+            citas_por_unidad.setdefault(c.unidad, []).append(c.id)
+    bibliografia_general = [c.id for c in citas if c.alcance_mapeo == "general"]
+    tiene_general = bool(bibliografia_general)
+
+    def fuente_de_punto(codigo: str, numero_unidad: int) -> str:
+        if citas_por_punto.get(codigo):
+            return "punto"
+        if citas_por_unidad.get(numero_unidad):
+            return "unidad"
+        return "general" if tiene_general else "ninguna"
+
     return {
         "tipo_documento": tipo_doc,
         "calidad": calidad,
         "fuente_rectora": fuente_id,
         "estilo_jerarquia": estilo,
+        "bibliografia_general": bibliografia_general,
+        "tiene_general": tiene_general,
         "bibliografia_general_sin_vincular": any(c.global_ref for c in citas),
         "unidades": [
             {
@@ -776,6 +950,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 "pagina": u.pagina,
                 "implicita": u.implicita,
                 "cuerpo": u.cuerpo,
+                "bibliografia_unidad": citas_por_unidad.get(u.numero, []),
                 "puntos": [
                     {
                         "codigo": p.codigo,
@@ -784,6 +959,9 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                         "contenido": p.contenido,
                         "conceptos": p.conceptos,
                         "subpuntos": p.subpuntos,
+                        "bibliografia": citas_por_punto.get(p.codigo, []),
+                        "fuente_bibliografia": fuente_de_punto(p.codigo, u.numero),
+                        "sin_bibliografia": fuente_de_punto(p.codigo, u.numero) == "ninguna",
                     }
                     for p in u.puntos
                 ],
@@ -798,6 +976,9 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 "pagina": c.pagina,
                 "unidad": c.unidad,
                 "punto": c.punto,
+                "puntos": c.puntos,
+                "alcance_mapeo": c.alcance_mapeo,
+                "punto_sugerido": c.punto_sugerido,
                 "cruda": c.cruda,
                 "autores": c.autores,
                 "titulo": c.titulo,
@@ -862,18 +1043,25 @@ def parsear_proyecto(ruta: Path) -> dict:
 
 
 def _reconciliar(unidades: list[Unidad], citas: list[Cita]) -> list[Cita]:
-    """Vincula citas generales/de unidad a un punto por autor y solapamiento léxico."""
+    """Completa la señal informativa de afinidad, SIN asignar puntos.
+
+    La verdad sobre el alcance la declara el documento (marcadores de punto,
+    sección de bibliografía de unidad o general). `punto_sugerido` y `afinidad`
+    quedan solo como dato de apoyo para revisión humana: nunca mueven una cita
+    de su alcance real.
+    """
     if not citas:
         return citas
-    resultado = []
     for cita in citas:
-        if cita.punto:
-            resultado.append(cita)
+        if cita.alcance_mapeo == "general":
+            cita.global_ref = True
+        if cita.alcance_mapeo == "punto" or cita.puntos:
+            cita.punto = cita.puntos[0] if cita.puntos else None
             continue
         apellido = apellido_canonico(cita.autores[0] if cita.autores else "")
         tokens_titulo = tokenizar(cita.titulo)
         hash_titulo = simhash64(tokens_titulo)
-        mejor, mejor_punto, mejor_unidad = 0.0, None, None
+        mejor, mejor_punto = 0.0, None
         for u in unidades:
             if cita.unidad and u.numero != cita.unidad:
                 continue
@@ -887,15 +1075,8 @@ def _reconciliar(unidades: list[Unidad], citas: list[Cita]) -> list[Cita]:
                 similitud = (64 - hamming(hash_titulo, simhash64(tokens))) / 64.0
                 afinidad = bonus + 0.65 * solape + 0.35 * similitud
                 if afinidad > mejor:
-                    mejor, mejor_punto, mejor_unidad = afinidad, p, u
+                    mejor, mejor_punto = afinidad, p
         cita.afinidad = round(mejor, 3)
-        if mejor >= UMBRAL_AFINIDAD and mejor_punto is not None and mejor_unidad is not None:
-            cita.punto = mejor_punto.codigo
-            cita.unidad = mejor_unidad.numero
-        elif cita.unidad:
-            unidad = next((u for u in unidades if u.numero == cita.unidad), None)
-            cita.punto = unidad.puntos[0].codigo if unidad and unidad.puntos else None
-        else:
-            cita.global_ref = True
-        resultado.append(cita)
-    return resultado
+        if mejor >= UMBRAL_AFINIDAD and mejor_punto is not None:
+            cita.punto_sugerido = mejor_punto.codigo
+    return citas
