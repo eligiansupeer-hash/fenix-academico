@@ -4,15 +4,23 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
+import subprocess
 import sys
+import tempfile
+import zipfile
 from pathlib import Path
+from xml.etree import ElementTree
 
 from . import __version__
 from .batch import imprimir_tabla, procesar_carpeta
 from .exportar import exportar_markdown
 from .ingest import estado, ingerir
 from .parse import parsear_proyecto
-from .paths import crear, proyecto
+from .paths import crear, escribir_json, proyecto
+
+WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+OFICINA = (".docx", ".odt")
 
 PENDIENTES = {
     "profile": "síntesis por perfil",
@@ -24,6 +32,58 @@ PENDIENTES = {
 def _pendiente(nombre: str) -> int:
     print(f"[fase 0] '{nombre}' todavía no está implementado: {PENDIENTES[nombre]}")
     return 3
+
+
+def _convertir_a_pdf(archivo: Path, destino: Path) -> Path | None:
+    """docx/odt -> PDF con LibreOffice, si está instalado. Sin dependencias Python."""
+    binario = shutil.which("soffice") or shutil.which("libreoffice")
+    if not binario:
+        return None
+    perfil = Path(tempfile.gettempdir()) / "fenix-libreoffice"
+    orden = [
+        binario,
+        "--headless",
+        f"-env:UserInstallation={perfil.as_uri()}",
+        "--convert-to",
+        "pdf",
+        "--outdir",
+        str(destino),
+        str(archivo),
+    ]
+    try:
+        proc = subprocess.run(orden, capture_output=True, text=True, timeout=180)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    pdf = destino / f"{archivo.stem}.pdf"
+    return pdf if proc.returncode == 0 and pdf.exists() else None
+
+
+def _paginas_docx(archivo: Path) -> list[dict]:
+    """Texto de un .docx con zipfile + ElementTree, respetando párrafos y cortes."""
+    with zipfile.ZipFile(archivo) as paquete:
+        raiz = ElementTree.fromstring(paquete.read("word/document.xml"))
+    paginas: list[list[str]] = [[]]
+    for parrafo in raiz.iter(WORD + "p"):
+        trozos: list[str] = []
+        for elemento in parrafo.iter():
+            if elemento.tag == WORD + "t":
+                trozos.append(elemento.text or "")
+            elif elemento.tag == WORD + "tab":
+                trozos.append("\t")
+            elif elemento.tag == WORD + "br":
+                trozos.append("\x00pagina\x00" if elemento.get(WORD + "type") == "page" else "\n")
+            elif elemento.tag == WORD + "lastRenderedPageBreak":
+                trozos.append("\x00pagina\x00")
+        for indice, trozo in enumerate("".join(trozos).split("\x00pagina\x00")):
+            if indice:
+                paginas.append([])
+            paginas[-1].append(trozo)
+    while len(paginas) > 1 and not "".join(paginas[-1]).strip():
+        paginas.pop()
+    return [
+        {"pagina": numero, "texto": "\n".join(lineas).strip("\n")}
+        for numero, lineas in enumerate(paginas, 1)
+    ]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -62,6 +122,35 @@ def main(argv: list[str] | None = None) -> int:
                 destino = ruta / "raw" / archivo.name
                 if archivo.is_file() and not destino.exists():
                     destino.write_bytes(archivo.read_bytes())
+
+        # Word no trae páginas: se convierte a PDF para conservar la paginación
+        # real. Si no hay LibreOffice, se extrae el texto con la stdlib.
+        tenia_pdf = any((ruta / "raw").glob("*.pdf"))
+        for archivo in [p for p in (ruta / "raw").iterdir() if p.suffix.lower() in OFICINA]:
+            pdf = _convertir_a_pdf(archivo, ruta / "raw")
+            if pdf:
+                originales = ruta / "raw" / "originales"
+                originales.mkdir(exist_ok=True)
+                shutil.move(str(archivo), str(originales / archivo.name))
+                print(f"[ok] {archivo.name} -> {pdf.name} (LibreOffice)")
+            elif not tenia_pdf and archivo.suffix.lower() == ".docx":
+                paginas = _paginas_docx(archivo)
+                escribir_json(
+                    ruta / "work" / "extracted.json",
+                    {
+                        "fuentes": [
+                            {
+                                "id": "F01",
+                                "archivo": archivo.name,
+                                "paginas": len(paginas),
+                                "texto": paginas,
+                            }
+                        ]
+                    },
+                )
+                print(f"[ok] docx sin LibreOffice: {len(paginas)} página(s) -> {ruta / 'work'}")
+                return 0
+
         datos = ingerir(ruta)
         total = sum(f.get("paginas", 0) for f in datos["fuentes"])
         print(f"[ok] {len(datos['fuentes'])} fuente(s), {total} página(s) -> {ruta / 'work'}")
