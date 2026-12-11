@@ -31,7 +31,13 @@ from tkinter import filedialog, messagebox, ttk
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "engine"))
 
+from fenix_engine.paths import home as fenix_home  # noqa: E402
+from fenix_engine.paths import slug as fenix_slug  # noqa: E402
+
 TITULO = "Fénix · Consola de pre-ingesta"
+# Visores de PDF por orden de preferencia. xdg-open no sirve: el default del
+# sistema puede ser un IDE (Qoder) y no abre nada visible.
+VISORES_PDF = ("qpdfview", "evince", "okular", "atril", "zathura", "mupdf", "firefox")
 GATEWAY_DEFECTO = "http://127.0.0.1:8766"
 NO_TEXTO = re.compile(
     r"whisper|tts|embed|image|audio|vision|/vl|guard|rerank|moderation", re.I
@@ -43,7 +49,7 @@ class Consola(tk.Tk):
         super().__init__()
         self.title(TITULO)
         self.geometry("1280x760")
-        self.minsize(980, 620)
+        self.minsize(640, 520)
         self.configure(bg="#1b1b1f")
 
         self.cola: queue.Queue[tuple[str, str]] = queue.Queue()
@@ -55,6 +61,7 @@ class Consola(tk.Tk):
 
         self._estilos()
         self._construir()
+        self.protocol("WM_DELETE_WINDOW", self._cerrar)
         self.after(80, self._drenar)
 
     # ---------------------------------------------------------------- estilos
@@ -106,10 +113,15 @@ class Consola(tk.Tk):
                   style="Titulo.TLabel").pack(side="left")
         self.estado = ttk.Label(barra, text="listo", style="TLabel")
         self.estado.pack(side="right")
+        self.btn_controles = ttk.Button(barra, text="◀ controles", width=12,
+                                        command=self.alternar_controles)
+        self.btn_controles.pack(side="right", padx=(0, 10))
+        self.btn_controles.state(["disabled"])
 
         cuerpo = ttk.Frame(self, padding=(16, 6, 16, 12))
         cuerpo.pack(fill="both", expand=True)
-        cuerpo.columnconfigure(0, weight=0, minsize=360)
+        self._cuerpo = cuerpo
+        cuerpo.columnconfigure(0, weight=0, minsize=330)
         cuerpo.columnconfigure(1, weight=3)
         cuerpo.columnconfigure(2, weight=3)
         cuerpo.rowconfigure(0, weight=1)
@@ -118,9 +130,18 @@ class Consola(tk.Tk):
         self._panel_proceso(cuerpo)
         self._panel_resultado(cuerpo)
 
+    def alternar_controles(self) -> None:
+        if self._controles.winfo_manager():
+            self._controles.grid_remove()
+            self.btn_controles.configure(text="▶ controles")
+        else:
+            self._controles.grid()
+            self.btn_controles.configure(text="◀ controles")
+
     def _panel_controles(self, padre: ttk.Frame) -> None:
         caja = ttk.Frame(padre)
         caja.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        self._controles = caja
 
         ttk.Label(caja, text="DOCUMENTO", style="Sec.TLabel").pack(anchor="w", pady=(0, 4))
         self.lbl_doc = ttk.Label(caja, text="ninguno", wraplength=330)
@@ -220,9 +241,20 @@ class Consola(tk.Tk):
         self.pestanas.add(marco_ia, text="Modelo")
 
     # ---------------------------------------------------------------- helpers
+    def _cerrar(self) -> None:
+        if self.proceso and self.proceso.poll() is None:
+            self.proceso.terminate()
+        self.destroy()
+
     def escribir(self, texto: str, tag: str = "") -> None:
         self.log.insert("end", texto + "\n", tag)
         self.log.see("end")
+
+    def report_callback_exception(self, exc, val, tb):  # noqa: N802 - API de Tk
+        import traceback
+        lineas = "".join(traceback.format_exception(exc, val, tb)).strip().splitlines()
+        self.escribir("[error de interfaz] " + (lineas[-1] if lineas else str(val)), "err")
+        self.estado.configure(text="error")
 
     def _drenar(self) -> None:
         try:
@@ -246,6 +278,8 @@ class Consola(tk.Tk):
                     )
                 elif tipo == "estado":
                     self.estado.configure(text=dato)
+                elif tipo == "call":
+                    dato()
         except queue.Empty:
             pass
         self.after(80, self._drenar)
@@ -259,11 +293,12 @@ class Consola(tk.Tk):
             return
         self.documento = Path(ruta)
         self.lbl_doc.configure(text=self.documento.name)
-        self.var_proyecto.set(re.sub(r"[^a-z0-9]+", "-", self.documento.stem.lower())[:40])
+        self.var_proyecto.set(fenix_slug(self.documento.stem)[:40])
 
     def cargar_modelos(self) -> None:
+        url = self.var_gateway.get().rstrip("/")
+
         def trabajo() -> None:
-            url = self.var_gateway.get().rstrip("/")
             try:
                 with urllib.request.urlopen(f"{url}/v1/models", timeout=8) as r:
                     datos = json.loads(r.read().decode())
@@ -271,9 +306,9 @@ class Consola(tk.Tk):
                 textos = sorted(i for i in ids if i and not NO_TEXTO.search(i))
                 self.cola.put(("info", f"[gateway] {len(textos)} modelos de texto en {url}"))
                 self.modelos = textos
-                self.after(0, lambda: self.combo.configure(values=textos))
+                self.cola.put(("call", lambda: self.combo.configure(values=textos)))
                 if textos:
-                    self.after(0, lambda: self.var_modelo.set(textos[0]))
+                    self.cola.put(("call", lambda: self.var_modelo.set(textos[0])))
             except Exception as exc:  # noqa: BLE001
                 self.cola.put(("err", f"[gateway] no se pudo leer {url}/v1/models: {exc}"))
 
@@ -289,7 +324,7 @@ class Consola(tk.Tk):
         self.proyecto_actual = None
         self.btn_modelo.configure(state="disabled")
         semilla = (self.documento.stem if self.documento else "prueba").lower()
-        base = re.sub(r"[^a-z0-9]+", "-", semilla)[:32]
+        base = fenix_slug(semilla)[:32]
         self.var_proyecto.set(f"{base}-s{self.sesion}")
         self.escribir(f"--- sesión {self.sesion} ---", "info")
 
@@ -298,14 +333,16 @@ class Consola(tk.Tk):
         if not self.documento:
             messagebox.showwarning("Fénix", "Elegí un documento primero.")
             return
-        proyecto = self.var_proyecto.get().strip() or "prueba"
+        proyecto = fenix_slug(self.var_proyecto.get().strip() or "prueba")
         self.proyecto_actual = proyecto
+        self.var_proyecto.set(proyecto)
         self.btn_ejecutar.configure(state="disabled")
         self.arbol.delete(*self.arbol.get_children())
         self.lbl_calidad.configure(text="")
         self.escribir(
             f"$ ingest {self.documento.name} → proyecto {proyecto}", "info"
         )
+        self.cola.put(("estado", "procesando…"))
 
         def trabajo() -> None:
             try:
@@ -314,10 +351,14 @@ class Consola(tk.Tk):
                 destino.mkdir(parents=True, exist_ok=True)
                 (destino / "raw").mkdir(exist_ok=True)
                 shutil.copy2(self.documento, destino / "raw" / self.documento.name)
-                self._correr(["-m", "fenix_engine.cli", "ingest", str(destino / "raw"),
-                              "--proyecto", proyecto, "--catedra", self.documento.stem])
+                codigo = self._correr(["-m", "fenix_engine.cli", "ingest",
+                                       str(destino / "raw"), "--proyecto", proyecto,
+                                       "--catedra", self.documento.stem])
+                if codigo != 0:
+                    self.cola.put(("err", "[ingesta] no se pudo extraer texto; no sigo"))
+                    return
                 self._correr(["-m", "fenix_engine.cli", "parse", proyecto])
-                self.after(0, lambda: self.mostrar_resultado(proyecto))
+                self.cola.put(("call", lambda: self.mostrar_resultado(proyecto)))
             except Exception as exc:  # noqa: BLE001
                 self.cola.put(("err", f"[error] {type(exc).__name__}: {exc}"))
             finally:
@@ -326,12 +367,13 @@ class Consola(tk.Tk):
         threading.Thread(target=trabajo, daemon=True).start()
 
     def _proyecto_dir(self, proyecto: str) -> Path:
-        base = Path(os.environ.get("FENIX_HOME", Path.home() / ".fenix-academico")) / "proyectos"
-        return base / proyecto
+        # Misma raíz y normalización que el motor.
+        return fenix_home() / fenix_slug(proyecto)
 
-    def _correr(self, args: list[str]) -> None:
+    def _correr(self, args: list[str]) -> int:
         entorno = dict(os.environ)
         entorno.setdefault("PYTHONUNBUFFERED", "1")
+        entorno["PYTHONPATH"] = str(REPO / "engine") + os.pathsep + entorno.get("PYTHONPATH", "")
         proc = subprocess.Popen(
             [sys.executable, *args],
             cwd=str(REPO), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -343,7 +385,8 @@ class Consola(tk.Tk):
             self.cola.put(("log", linea.rstrip()))
         proc.wait()
         if proc.returncode != 0:
-            self.cola.put(("err", f"[salida {proc.returncode}]"))
+            self.cola.put(("err", f"[el motor terminó con error (código {proc.returncode})]"))
+        return proc.returncode
 
     # ---------------------------------------------------------------- resultado
     def mostrar_resultado(self, proyecto: str) -> None:
@@ -403,6 +446,10 @@ class Consola(tk.Tk):
         if not modelo:
             messagebox.showwarning("Fénix", "Elegí un modelo (Actualizar modelos).")
             return
+        url = self.var_gateway.get().strip().rstrip("/")
+
+        self.btn_modelo.configure(state="disabled")
+        self.cola.put(("estado", f"consultando {modelo}…"))
 
         def trabajo() -> None:
             try:
@@ -411,11 +458,17 @@ class Consola(tk.Tk):
                 datos = json.loads(ruta.read_text(encoding="utf-8"))
                 paginas = datos["fuentes"][0].get("texto", [])
                 esqueleto = self._esqueleto(paginas)
+                if not esqueleto.strip():
+                    self.cola.put(("err", "[modelo] el documento no tiene texto extraído"))
+                    return
                 self.cola.put(("ia", f"[esqueleto] {len(esqueleto)} chars"))
-                respuesta = self._llamar_modelo(modelo, esqueleto)
-                self.after(0, lambda: self._pintar_ia(respuesta))
+                respuesta = self._llamar_modelo(url, modelo, esqueleto)
+                self.cola.put(("call", lambda: self._pintar_ia(respuesta)))
             except Exception as exc:  # noqa: BLE001
                 self.cola.put(("err", f"[modelo] {type(exc).__name__}: {exc}"))
+            finally:
+                self.cola.put(("call", lambda: self.btn_modelo.configure(state="normal")))
+                self.cola.put(("estado", "listo"))
 
         threading.Thread(target=trabajo, daemon=True).start()
 
@@ -442,8 +495,7 @@ class Consola(tk.Tk):
         texto = "\n".join(lineas[i] for i in sel)
         return texto[:6000]
 
-    def _llamar_modelo(self, modelo: str, esqueleto: str) -> str:
-        url = self.var_gateway.get().rstrip("/")
+    def _llamar_modelo(self, url: str, modelo: str, esqueleto: str) -> str:
         prompt = (
             "Sos un analista de programas analíticos universitarios argentinos.\n"
             "Te paso solo las líneas candidatas a estructura, con una de contexto.\n"
@@ -477,15 +529,32 @@ class Consola(tk.Tk):
     # ---------------------------------------------------------------- ventanas
     def exportar(self) -> None:
         if not self.proyecto_actual:
+            messagebox.showinfo("Fénix", "Primero ejecutá una ingesta.")
             return
-        self._correr(["-m", "fenix_engine.cli", "export", self.proyecto_actual])
+
+        def trabajo() -> None:
+            self.cola.put(("estado", "exportando…"))
+            self._correr(["-m", "fenix_engine.cli", "export", self.proyecto_actual])
+            self.cola.put(("estado", "listo"))
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    @staticmethod
+    def _comando_visor(ruta: Path) -> list[str]:
+        if ruta.suffix.lower() == ".pdf":
+            for nombre in VISORES_PDF:
+                binario = shutil.which(nombre)
+                if binario:
+                    return [binario, str(ruta)]
+        return ["xdg-open", str(ruta)]
 
     def abrir_original(self) -> None:
         if not self.documento:
             messagebox.showwarning("Fénix", "Elegí un documento primero.")
             return
-        subprocess.Popen(["xdg-open", str(self.documento)], start_new_session=True)
-        self.escribir(f"[abrir] {self.documento.name}", "info")
+        orden = self._comando_visor(self.documento)
+        subprocess.Popen(orden, start_new_session=True)
+        self.escribir(f"[abrir] {' '.join(orden)}", "info")
 
     def lado_a_lado(self) -> None:
         """Consola a la izquierda, documento a la derecha, mitad y mitad."""
@@ -493,15 +562,26 @@ class Consola(tk.Tk):
             messagebox.showwarning("Fénix", "Elegí un documento primero.")
             return
         ancho, alto = self._pantalla()
+        self._controles.grid_remove()
+        self.btn_controles.configure(text="▶ controles")
+        self.btn_controles.state(["!disabled"])
+        self.update_idletasks()
         self._mover(TITULO, 0, 0, ancho // 2, alto)
-        antes = set(self._ventanas())
-        subprocess.Popen(["xdg-open", str(self.documento)], start_new_session=True)
-        for _ in range(20):
+        orden = self._comando_visor(self.documento)
+        subprocess.Popen(orden, start_new_session=True)
+        self.escribir(f"[tiling] {orden[0]}", "info")
+        # Se busca la ventana por el nombre del archivo: más robusto que el diff de ids,
+        # porque el visor puede crear una splash antes de la ventana real.
+        pista = self.documento.stem[:24].lower()
+        visor = Path(orden[0]).name.lower()
+        for _ in range(48):
             time.sleep(0.25)
-            nuevas = set(self._ventanas()) - antes
-            if nuevas:
-                self._mover(next(iter(nuevas)), ancho // 2, 0, ancho // 2, alto)
-                return
+            for ident, titulo in self._ventanas_con_titulo():
+                t = titulo.lower()
+                if pista in t or visor in t:
+                    self._mover(ident, ancho // 2, 0, ancho - ancho // 2, alto)
+                    self.escribir(f"[tiling] acomodado: {titulo[:50]}", "info")
+                    return
         self.escribir("[tiling] no encontré la ventana del documento", "err")
 
     @staticmethod
@@ -512,18 +592,28 @@ class Consola(tk.Tk):
         return ancho, alto
 
     @staticmethod
-    def _ventanas() -> list[str]:
+    def _ventanas_con_titulo() -> list[tuple[str, str]]:
         salida = subprocess.run(["wmctrl", "-l"], capture_output=True, text=True).stdout
-        return [linea.split()[0] for linea in salida.splitlines() if linea.strip()]
+        pares = []
+        for linea in salida.splitlines():
+            partes = linea.split(None, 3)
+            if len(partes) == 4:
+                pares.append((partes[0], partes[3]))
+        return pares
 
     @staticmethod
     def _mover(ventana, x, y, w, h) -> None:
-        nombre = ventana if isinstance(ventana, str) else f"0x{ventana:x}"
-        bandera = "-r" if isinstance(ventana, str) else "-i"
-        subprocess.run(["wmctrl", bandera, nombre, "-b", "remove,maximized_vert,maximized_horz"],
-                       capture_output=True)
-        subprocess.run(["wmctrl", bandera, nombre, "-e", f"0,{x},{y},{w},{h}"],
-                       capture_output=True)
+        # wmctrl -i trabaja con IDs (0x...); -r con títulos.
+        es_id = isinstance(ventana, int) or (isinstance(ventana, str) and ventana.startswith("0x"))
+        objetivo = f"0x{ventana:x}" if isinstance(ventana, int) else ventana
+        bandera = "-i" if es_id else "-r"
+        subprocess.run(["wmctrl", bandera, objetivo, "-b",
+                        "remove,maximized_vert,maximized_horz"], capture_output=True)
+        time.sleep(0.35)   # el WM aplica el "desmaximizar" de forma asíncrona
+        for _ in range(3):
+            subprocess.run(["wmctrl", bandera, objetivo, "-e", f"0,{x},{y},{w},{h}"],
+                           capture_output=True)
+            time.sleep(0.15)
 
 
 def main() -> None:
@@ -534,7 +624,7 @@ def main() -> None:
         if ruta.is_file():
             app.documento = ruta
             app.lbl_doc.configure(text=ruta.name)
-            app.var_proyecto.set(re.sub(r"[^a-z0-9]+", "-", ruta.stem.lower())[:40])
+            app.var_proyecto.set(fenix_slug(ruta.stem)[:40])
             app.escribir(f"[precargado] {ruta}", "info")
     app.mainloop()
 
