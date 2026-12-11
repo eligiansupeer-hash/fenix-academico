@@ -75,7 +75,27 @@ def procesar_carpeta(carpeta: Path, destino: Path | None = None) -> list[dict]:
 
     if destino:
         escribir_json(destino / "reporte.json", {"filas": filas})
+        _escribir_markdown(destino, filas)
     return filas
+
+
+def _escribir_markdown(destino: Path, filas: list[dict]) -> None:
+    ok = sum(1 for f in filas if f["nivel"] == "ok")
+    lineas = [
+        "# Reporte de ingestión",
+        "",
+        f"{ok}/{len(filas)} documentos con calidad `ok`.",
+        "",
+        "| archivo | tipo | calidad | unid | pts | citas | motivos |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for f in filas:
+        motivos = ", ".join(f["motivos"]) or "—"
+        lineas.append(
+            f"| {f['archivo']} | {f['tipo']} | **{f['nivel']}** | {f['unidades']} "
+            f"| {f['puntos']} | {f['citas']} | {motivos} |"
+        )
+    (destino / "reporte.md").write_text("\n".join(lineas) + "\n", encoding="utf-8")
 
 
 def imprimir_tabla(filas: list[dict]) -> None:

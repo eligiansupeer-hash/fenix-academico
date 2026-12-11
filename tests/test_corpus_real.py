@@ -1,0 +1,75 @@
+"""Validación sobre corpus real: texto extraído de programas oficiales.
+
+Los fixtures son el texto tal como lo devuelve `ingest` (con marcas [[PAG n]]),
+extraídos de documentos públicos de universidades nacionales. Corren en CI sin
+necesidad de los PDF.
+
+  derecho.txt       UNLP Jurídicas, Derecho Civil I — 16 bolillas
+  contabilidad.txt  UNM, Contabilidad II — 6 unidades con cuerpo en prosa
+  programacion.txt  UNLP Informática, Programación I — 7 secciones letradas
+"""
+
+from pathlib import Path
+
+import pytest
+from fenix_engine.parse import parsear
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+ESPERADO = {
+    "derecho": {"unidades": 16, "estilo": "BOLILLA"},
+    "contabilidad": {"unidades": 6, "estilo": "UNIDAD"},
+    "programacion": {"unidades": 7, "estilo": "SECCIONES_LETRADAS"},
+}
+
+
+def _paginas(nombre: str) -> list[dict]:
+    """Convierte el fixture ([[PAG n]] + texto) al formato de parsear()."""
+    paginas: list[dict] = []
+    actual = None
+    for linea in (FIXTURES / f"{nombre}.txt").read_text(encoding="utf-8").split("\n"):
+        if linea.startswith("[[PAG "):
+            if actual is not None:
+                paginas.append(actual)
+            actual = {"pagina": int(linea[6:-2]), "texto": ""}
+        elif actual is not None:
+            actual["texto"] += linea + "\n"
+    if actual is not None:
+        paginas.append(actual)
+    return paginas
+
+
+@pytest.mark.parametrize("nombre", ESPERADO)
+def test_corpus_real_procesa_con_calidad_ok(nombre):
+    r = parsear(_paginas(nombre), "F01")
+    assert r["tipo_documento"] == "programa"
+    assert r["calidad"]["nivel"] == "ok", r["calidad"]["motivos"]
+    assert len(r["unidades"]) == ESPERADO[nombre]["unidades"]
+    assert r["estilo_jerarquia"] == ESPERADO[nombre]["estilo"]
+
+
+@pytest.mark.parametrize("nombre", ESPERADO)
+def test_corpus_real_ancla_paginas(nombre):
+    r = parsear(_paginas(nombre), "F01")
+    assert all(u["pagina"] >= 1 for u in r["unidades"])
+    assert any(u["pagina"] > 1 for u in r["unidades"])
+
+
+def test_derecho_no_inventa_unidades():
+    r = parsear(_paginas("derecho"), "F01")
+    assert not any(u["numero"] == 19 for u in r["unidades"])
+    nums = [u["numero"] for u in r["unidades"]]
+    assert len(nums) == len(set(nums))
+
+
+def test_programacion_reconoce_secciones_letradas():
+    r = parsear(_paginas("programacion"), "F01")
+    etiquetas = [u["etiqueta"] for u in r["unidades"]]
+    assert etiquetas[0] == "SECCIÓN A"
+    assert all(e.startswith("SECCIÓN") for e in etiquetas)
+
+
+def test_contabilidad_captura_cuerpo_en_prosa():
+    r = parsear(_paginas("contabilidad"), "F01")
+    con_cuerpo = [u for u in r["unidades"] if len(u["cuerpo"]) > 100]
+    assert len(con_cuerpo) >= 4

@@ -385,6 +385,8 @@ def evaluar_calidad(unidades: list[Unidad], citas: list[Cita], rechazadas: list[
 
     if len(unidades) == 1 and total > 50:
         motivos.append(f"una_sola_unidad_con_{total}_puntos")
+    elif len(unidades) == 1 and total >= 8:
+        motivos.append(f"una_sola_unidad_con_{total}_puntos")  # sospechoso, no fatal
     if duplicadas:
         motivos.append(f"unidades_duplicadas_{duplicadas}")
     if len(unidades) > 1 and flojas / len(unidades) > 0.5:
@@ -394,7 +396,9 @@ def evaluar_calidad(unidades: list[Unidad], citas: list[Cita], rechazadas: list[
     if lineas >= 40 and total > lineas * 0.4:  # en documentos chicos la proporción engaña
         motivos.append("puntos_cubren_casi_todo_el_texto")
 
-    fallido = any(m.startswith(("sin_unidades", "una_sola_unidad")) for m in motivos)
+    fallido = any(m.startswith("sin_unidades") for m in motivos) or any(
+        m.startswith("una_sola_unidad_con_") and int(m.rsplit("_", 2)[-2]) > 50 for m in motivos
+    )
     # (el nivel final se ajusta afuera si el documento no es un programa)
     nivel = "fallido" if fallido else ("dudoso" if motivos else "ok")
     return {
@@ -720,6 +724,21 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         if not u.puntos:
             u.puntos.append(Punto(f"{u.numero}.1", u.titulo, u.pagina, u.titulo, [u.titulo]))
 
+    # Un mismo número de unidad puede aparecer varias veces (encabezado repetido,
+    # mención en el texto). Se fusiona: el primero manda, el resto aporta puntos/cuerpo.
+    unicas: list[Unidad] = []
+    vistas: dict[int, Unidad] = {}
+    for u in unidades:
+        previa = vistas.get(u.numero)
+        if previa is None:
+            vistas[u.numero] = u
+            unicas.append(u)
+        else:
+            previa.puntos.extend(u.puntos)
+            if u.cuerpo:
+                previa.cuerpo = colapsar(f"{previa.cuerpo} {u.cuerpo}")
+    unidades = unicas
+
     citas = _reconciliar(unidades, citas)
     texto = " ".join(linea for _, linea in lineas)
     marcas = len(_ESTRUCTURA.findall(texto))
@@ -727,8 +746,8 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         tipo_doc = "programa"
     elif marcas >= 15:
         tipo_doc = "multi_asignatura"   # un PDF con varios programas adentro
-    elif marcas >= 3:
-        tipo_doc = "programa"
+    elif marcas >= 1:
+        tipo_doc = "programa"   # tiene estructura curricular: si falla, es del parser
     elif _NO_ES_PROGRAMA.search(texto[:6000]):
         tipo_doc = "plan_de_carrera"
     else:
