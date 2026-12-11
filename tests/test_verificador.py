@@ -7,7 +7,10 @@ from verificador import (  # noqa: E402
     bloques_documento,
     construir_salida,
     contadores,
+    indice_busqueda,
+    normalizar_busqueda,
     normalizar_panel,
+    pagina_en,
     tipo_por_etiqueta,
 )
 
@@ -23,7 +26,8 @@ def test_construir_salida_conserva_saltos_de_linea():
             {
                 "codigo": "4.1",
                 "parser": "El Trabajo Social",
-                "es_punto": True,
+                "estado": "falso",
+                "es_punto": False,
                 "unidad_correcta": "",
                 "correcto": correcto,
                 "nota": "",
@@ -34,34 +38,98 @@ def test_construir_salida_conserva_saltos_de_linea():
         generado="2026-12-11T12:00:00-03:00",
     )
     assert datos["generado"] == "2026-12-11T12:00:00-03:00"
+    assert datos["puntos"][0]["estado"] == "falso"
     assert datos["puntos"][0]["correcto"] == correcto
     assert "\n" in datos["puntos"][0]["correcto"]
     assert datos["contadores"]["puntos_corregidos"] == 1
 
 
-def test_contadores_cuentan_marcas_y_citas_sin_categoria():
+def test_contadores_cuentan_estados_y_citas_sin_categoria():
     unidades = [
-        {"codigo": "1", "es_unidad": True},
-        {"codigo": "2", "es_unidad": False},
+        {"codigo": "1", "estado": "correcto", "es_unidad": True},
+        {"codigo": "2", "estado": "falso", "es_unidad": False},
+        {"codigo": "3", "estado": "sin_revisar", "es_unidad": True},
     ]
     puntos = [
-        {"codigo": "1.1", "es_punto": True, "correcto": "", "unidad_correcta": ""},
-        {"codigo": "1.2", "es_punto": False, "correcto": "", "unidad_correcta": ""},
-        {"codigo": "2.1", "es_punto": True, "correcto": "otra cosa", "unidad_correcta": ""},
-        {"codigo": "2.2", "es_punto": True, "correcto": "", "unidad_correcta": "3"},
+        {
+            "codigo": "1.1",
+            "estado": "correcto",
+            "es_punto": True,
+            "correcto": "",
+            "unidad_correcta": "",
+        },
+        {
+            "codigo": "1.2",
+            "estado": "falso",
+            "es_punto": False,
+            "correcto": "",
+            "unidad_correcta": "",
+        },
+        {
+            "codigo": "2.1",
+            "estado": "sin_revisar",
+            "es_punto": True,
+            "correcto": "otra cosa",
+            "unidad_correcta": "",
+        },
+        {
+            "codigo": "2.2",
+            "estado": "correcto",
+            "es_punto": True,
+            "correcto": "",
+            "unidad_correcta": "3",
+        },
     ]
     bibliografia = [
-        {"indice": 0, "categoria": ""},
-        {"indice": 1, "categoria": "general"},
+        {"indice": 0, "estado": "sin_revisar", "categoria": ""},
+        {"indice": 1, "estado": "correcto", "categoria": "general"},
     ]
-    assert contadores(unidades, puntos, bibliografia) == {
-        "unidades": 2,
-        "unidades_falsas": 1,
-        "puntos": 4,
-        "puntos_falsos": 1,
-        "puntos_corregidos": 2,
-        "citas_sin_categoria": 1,
-    }
+    resumen = contadores(unidades, puntos, bibliografia)
+    assert resumen["unidades"] == 3
+    assert resumen["unidades_correctas"] == 1
+    assert resumen["unidades_falsas"] == 1
+    assert resumen["unidades_sin_revisar"] == 1
+    assert resumen["puntos"] == 4
+    assert resumen["puntos_correctos"] == 2
+    assert resumen["puntos_falsos"] == 1
+    assert resumen["puntos_sin_revisar"] == 1
+    assert resumen["puntos_corregidos"] == 2
+    assert resumen["citas"] == 2
+    assert resumen["citas_correctas"] == 1
+    assert resumen["citas_falsas"] == 0
+    assert resumen["citas_sin_revisar"] == 1
+    assert resumen["citas_sin_categoria"] == 1
+    assert resumen["revisado_pct"] == 67
+
+
+def test_contadores_compatibles_con_json_sin_estado():
+    unidades = [{"codigo": "1", "es_unidad": False}]
+    resumen = contadores(unidades, [], [])
+    assert resumen["unidades_falsas"] == 1
+    assert resumen["unidades_sin_revisar"] == 0
+
+
+def test_busqueda_ignora_mayusculas_y_tildes():
+    assert normalizar_busqueda("Fundamentos TEÓRICOS") == "fundamentos teoricos"
+    assert normalizar_busqueda("Metodológicos") == "metodologicos"
+
+
+def test_indice_busqueda_mapea_acentos_y_expansiones():
+    normal, mapa = indice_busqueda("Año")
+    assert normal == "ano"
+    assert mapa == [0, 1, 2]
+    normal, mapa = indice_busqueda("\ufb01")  # ligadura fi
+    assert normal == "fi"
+    assert mapa == [0, 0]
+
+
+def test_pagina_en_usa_el_ultimo_separador_anterior():
+    separadores = [(0, 1), (20, 2), (40, 3)]
+    assert pagina_en(0, separadores) == 1
+    assert pagina_en(25, separadores) == 2
+    assert pagina_en(39, separadores) == 2
+    assert pagina_en(40, separadores) == 3
+    assert pagina_en(5, []) is None
 
 
 def test_normalizar_panel_vinetas_y_tipografia():

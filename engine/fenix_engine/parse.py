@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import statistics
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -184,6 +185,8 @@ _CIERRE_ITEM = re.compile(
 )
 # Viñeta genérica: límite de ítem, no parte del título.
 _VINETA = re.compile(r"^\s*[-–—•*]\s+(.+)$")
+# Conteo de viñetas del documento (incluye las que el FSM no usa como límite).
+_VINETA_LINEA = re.compile(r"^\s*[✔✓⮚►•·◦*\-–—■□▪▫➢➤➔→]\s+")
 # Invariante de cita: año de 4 cifras, "s/f" o "s.d.".
 _ANIO_VALIDO = re.compile(r"\b(1[89]\d{2}|20[0-3]\d)\b|\bs\s*/\s*f\b|\bs\.\s?d\.?", re.IGNORECASE)
 # ¿La línea arranca una entrada bibliográfica nueva? ("APELLIDO, Nombre" o viñeta)
@@ -664,8 +667,61 @@ def _es_item(linea: str) -> bool:
     )
 
 
-def evaluar_calidad(unidades: list[Unidad], citas: list[Cita], rechazadas: list[dict],
-                    lineas: int) -> dict:
+# --------------------------------------------------------------------------- #
+# Gate de calidad: umbrales con nombre (ajustables sin tocar la lógica)
+# --------------------------------------------------------------------------- #
+
+MIN_VINETAS_PARA_ALERTA = 15
+PUNTOS_POR_VINETA_MINIMO = 1 / 3  # puntos esperados por cada viñeta
+MAX_CODIGOS_DUPLICADOS_TOLERADOS = 1  # alerta desde 2
+MAX_TITULOS_COLGADOS_TOLERADOS = 2  # alerta desde 3
+MIN_UNIDADES_SOBRE_DIVISION = 6
+# La fórmula original (páginas / 2) marcaba programas legítimos como Derecho
+# Civil I UNLP (16 unidades en 22 páginas); 0.8 deja pasar ese caso y sigue
+# atrapando documentos con una unidad cada menos de página y media.
+MAX_UNIDADES_POR_PAGINA = 0.8
+FACTOR_DESBALANCE = 3  # una unidad con más del triple de la mediana de las demás
+
+_CONECTORES_COLGADOS = {
+    "de", "del", "la", "las", "el", "los", "y", "o", "en", "con", "para", "por", "a",
+}
+
+
+def _titulo_colgado(titulo: str) -> bool:
+    """¿El título termina en conector? (señal de corte por OCR o reflow)."""
+    limpio = titulo.rstrip()
+    if not limpio:
+        return False
+    ultima = limpio.split()[-1].lower().strip(".,;:")
+    return ultima in _CONECTORES_COLGADOS
+
+
+def _hay_desbalance(unidades: list[Unidad]) -> bool:
+    """Una unidad con >3× la mediana de las demás, habiendo alguna vacía."""
+    if len(unidades) < 2:
+        return False
+    conteos = [len(u.puntos) for u in unidades]
+    if not any(c == 0 for c in conteos):
+        return False
+    for i, conteo in enumerate(conteos):
+        otros = conteos[:i] + conteos[i + 1:]
+        if conteo > FACTOR_DESBALANCE * statistics.median(otros):
+            return True
+    return False
+
+
+def evaluar_calidad(
+    unidades: list[Unidad],
+    citas: list[Cita],
+    rechazadas: list[dict],
+    lineas: int,
+    *,
+    paginas: int = 0,
+    vinetas: int = 0,
+    codigos_duplicados: int = 0,
+    titulos_colgados: int = 0,
+    texto: str = "",
+) -> dict:
     """El motor no adivina: si el documento no encaja, lo declara."""
     motivos: list[str] = []
     if not unidades:
@@ -689,6 +745,21 @@ def evaluar_calidad(unidades: list[Unidad], citas: list[Cita], rechazadas: list[
     if lineas >= 40 and total > lineas * 0.4:  # en documentos chicos la proporción engaña
         motivos.append("puntos_cubren_casi_todo_el_texto")
 
+    # Viñetas que el parser no convirtió en puntos: mucha lista, poca estructura.
+    if vinetas >= MIN_VINETAS_PARA_ALERTA and total < vinetas * PUNTOS_POR_VINETA_MINIMO:
+        motivos.append("vinetas_sin_convertir")
+    if codigos_duplicados > MAX_CODIGOS_DUPLICADOS_TOLERADOS:
+        motivos.append("codigos_punto_duplicados")
+    if titulos_colgados > MAX_TITULOS_COLGADOS_TOLERADOS:
+        motivos.append("titulos_cortados")
+    if len(unidades) > max(
+        MIN_UNIDADES_SOBRE_DIVISION, paginas * MAX_UNIDADES_POR_PAGINA
+    ):
+        motivos.append("sobre_division")
+    if re.search(r"BIBLIOGRAF", texto, re.IGNORECASE) and not citas:
+        motivos.append("bibliografia_no_encontrada")
+    if _hay_desbalance(unidades):
+        motivos.append("desbalance")
     fallido = any(m.startswith("sin_unidades") for m in motivos) or any(
         m.startswith("una_sola_unidad_con_") and int(m.rsplit("_", 2)[-2]) > 50 for m in motivos
     )
@@ -1301,6 +1372,15 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     citas = _reconciliar(unidades, citas)
     texto = " ".join(linea for _, linea in lineas)
     marcas = len(_ESTRUCTURA.findall(texto))
+
+    # Señales que el gate necesita y que solo el parser puede calcular.
+    vinetas = sum(1 for _, linea in lineas if _VINETA_LINEA.match(linea))
+    codigos = [p.codigo for u in unidades for p in u.puntos]
+    codigos_duplicados = len(codigos) - len(set(codigos))
+    titulos_colgados = sum(
+        1 for u in unidades for p in u.puntos if _titulo_colgado(p.titulo)
+    )
+
     if len(unidades) >= 2:
         tipo_doc = "programa"
     elif marcas >= 15:
@@ -1311,7 +1391,17 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         tipo_doc = "plan_de_carrera"
     else:
         tipo_doc = "desconocido"
-    calidad = evaluar_calidad(unidades, citas, rechazadas, len(lineas))
+    calidad = evaluar_calidad(
+        unidades,
+        citas,
+        rechazadas,
+        len(lineas),
+        paginas=len(paginas),
+        vinetas=vinetas,
+        codigos_duplicados=codigos_duplicados,
+        titulos_colgados=titulos_colgados,
+        texto=texto,
+    )
     if tipo_doc == "multi_asignatura":
         calidad = {"nivel": "fallido", "motivos": ["varias_asignaturas_en_un_pdf"],
                    "unidades": len(unidades), "puntos": sum(len(u.puntos) for u in unidades),

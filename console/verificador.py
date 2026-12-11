@@ -24,6 +24,7 @@ import datetime as dt
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -40,6 +41,23 @@ from fenix_engine.paths import home as fenix_home  # noqa: E402
 from fenix_engine.paths import slug as fenix_slug  # noqa: E402
 
 TITULO = "Fénix · Verificación"
+PATRON_PAGINA = re.compile(r"^──────── pág\. (\d+)/(\d+) ────────$", re.MULTILINE)
+EXTENSIONES = {".pdf", ".docx", ".odt"}
+
+
+def listar_documentos(carpeta: Path) -> list[Path]:
+    """Documentos revisables de una carpeta, ordenados por nombre."""
+    return sorted(
+        (
+            archivo
+            for archivo in carpeta.iterdir()
+            if archivo.is_file()
+            and archivo.suffix.lower() in EXTENSIONES
+            and not archivo.name.startswith(".")
+            and not archivo.name.startswith("~$")
+        ),
+        key=lambda archivo: archivo.name.casefold(),
+    )
 
 TIPOS_UNIDAD = [
     "unidad",
@@ -117,21 +135,50 @@ SEP_FG = "#8a8a94"
 
 
 # --------------------------------------------------------------------- datos
+def _estado_fila_json(fila: dict, booleano: str) -> str:
+    estado = fila.get("estado")
+    if estado in ("correcto", "falso", "sin_revisar"):
+        return estado
+    # Compatibilidad con JSON viejos que solo tenían es_unidad / es_punto.
+    return "falso" if not fila.get(booleano, True) else "sin_revisar"
+
+
+def _resumen_estados(filas: list[dict], booleano: str) -> tuple[int, int, int, int]:
+    total = len(filas)
+    correctos = sum(1 for fila in filas if _estado_fila_json(fila, booleano) == "correcto")
+    falsos = sum(1 for fila in filas if _estado_fila_json(fila, booleano) == "falso")
+    return total, correctos, falsos, total - correctos - falsos
+
+
 def contadores(unidades: list[dict], puntos: list[dict], bibliografia: list[dict]) -> dict:
     """Cuenta el estado actual. Función pura: la usa la UI y los tests."""
+    tu, cu, fu, su = _resumen_estados(unidades, "es_unidad")
+    tp, cp, fp, sp = _resumen_estados(puntos, "es_punto")
+    tc, cc, fc, sc = _resumen_estados(bibliografia, "es_cita")
+    revisados = cu + fu + cp + fp + cc + fc
+    total = tu + tp + tc
     return {
-        "unidades": len(unidades),
-        "unidades_falsas": sum(1 for u in unidades if not u.get("es_unidad", True)),
-        "puntos": len(puntos),
-        "puntos_falsos": sum(1 for p in puntos if not p.get("es_punto", True)),
+        "unidades": tu,
+        "unidades_correctas": cu,
+        "unidades_falsas": fu,
+        "unidades_sin_revisar": su,
+        "puntos": tp,
+        "puntos_correctos": cp,
+        "puntos_falsos": fp,
+        "puntos_sin_revisar": sp,
         "puntos_corregidos": sum(
             1
             for p in puntos
             if (p.get("correcto") or "").strip() or (p.get("unidad_correcta") or "").strip()
         ),
+        "citas": tc,
+        "citas_correctas": cc,
+        "citas_falsas": fc,
+        "citas_sin_revisar": sc,
         "citas_sin_categoria": sum(
             1 for b in bibliografia if not (b.get("categoria") or "").strip()
         ),
+        "revisado_pct": round(100 * revisados / total) if total else 0,
     }
 
 
@@ -189,6 +236,36 @@ def normalizar_panel(texto: str) -> str:
     return "\n".join(lineas)
 
 
+def normalizar_busqueda(texto: str) -> str:
+    """Minúsculas y sin diacríticos: 'Teóricos' -> 'teoricos'."""
+    base = unicodedata.normalize("NFKD", texto)
+    base = "".join(caracter for caracter in base if not unicodedata.combining(caracter))
+    return base.casefold()
+
+
+def indice_busqueda(texto: str) -> tuple[str, list[int]]:
+    """Texto normalizado + mapa de cada posición normalizada al carácter original.
+
+    Se normaliza carácter por carácter para que el mapa siga siendo válido
+    aunque una letra se expanda (ligaduras) o pierda su acento.
+    """
+    piezas: list[str] = []
+    mapa: list[int] = []
+    for posicion, caracter in enumerate(texto):
+        for normal in normalizar_busqueda(caracter):
+            piezas.append(normal)
+            mapa.append(posicion)
+    return "".join(piezas), mapa
+
+
+def pagina_en(offset: int, separadores: list[tuple[int, int]]) -> int | None:
+    """Página del último separador antes del offset; None si no hay ninguno."""
+    for inicio, pagina in reversed(separadores):
+        if inicio <= offset:
+            return pagina
+    return None
+
+
 def bloques_documento(extraido: dict) -> list[tuple[str, str]]:
     """Devuelve el documento como bloques (texto, tag) con separadores de página."""
     paginas = fuente_rectora(extraido).get("texto") or []
@@ -226,25 +303,64 @@ def tipo_por_etiqueta(etiqueta: str) -> str:
 
 # ------------------------------------------------------------------ interfaz
 class Verificador(tk.Tk):
-    def __init__(self, documento: Path | None = None, proyecto: str | None = None) -> None:
+    def __init__(
+        self,
+        documento: Path | None = None,
+        proyecto: str | None = None,
+        carpeta: Path | None = None,
+    ) -> None:
         super().__init__()
         self.title(TITULO)
         self.geometry("1340x700+8+8")
         self.minsize(980, 600)
         self.configure(bg=BG)
 
-        self.documento = documento
+        self.carpeta = carpeta
+        self.modo_lote = carpeta is not None
+        if carpeta is not None:
+            self.documentos = listar_documentos(carpeta)
+        elif documento is not None:
+            self.documentos = [documento]
+        else:
+            self.documentos = []
+        self.indice_documento = 0
+        self.documento = self.documentos[0] if self.documentos else None
         self.proyecto = fenix_slug(proyecto or (documento.stem if documento else "proyecto"))
+        self.pendientes = (
+            [doc for doc in self.documentos if not self._json_verificacion(doc).exists()]
+            if self.modo_lote
+            else []
+        )
+        self.cargando = False
+        self.cargado = False
+        self._avance_id: str | None = None
+        self._cierre: ttk.Frame | None = None
+        self._resumen_final: dict | None = None
+
         self.cola: queue.Queue[tuple[str, str]] = queue.Queue()
         self.proceso: subprocess.Popen | None = None
         self.filas_unidades: list[dict] = []
         self.filas_puntos: list[dict] = []
         self.filas_citas: list[dict] = []
         self.activo: dict | None = None
+        self.observaciones: tk.Text | None = None
 
-        self.var_contadores = tk.StringVar(value="")
+        self.coincidencias: list[tuple[str, str, int]] = []
+        self.indice_activo = -1
+        self._consulta_actual = ""
+        self._texto_panel = ""
+        self._texto_busqueda = ""
+        self._mapa_busqueda: list[int] = []
+        self._separadores: list[tuple[int, int]] = []
+
+        self.var_unidades = tk.StringVar(value="")
+        self.var_puntos = tk.StringVar(value="")
+        self.var_citas = tk.StringVar(value="")
+        self.var_revisado = tk.StringVar(value="")
+        self.var_citas_sin_categoria = tk.StringVar(value="")
         self.var_guardado = tk.StringVar(value="")
         self.var_doc = tk.StringVar(value="")
+        self.var_resumen = tk.StringVar(value="")
         self.var_estado = tk.StringVar(value="iniciando…")
 
         self._estilos()
@@ -275,7 +391,7 @@ class Verificador(tk.Tk):
 
     # -------------------------------------------------------------- layout
     def _construir(self) -> None:
-        cab = ttk.Frame(self, padding=(14, 10, 14, 6))
+        cab = ttk.Frame(self, padding=(14, 8, 14, 2))
         cab.pack(fill="x")
         ttk.Label(cab, text="Verificación humana del parser", style="Titulo.TLabel").pack(
             side="left"
@@ -285,24 +401,45 @@ class Verificador(tk.Tk):
         )
         ttk.Label(cab, textvariable=self.var_doc, style="Muted.TLabel").pack(side="right")
 
-        barra = ttk.Frame(self, padding=(14, 6, 14, 10))
+        barra = ttk.Frame(self, padding=(14, 4, 14, 8))
         barra.pack(side="bottom", fill="x")
+        self._barra_bottom = barra
         barra.columnconfigure(0, weight=1)
-        ttk.Label(barra, textvariable=self.var_contadores).grid(
-            row=0, column=0, sticky="w"
-        )
-        acciones = ttk.Frame(barra)
-        acciones.grid(row=0, column=1, sticky="e")
+
+        contadores = ttk.Frame(barra)
+        contadores.grid(row=0, column=0, sticky="w")
+        for variable in (self.var_unidades, self.var_puntos, self.var_citas):
+            ttk.Label(contadores, textvariable=variable).pack(anchor="w")
+
+        derecha = ttk.Frame(barra)
+        derecha.grid(row=0, column=1, sticky="e")
+        ttk.Label(derecha, textvariable=self.var_revisado).pack(anchor="e")
+        ttk.Label(
+            derecha, textvariable=self.var_citas_sin_categoria, style="Muted.TLabel"
+        ).pack(anchor="e")
+        acciones = ttk.Frame(derecha)
+        acciones.pack(anchor="e", pady=(4, 0))
+        ttk.Button(
+            acciones,
+            text="abrir otro archivo…",
+            command=self.abrir_otro,
+        ).pack(side="left", padx=(0, 8))
+        ttk.Button(
+            acciones,
+            text="marcar visibles",
+            command=self.marcar_visibles,
+        ).pack(side="left", padx=(0, 8))
         ttk.Button(acciones, text="Guardar", style="Guardar.TButton", command=self.guardar).pack(
             side="left", padx=(0, 8)
         )
         ttk.Button(acciones, text="Abrir carpeta", command=self.abrir_carpeta).pack(side="left")
         ttk.Label(barra, textvariable=self.var_guardado, style="Muted.TLabel").grid(
-            row=1, column=0, columnspan=2, sticky="w", pady=(4, 0)
+            row=1, column=0, columnspan=2, sticky="w", pady=(2, 0)
         )
 
         paned = ttk.Panedwindow(self, orient="horizontal")
         paned.pack(fill="both", expand=True, padx=14, pady=(0, 4))
+        self._paned = paned
         self._panel_izquierdo(paned)
         self._panel_derecho(paned)
 
@@ -343,6 +480,7 @@ class Verificador(tk.Tk):
         ttk.Label(caja, text="DOCUMENTO COMPLETO", style="Sec.TLabel").pack(
             anchor="w", pady=(0, 4)
         )
+        self._construir_buscador(caja)
 
         marco = ttk.Frame(caja)
         marco.pack(fill="both", expand=True)
@@ -371,7 +509,40 @@ class Verificador(tk.Tk):
         hsb.grid(row=1, column=0, sticky="ew")
         self.doc.tag_configure("sep", foreground=SEP_FG)
         self.doc.tag_configure("texto", foreground=FG)
+        self.doc.tag_configure("coincidencia", background="#f5edc9")
+        self.doc.tag_configure("busqueda_activa", background="#e6ce8d")
         self.doc.configure(state="disabled")
+
+    def _construir_buscador(self, padre: ttk.Frame) -> None:
+        fila = ttk.Frame(padre)
+        fila.pack(fill="x", pady=(0, 4))
+        self.var_busqueda = tk.StringVar(value="")
+        self.entrada_busqueda = ttk.Entry(fila, textvariable=self.var_busqueda)
+        self.entrada_busqueda.pack(side="left", fill="x", expand=True)
+        self.entrada_busqueda.bind("<Return>", lambda _e: self.buscar())
+        ttk.Button(fila, text="Buscar", command=self.buscar).pack(side="left", padx=(6, 0))
+        ttk.Button(fila, text="◀", width=3, command=self.anterior).pack(
+            side="left", padx=(6, 0)
+        )
+        ttk.Button(fila, text="▶", width=3, command=self.siguiente).pack(
+            side="left", padx=(2, 0)
+        )
+        self.lbl_contador_busqueda = ttk.Label(fila, text="", style="Muted.TLabel")
+        self.lbl_contador_busqueda.pack(side="left", padx=(8, 0))
+
+        info = ttk.Frame(padre)
+        info.pack(fill="x", pady=(0, 4))
+        self.lbl_pagina = ttk.Label(info, text="", style="Sec.TLabel", width=9)
+        self.lbl_pagina.pack(side="left", anchor="n")
+        self.lbl_contexto = ttk.Label(
+            info,
+            text="",
+            style="Muted.TLabel",
+            justify="left",
+            anchor="w",
+            wraplength=520,
+        )
+        self.lbl_contexto.pack(side="left", fill="x", expand=True)
 
     # ------------------------------------------------------------ helpers
     def _cerrar(self) -> None:
@@ -424,6 +595,8 @@ class Verificador(tk.Tk):
                     self._estado(dato)
                 elif tipo == "cargar":
                     self._cargar()
+                elif tipo == "fallo":
+                    self._mostrar_fallo(dato)
                 elif tipo == "fin":
                     if self.var_estado.get().startswith("procesando"):
                         self._estado("listo")
@@ -435,7 +608,7 @@ class Verificador(tk.Tk):
 
     # ----------------------------------------------------------- arranque
     def _arrancar(self) -> None:
-        if not self.documento and not (self._ruta_proyecto() / "work" / "parsed.json").exists():
+        if not self.documentos:
             elegido = filedialog.askopenfilename(
                 title="Elegir programa de cátedra",
                 filetypes=[("Programas", "*.pdf *.docx *.odt"), ("Todos", "*.*")],
@@ -443,34 +616,149 @@ class Verificador(tk.Tk):
             if not elegido:
                 self._estado("sin documento")
                 return
-            self.documento = Path(elegido)
+            self.documentos = [Path(elegido)]
+            self.documento = self.documentos[0]
             self.proyecto = fenix_slug(self.documento.stem)
+            self.modo_lote = False
+            self.pendientes = []
 
-        if self.documento:
-            self.var_doc.set(f"{self.documento.name}  ·  proyecto {self.proyecto}")
+        if self.modo_lote:
+            if not self.pendientes:
+                self._mostrar_cierre()
+                return
+            self._ir_a_indice(self.documentos.index(self.pendientes[0]))
+            return
+        self._ir_a_indice(0)
+
+    def _json_verificacion(self, documento: Path) -> Path:
+        return Path.home() / "Desktop" / f"verificacion-{fenix_slug(documento.stem)}.json"
+
+    def _ya_revisado(self, documento: Path) -> bool:
+        return self._json_verificacion(documento).exists()
+
+    def _cancelar_avance(self) -> None:
+        if self._avance_id is not None:
+            try:
+                self.after_cancel(self._avance_id)
+            except tk.TclError:
+                pass
+            self._avance_id = None
+
+    def _actualizar_doc(self) -> None:
+        if not self.documento:
+            self.var_doc.set("")
+            return
+        if self.modo_lote:
+            if self.documento in self.pendientes:
+                ordinal = self.pendientes.index(self.documento) + 1
+                self.var_doc.set(
+                    f"documento {ordinal} de {len(self.pendientes)} · {self.documento.name}"
+                )
+            else:
+                self.var_doc.set(
+                    f"documento — de {len(self.pendientes)} · {self.documento.name} "
+                    "(ya revisado)"
+                )
         else:
-            self.var_doc.set(f"proyecto {self.proyecto}")
+            self.var_doc.set(f"{self.documento.name}  ·  proyecto {self.proyecto}")
 
+    def _ir_a_indice(self, indice: int) -> None:
+        if not self.documentos:
+            return
+        self._cancelar_avance()
+        self.indice_documento = max(0, min(indice, len(self.documentos) - 1))
+        self.documento = self.documentos[self.indice_documento]
+        self.proyecto = fenix_slug(self.documento.stem)
+        self.cargando = False
+        self.cargado = False
+        self._limpiar()
+        self._limpiar_documento()
+        self.var_guardado.set("")
+        self._actualizar_doc()
+        self._cargar_actual()
+
+    def _siguiente_pendiente(self, desde: int) -> int | None:
+        for indice in range(max(0, desde), len(self.documentos)):
+            if not self._ya_revisado(self.documentos[indice]):
+                return indice
+        return None
+
+    def _cargar_actual(self) -> None:
+        if not self.documento:
+            return
+        self.cargando = True
         ruta = self._ruta_proyecto()
-        if (ruta / "work" / "parsed.json").exists():
+        parsed = ruta / "work" / "parsed.json"
+        extra = ruta / "work" / "extracted.json"
+        if parsed.exists() and extra.exists():
             self._cargar()
             return
+        if not self.documento.is_file():
+            self._mostrar_fallo("no se encontró el archivo")
+            return
+        if self.modo_lote or not ruta.exists():
+            self._ejecutar_pipeline()
+            return
+        seguir = messagebox.askyesno(
+            "Falta parsed.json",
+            f"El proyecto “{self.proyecto}” existe, pero no tiene work/parsed.json.\n\n"
+            "¿Ejecutar ingest + parse ahora?",
+        )
+        if seguir:
+            self._ejecutar_pipeline()
+        else:
+            self._mostrar_fallo("falta work/parsed.json")
 
-        if ruta.exists():
-            seguir = messagebox.askyesno(
-                "Falta parsed.json",
-                f"El proyecto “{self.proyecto}” existe, pero no tiene work/parsed.json.\n\n"
-                "¿Ejecutar ingest + parse ahora?",
-            )
-            if not seguir:
-                self._estado("falta work/parsed.json")
-                return
-        self._ejecutar_pipeline()
+    def _mostrar_fallo(self, mensaje: str) -> None:
+        self._cancelar_avance()
+        self.cargando = False
+        self.cargado = False
+        nombre = self.documento.name if self.documento else "documento"
+        self.var_estado.set(f"error: {mensaje}")
+        self.var_guardado.set(f"Error en {nombre}: {mensaje}")
+        print(f"[error] {nombre}: {mensaje}", file=sys.stderr)
+        if self.modo_lote:
+            self._avance_id = self.after(2000, self._avanzar_tras_fallo)
+
+    def _avanzar_tras_fallo(self) -> None:
+        self._avance_id = None
+        siguiente = self._siguiente_pendiente(self.indice_documento + 1)
+        if siguiente is None:
+            self._mostrar_cierre()
+        else:
+            self._ir_a_indice(siguiente)
+
+    def abrir_otro(self) -> None:
+        if self.cargando:
+            messagebox.showinfo("Fénix", "Esperá a que termine la carga actual.")
+            return
+        elegido = filedialog.askopenfilename(
+            title="Abrir otro programa",
+            filetypes=[("Programas", "*.pdf *.docx *.odt"), ("Todos", "*.*")],
+        )
+        if not elegido:
+            return
+        ruta = Path(elegido)
+        self._cancelar_avance()
+        if not self.modo_lote:
+            self.documentos = [ruta]
+            self.pendientes = []
+            self._ir_a_indice(0)
+            return
+        if ruta in self.documentos:
+            indice = self.documentos.index(ruta)
+        else:
+            self.documentos.append(ruta)
+            if not self._ya_revisado(ruta):
+                self.pendientes.append(ruta)
+            indice = len(self.documentos) - 1
+        self._ir_a_indice(indice)
 
     def _ejecutar_pipeline(self) -> None:
         if not self.documento or not self.documento.is_file():
-            messagebox.showerror("Fénix", "No encuentro el documento para procesar.")
+            self._mostrar_fallo("no se encontró el archivo para procesar")
             return
+        self.cargando = True
         self._estado("procesando…")
         self.var_guardado.set("")
 
@@ -495,13 +783,16 @@ class Verificador(tk.Tk):
                     ]
                 )
                 if codigo != 0:
-                    self.cola.put(("log", "la ingesta falló; no sigo con parse"))
+                    self.cola.put(("fallo", f"la ingesta falló (código {codigo})"))
                     return
                 self.cola.put(("log", "$ parse"))
-                self._correr(["-m", "fenix_engine.cli", "parse", self.proyecto])
+                codigo = self._correr(["-m", "fenix_engine.cli", "parse", self.proyecto])
+                if codigo != 0:
+                    self.cola.put(("fallo", f"el parse falló (código {codigo})"))
+                    return
                 self.cola.put(("cargar", ""))
             except Exception as exc:  # noqa: BLE001
-                self.cola.put(("log", f"error: {type(exc).__name__}: {exc}"))
+                self.cola.put(("fallo", f"{type(exc).__name__}: {exc}"))
             finally:
                 self.cola.put(("fin", ""))
 
@@ -537,33 +828,42 @@ class Verificador(tk.Tk):
         self.filas_puntos.clear()
         self.filas_citas.clear()
         self.activo = None
+        self.observaciones = None
+        self.cargado = False
+        self.contar()
+
+    def _limpiar_documento(self) -> None:
+        self.doc.configure(state="normal")
+        self.doc.delete("1.0", "end")
+        self.doc.configure(state="disabled")
+        self._texto_panel = ""
+        self._texto_busqueda = ""
+        self._mapa_busqueda = []
+        self._separadores = []
+        self._limpiar_busqueda(resetear_entrada=True)
 
     def _cargar(self) -> None:
         ruta = self._ruta_proyecto()
         parsed_path = ruta / "work" / "parsed.json"
         extra_path = ruta / "work" / "extracted.json"
-        if not parsed_path.exists():
-            self._estado("falta work/parsed.json")
-            messagebox.showwarning(
-                "Fénix",
-                f"No existe {parsed_path}.\n\nEjecutá ingest + parse para este proyecto.",
-            )
+        if not parsed_path.exists() or not extra_path.exists():
+            self._mostrar_fallo("no se generó parsed.json / extracted.json")
             return
-        if not extra_path.exists():
-            messagebox.showwarning(
-                "Fénix",
-                f"No existe {extra_path}.\n\nSin el texto extraído no puedo mostrar el "
-                "documento de la derecha.",
-            )
+        try:
+            parsed = json.loads(parsed_path.read_text(encoding="utf-8"))
+            extraido = json.loads(extra_path.read_text(encoding="utf-8"))
+            self._limpiar()
+            self._construir_filas(parsed)
+            self._cargar_documento(extraido)
+        except Exception as exc:  # noqa: BLE001
+            self._mostrar_fallo(f"no se pudo mostrar: {type(exc).__name__}: {exc}")
             return
-        parsed = json.loads(parsed_path.read_text(encoding="utf-8"))
-        extraido = json.loads(extra_path.read_text(encoding="utf-8"))
-        self._limpiar()
-        self._construir_filas(parsed)
-        self._cargar_documento(extraido)
+        self.cargado = True
+        self.cargando = False
         self.contar()
-        self._estado(f"listo · {len(self.filas_unidades)} unidades · "
-                     f"{len(self.filas_puntos)} puntos")
+        self._estado(
+            f"listo · {len(self.filas_unidades)} unidades · {len(self.filas_puntos)} puntos"
+        )
 
     def _bloque(self, titulo: str) -> None:
         tk.Label(
@@ -615,13 +915,14 @@ class Verificador(tk.Tk):
         return etiqueta
 
     def _activar(self, fila: dict, enfocar: bool = False) -> None:
-        if self.activo is not None and self.activo is not fila:
-            self.activo["barra"].configure(bg=BG_ROW)
-            self.activo["frame"].configure(highlightbackground=BORDER)
+        anterior = self.activo
+        if anterior is not None and anterior is not fila:
+            self.activo = None
+            self._aplicar_estado(anterior)
         self.activo = fila
         fila["barra"].configure(bg=ACCENT)
         fila["frame"].configure(highlightbackground=ACCENT)
-        if enfocar:
+        if enfocar and "editor" in fila:
             fila["editor"].focus_set()
             fila["editor"].see("1.0")
 
@@ -644,6 +945,111 @@ class Verificador(tk.Tk):
         self._actualizar_preview(fila)
         self.contar()
 
+    def _pintar_fondo(self, widget: tk.Misc, color: str) -> None:
+        clase = widget.winfo_class()
+        if clase in {"Frame", "Label", "Checkbutton"}:
+            widget.configure(bg=color)
+        elif clase == "Button":
+            widget.configure(bg=color, activebackground=color)
+        for hijo in widget.winfo_children():
+            self._pintar_fondo(hijo, color)
+
+    def _cabecera(
+        self,
+        padre: tk.Frame,
+        texto: str,
+        texto_busqueda: str,
+        negrita: bool = False,
+        tamano: int = 10,
+    ) -> tuple[tk.Frame, tk.Label, tk.Label]:
+        marco = tk.Frame(padre, bg=BG_ROW)
+        marco.pack(fill="x")
+        etiqueta = tk.Label(
+            marco,
+            text=texto,
+            bg=BG_ROW,
+            fg=FG,
+            anchor="w",
+            justify="left",
+            wraplength=490,
+            font=("DejaVu Sans", tamano, "bold" if negrita else "normal"),
+        )
+        etiqueta.pack(side="left", fill="x", expand=True)
+        boton = tk.Button(
+            marco,
+            text="buscar",
+            font=("DejaVu Sans", 8),
+            relief="flat",
+            bg=BG_ROW,
+            fg=MUTED,
+            activebackground=BG_HUE,
+            bd=0,
+            cursor="hand2",
+            command=lambda: self.buscar_texto(texto_busqueda),
+        )
+        boton.pack(side="right", padx=(6, 0))
+        estado = tk.Label(
+            marco,
+            text="",
+            bg=BG_ROW,
+            fg=MUTED,
+            font=("DejaVu Sans", 8),
+        )
+        estado.pack(side="right", padx=(6, 0))
+        return marco, etiqueta, estado
+
+    def _checkboxes(self, controles: tk.Frame, fila: dict, texto_falso: str) -> None:
+        var_correcto = tk.BooleanVar(value=False)
+        var_falso = tk.BooleanVar(value=False)
+        tk.Checkbutton(
+            controles,
+            text="es correcto",
+            variable=var_correcto,
+            command=lambda: self._cambiar_estado(fila, "correcto"),
+            bg=BG_ROW,
+        ).pack(side="left", padx=(0, 6))
+        tk.Checkbutton(
+            controles,
+            text=texto_falso,
+            variable=var_falso,
+            command=lambda: self._cambiar_estado(fila, "falso"),
+            bg=BG_ROW,
+        ).pack(side="left", padx=(0, 10))
+        fila["var_correcto"] = var_correcto
+        fila["var_falso"] = var_falso
+
+    def _estado_fila(self, fila: dict) -> str:
+        if fila["var_falso"].get():
+            return "falso"
+        if fila["var_correcto"].get():
+            return "correcto"
+        return "sin_revisar"
+
+    def _cambiar_estado(self, fila: dict, cual: str) -> None:
+        if cual == "correcto" and fila["var_correcto"].get():
+            fila["var_falso"].set(False)
+        elif cual == "falso" and fila["var_falso"].get():
+            fila["var_correcto"].set(False)
+        self._aplicar_estado(fila)
+        self.contar()
+
+    def _aplicar_estado(self, fila: dict, estado: str | None = None) -> None:
+        estado = estado or self._estado_fila(fila)
+        fondos = {"correcto": "#eef7ee", "falso": "#fbefef", "sin_revisar": BG_ROW}
+        bordes = {"correcto": "#a9c7ad", "falso": "#d6a5a5", "sin_revisar": BORDER}
+        colores = {"correcto": "#2f6f4f", "falso": "#a34a4a", "sin_revisar": MUTED}
+        self._pintar_fondo(fila["cuerpo"], fondos[estado])
+        fila["frame"].configure(highlightbackground=bordes[estado])
+        fila["barra"].configure(bg=ACCENT if self.activo is fila else bordes[estado])
+        fila["estado_label"].configure(text=estado if estado != "sin_revisar" else "",
+                                       fg=colores[estado])
+        for campo in fila["campos"]:
+            clase = campo.winfo_class()
+            if clase == "TCombobox":
+                campo.configure(state="disabled" if estado == "correcto" else "readonly")
+            else:
+                campo.configure(state="disabled" if estado == "correcto" else "normal")
+
     def _crear_unidad(self, unidad: dict, numeros: list[str]) -> None:
         fila = self._fila_base()
         cuerpo = fila["cuerpo"]
@@ -654,20 +1060,13 @@ class Verificador(tk.Tk):
             cabecera += f" · {etiqueta}"
         if titulo and titulo != etiqueta:
             cabecera += f' · "{titulo}"'
-        tk.Label(cuerpo, text=cabecera, bg=BG_ROW, fg=FG, anchor="w", justify="left",
-                 wraplength=560, font=("DejaVu Sans", 10, "bold")).pack(fill="x")
+        cabecera_frame, cabecera_label, estado_label = self._cabecera(
+            cuerpo, cabecera, titulo or cabecera, negrita=True
+        )
 
         controles = tk.Frame(cuerpo, bg=BG_ROW)
         controles.pack(fill="x", pady=(4, 2))
-        variable = tk.BooleanVar(value=False)
-        casilla = tk.Checkbutton(
-            controles,
-            text="no es unidad",
-            variable=variable,
-            command=self.contar,
-            bg=BG_ROW,
-        )
-        casilla.pack(side="left", padx=(0, 8))
+        self._checkboxes(controles, fila, "no es unidad")
         tk.Label(controles, text="tipo real", bg=BG_ROW, fg=MUTED).pack(
             side="left", padx=(18, 5)
         )
@@ -696,11 +1095,12 @@ class Verificador(tk.Tk):
             {
                 "codigo": str(unidad.get("numero", "")),
                 "parser": titulo,
-                "falsa": variable,
                 "tipo": tipo,
                 "editor": editor,
                 "preview": preview,
                 "nota": nota,
+                "estado_label": estado_label,
+                "campos": [editor, nota, tipo],
             }
         )
         self.filas_unidades.append(fila)
@@ -708,11 +1108,9 @@ class Verificador(tk.Tk):
         editor.bind("<<Modified>>", lambda _e, f=fila: self._modificado(f))
         for widget in (editor, nota):
             widget.bind("<FocusIn>", lambda _e, f=fila: self._activar(f))
-        for widget in (fila["frame"], cuerpo):
+        for widget in (fila["frame"], cuerpo, cabecera_frame, cabecera_label):
             widget.bind("<Button-1>", lambda _e, f=fila: self._activar(f))
-        for widget in cuerpo.winfo_children():
-            if isinstance(widget, tk.Label):
-                widget.bind("<Button-1>", lambda _e, f=fila: self._activar(f, True))
+        cabecera_label.bind("<Button-1>", lambda _e, f=fila: self._activar(f, True))
         self._enlazar_rueda(cuerpo)
 
     def _crear_punto(self, punto: dict, numeros: list[str], unidad: dict) -> None:
@@ -721,19 +1119,13 @@ class Verificador(tk.Tk):
         titulo = punto.get("titulo") or ""
         codigo = str(punto.get("codigo") or "")
         cabecera = f'{codigo} · "{titulo}"'
-        tk.Label(cuerpo, text=cabecera, bg=BG_ROW, fg=FG, anchor="w", justify="left",
-                 wraplength=560, font=("DejaVu Sans", 10)).pack(fill="x")
+        cabecera_frame, cabecera_label, estado_label = self._cabecera(
+            cuerpo, cabecera, titulo or codigo
+        )
 
         controles = tk.Frame(cuerpo, bg=BG_ROW)
         controles.pack(fill="x", pady=(4, 2))
-        variable = tk.BooleanVar(value=False)
-        tk.Checkbutton(
-            controles,
-            text="no es punto",
-            variable=variable,
-            command=self.contar,
-            bg=BG_ROW,
-        ).pack(side="left", padx=(0, 8))
+        self._checkboxes(controles, fila, "no es punto")
         tk.Label(controles, text="unidad correcta", bg=BG_ROW, fg=MUTED).pack(
             side="left", padx=(18, 5)
         )
@@ -769,11 +1161,12 @@ class Verificador(tk.Tk):
             {
                 "codigo": codigo,
                 "parser": titulo,
-                "falsa": variable,
                 "unidad": unidad_correcta,
                 "editor": editor,
                 "preview": preview,
                 "nota": nota,
+                "estado_label": estado_label,
+                "campos": [editor, nota, unidad_correcta],
             }
         )
         self.filas_puntos.append(fila)
@@ -781,30 +1174,22 @@ class Verificador(tk.Tk):
         editor.bind("<<Modified>>", lambda _e, f=fila: self._modificado(f))
         for widget in (editor, nota):
             widget.bind("<FocusIn>", lambda _e, f=fila: self._activar(f))
-        for widget in (fila["frame"], cuerpo):
+        for widget in (fila["frame"], cuerpo, cabecera_frame, cabecera_label):
             widget.bind("<Button-1>", lambda _e, f=fila: self._activar(f))
-        for widget in cuerpo.winfo_children():
-            if isinstance(widget, tk.Label):
-                widget.bind("<Button-1>", lambda _e, f=fila: self._activar(f, True))
+        cabecera_label.bind("<Button-1>", lambda _e, f=fila: self._activar(f, True))
         self._enlazar_rueda(cuerpo)
 
     def _crear_cita(self, cita: dict, indice: int) -> None:
         fila = self._fila_base()
         cuerpo = fila["cuerpo"]
         cruda = cita.get("cruda") or ""
-        tk.Label(
-            cuerpo,
-            text=f"B{indice + 1} · {cruda}",
-            bg=BG_ROW,
-            fg=FG,
-            anchor="w",
-            justify="left",
-            wraplength=560,
-            font=("DejaVu Sans", 9),
-        ).pack(fill="x")
+        cabecera_frame, cabecera_label, estado_label = self._cabecera(
+            cuerpo, f"B{indice + 1} · {cruda}", cruda[:60], tamano=9
+        )
 
         controles = tk.Frame(cuerpo, bg=BG_ROW)
         controles.pack(fill="x", pady=(4, 0))
+        self._checkboxes(controles, fila, "no es cita")
         tk.Label(controles, text="categoría", bg=BG_ROW, fg=MUTED).pack(side="left")
         categoria = ttk.Combobox(
             controles,
@@ -831,13 +1216,16 @@ class Verificador(tk.Tk):
                 "categoria": categoria,
                 "pertenece": pertenece,
                 "nota": nota,
+                "estado_label": estado_label,
+                "campos": [categoria, pertenece, nota],
             }
         )
         self.filas_citas.append(fila)
         for widget in (categoria, pertenece, nota):
             widget.bind("<FocusIn>", lambda _e, f=fila: self._activar(f))
-        for widget in (fila["frame"], cuerpo):
+        for widget in (fila["frame"], cuerpo, cabecera_frame, cabecera_label):
             widget.bind("<Button-1>", lambda _e, f=fila: self._activar(f))
+        cabecera_label.bind("<Button-1>", lambda _e, f=fila: self._activar(f, True))
         self._enlazar_rueda(cuerpo)
 
     def _crear_observaciones(self) -> None:
@@ -895,24 +1283,165 @@ class Verificador(tk.Tk):
             self.doc.insert("end", texto, tag)
         self.doc.configure(state="disabled")
         self.doc.yview_moveto(0)
+        self._texto_panel = self.doc.get("1.0", "end-1c")
+        self._texto_busqueda, self._mapa_busqueda = indice_busqueda(self._texto_panel)
+        self._separadores = [
+            (coincidencia.start(), int(coincidencia.group(1)))
+            for coincidencia in PATRON_PAGINA.finditer(self._texto_panel)
+        ]
+        self._limpiar_busqueda(resetear_entrada=True)
+
+    # ------------------------------------------------------------- buscador
+    def _limpiar_busqueda(self, resetear_entrada: bool = False) -> None:
+        self.doc.tag_remove("coincidencia", "1.0", "end")
+        self.doc.tag_remove("busqueda_activa", "1.0", "end")
+        self.coincidencias = []
+        self.indice_activo = -1
+        self._consulta_actual = ""
+        self.lbl_contador_busqueda.configure(text="")
+        self.lbl_pagina.configure(text="")
+        self.lbl_contexto.configure(text="")
+        if resetear_entrada:
+            self.var_busqueda.set("")
+
+    def buscar(self) -> None:
+        consulta = normalizar_busqueda(self.var_busqueda.get().strip())
+        self._limpiar_busqueda()
+        if not consulta or not self._texto_busqueda:
+            return
+        self._consulta_actual = consulta
+        encontrados: list[tuple[str, str, int]] = []
+        posicion = self._texto_busqueda.find(consulta)
+        while posicion >= 0:
+            fin_normal = posicion + len(consulta)
+            inicio_caracter = self._mapa_busqueda[posicion]
+            fin_caracter = self._mapa_busqueda[fin_normal - 1] + 1
+            inicio = self.doc.index(f"1.0 + {inicio_caracter} chars")
+            fin = self.doc.index(f"1.0 + {fin_caracter} chars")
+            encontrados.append((inicio, fin, inicio_caracter))
+            posicion = self._texto_busqueda.find(consulta, fin_normal)
+        self.coincidencias = encontrados
+        if not encontrados:
+            self.lbl_contador_busqueda.configure(text="sin coincidencias")
+            return
+        for inicio, fin, _offset in encontrados:
+            self.doc.tag_add("coincidencia", inicio, fin)
+        self.indice_activo = 0
+        self._mostrar_coincidencia()
+
+    def _mostrar_coincidencia(self) -> None:
+        if not self.coincidencias:
+            return
+        inicio, fin, offset = self.coincidencias[self.indice_activo]
+        self.doc.tag_remove("busqueda_activa", "1.0", "end")
+        self.doc.tag_add("busqueda_activa", inicio, fin)
+        self.doc.tag_raise("busqueda_activa")
+        self.doc.see(inicio)
+        total = len(self.coincidencias)
+        self.lbl_contador_busqueda.configure(text=f"{self.indice_activo + 1} de {total}")
+        pagina = pagina_en(offset, self._separadores)
+        self.lbl_pagina.configure(text=f"pág. {pagina}" if pagina is not None else "pág. ?")
+        self._mostrar_contexto(inicio)
+
+    def _mostrar_contexto(self, indice: str) -> None:
+        try:
+            linea = int(self.doc.index(indice).split(".")[0])
+        except (tk.TclError, ValueError):
+            self.lbl_contexto.configure(text="")
+            return
+        lineas = self._texto_panel.split("\n")
+
+        def recorta(texto: str, limite: int = 110) -> str:
+            limpio = " ".join(texto.split())
+            return limpio[:limite] + ("…" if len(limpio) > limite else "")
+
+        partes: list[str] = []
+        if linea >= 2:
+            partes.append(recorta(lineas[linea - 2]))
+        actual = lineas[linea - 1] if linea - 1 < len(lineas) else ""
+        partes.append(">> " + " ".join(actual.split()))
+        if linea < len(lineas):
+            partes.append(recorta(lineas[linea]))
+        self.lbl_contexto.configure(text="\n".join(parte for parte in partes if parte.strip()))
+
+    def anterior(self) -> None:
+        self._navegar(-1)
+
+    def siguiente(self) -> None:
+        self._navegar(1)
+
+    def _navegar(self, paso: int) -> None:
+        consulta = normalizar_busqueda(self.var_busqueda.get().strip())
+        if not self.coincidencias or consulta != self._consulta_actual:
+            self.buscar()
+            return
+        self.indice_activo = (self.indice_activo + paso) % len(self.coincidencias)
+        self._mostrar_coincidencia()
+
+    def buscar_texto(self, texto: str) -> None:
+        """Botón chico de cada fila: llena el buscador y busca. No toca el portapapeles."""
+        self.var_busqueda.set(texto)
+        self.entrada_busqueda.focus_set()
+        self.entrada_busqueda.selection_range(0, "end")
+        self.buscar()
 
     # ------------------------------------------------------------ contadores
+    def _resumen(self, filas: list[dict]) -> tuple[int, int, int, int]:
+        total = len(filas)
+        correctos = sum(1 for f in filas if f["var_correcto"].get())
+        falsos = sum(1 for f in filas if f["var_falso"].get())
+        return total, correctos, falsos, total - correctos - falsos
+
     def contar(self) -> None:
-        unidades = self.filas_unidades
-        puntos = self.filas_puntos
-        falsas = sum(1 for f in unidades if f["falsa"].get())
-        falsos = sum(1 for f in puntos if f["falsa"].get())
-        corregidos = sum(
-            1
-            for f in puntos
-            if f["editor"].get("1.0", "end-1c").strip() or f["unidad"].get().strip()
+        tu, cu, fu, su = self._resumen(self.filas_unidades)
+        tp, cp, fp, sp = self._resumen(self.filas_puntos)
+        tc, cc, fc, sc = self._resumen(self.filas_citas)
+        self.var_unidades.set(
+            f"Unidades {tu} total · {cu} correctos · {fu} falsos · {su} sin revisar"
         )
+        self.var_puntos.set(
+            f"Puntos {tp} total · {cp} correctos · {fp} falsos · {sp} sin revisar"
+        )
+        self.var_citas.set(
+            f"Citas {tc} total · {cc} correctos · {fc} falsos · {sc} sin revisar"
+        )
+        revisados = cu + fu + cp + fp + cc + fc
+        total = tu + tp + tc
+        porcentaje = round(100 * revisados / total) if total else 0
+        self.var_revisado.set(f"revisado: {porcentaje} %")
         sin_categoria = sum(1 for f in self.filas_citas if not f["categoria"].get().strip())
-        self.var_contadores.set(
-            f"Unidades {len(unidades)} · falsas {falsas}   |   "
-            f"Puntos {len(puntos)} · falsos {falsos} · corregidos {corregidos}   |   "
-            f"Citas sin categoría {sin_categoria}"
-        )
+        self.var_citas_sin_categoria.set(f"citas sin categoría: {sin_categoria}")
+
+    def _filas_visibles(self) -> list[dict]:
+        if not hasattr(self, "lienzo"):
+            return []
+        inicio, fin = self.lienzo.yview()
+        alto = max(1, self.interior.winfo_height())
+        arriba, abajo = inicio * alto, fin * alto
+        filas = self.filas_unidades + self.filas_puntos + self.filas_citas
+        return [
+            fila
+            for fila in filas
+            if fila["frame"].winfo_y() < abajo
+            and fila["frame"].winfo_y() + fila["frame"].winfo_height() > arriba
+        ]
+
+    def marcar_visibles(self) -> None:
+        visibles = self._filas_visibles()
+        if not visibles:
+            messagebox.showinfo("Fénix", "No hay filas visibles para marcar.")
+            return
+        if not messagebox.askyesno(
+            "Fénix",
+            f"¿Marcar {len(visibles)} fila(s) visibles como correctas?\n\n"
+            "Esto desmarca cualquier error en esas filas.",
+        ):
+            return
+        for fila in visibles:
+            fila["var_correcto"].set(True)
+            fila["var_falso"].set(False)
+            self._aplicar_estado(fila, "correcto")
+        self.contar()
 
     # ------------------------------------------------------------- guardado
     def _armar(self) -> dict:
@@ -920,7 +1449,8 @@ class Verificador(tk.Tk):
             {
                 "codigo": f["codigo"],
                 "parser": f["parser"],
-                "es_unidad": not f["falsa"].get(),
+                "estado": self._estado_fila(f),
+                "es_unidad": not f["var_falso"].get(),
                 "tipo_real": f["tipo"].get(),
                 "correcto": f["editor"].get("1.0", "end-1c"),
                 "nota": f["nota"].get(),
@@ -931,7 +1461,8 @@ class Verificador(tk.Tk):
             {
                 "codigo": f["codigo"],
                 "parser": f["parser"],
-                "es_punto": not f["falsa"].get(),
+                "estado": self._estado_fila(f),
+                "es_punto": not f["var_falso"].get(),
                 "unidad_correcta": f["unidad"].get(),
                 "correcto": f["editor"].get("1.0", "end-1c"),
                 "nota": f["nota"].get(),
@@ -942,23 +1473,34 @@ class Verificador(tk.Tk):
             {
                 "indice": f["indice"],
                 "cruda": f["cruda"][:60],
+                "estado": self._estado_fila(f),
                 "categoria": f["categoria"].get(),
                 "pertenece_a": f["pertenece"].get(),
                 "nota": f["nota"].get(),
             }
             for f in self.filas_citas
         ]
+        observaciones = (
+            self.observaciones.get("1.0", "end-1c") if self.observaciones is not None else ""
+        )
         return construir_salida(
             self.documento.name if self.documento else "",
             self.proyecto,
             unidades,
             puntos,
             bibliografia,
-            self.observaciones.get("1.0", "end-1c"),
+            observaciones,
         )
 
     def guardar(self) -> None:
-        destino = Path.home() / "Desktop" / f"verificacion-{self.proyecto}.json"
+        if not self.cargado:
+            self.var_guardado.set("No hay documento cargado para guardar.")
+            return
+        self._cancelar_avance()
+        destino = self._json_verificacion(self.documento) if self.documento else None
+        if destino is None:
+            self.var_guardado.set("No hay documento para guardar.")
+            return
         try:
             destino.parent.mkdir(parents=True, exist_ok=True)
             datos = self._armar()
@@ -972,6 +1514,129 @@ class Verificador(tk.Tk):
             return
         self.var_guardado.set(f"Guardado: {destino}")
         print(f"[guardado] {destino}")
+        if not self.modo_lote:
+            return
+        siguiente = self._siguiente_pendiente(self.indice_documento + 1)
+        nombre = (
+            self.documentos[siguiente].name if siguiente is not None else "fin de la lista"
+        )
+        self._estado(f"guardado · siguiente: {nombre}")
+        self._avance_id = self.after(1200, self._avanzar_tras_guardado)
+
+    def _avanzar_tras_guardado(self) -> None:
+        self._avance_id = None
+        siguiente = self._siguiente_pendiente(self.indice_documento + 1)
+        if siguiente is None:
+            self._mostrar_cierre()
+        else:
+            self._ir_a_indice(siguiente)
+
+    def _resumen_documentos(self) -> dict:
+        correctos = falsos = sin_revisar = revisados = 0
+        detalle = []
+        for documento in self.documentos:
+            ruta = self._json_verificacion(documento)
+            if not ruta.exists():
+                detalle.append({"archivo": documento.name, "revisado": False})
+                continue
+            try:
+                datos = json.loads(ruta.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                detalle.append(
+                    {"archivo": documento.name, "revisado": False, "error": str(exc)}
+                )
+                continue
+            revisados += 1
+            contadores = datos.get("contadores") or {}
+            correctos += (
+                contadores.get("unidades_correctas", 0)
+                + contadores.get("puntos_correctos", 0)
+                + contadores.get("citas_correctas", 0)
+            )
+            falsos += (
+                contadores.get("unidades_falsas", 0)
+                + contadores.get("puntos_falsos", 0)
+                + contadores.get("citas_falsas", 0)
+            )
+            sin_revisar += (
+                contadores.get("unidades_sin_revisar", 0)
+                + contadores.get("puntos_sin_revisar", 0)
+                + contadores.get("citas_sin_revisar", 0)
+            )
+            detalle.append(
+                {"archivo": documento.name, "revisado": True, "contadores": contadores}
+            )
+        return {
+            "documentos": len(self.documentos),
+            "revisados": revisados,
+            "correctos": correctos,
+            "falsos": falsos,
+            "sin_revisar": sin_revisar,
+            "detalle": detalle,
+        }
+
+    def _mostrar_cierre(self) -> None:
+        self._cancelar_avance()
+        self.cargando = False
+        self.cargado = False
+        self._resumen_final = self._resumen_documentos()
+        self._limpiar()
+        self._limpiar_documento()
+        self._paned.pack_forget()
+        self._barra_bottom.pack_forget()
+        if self._cierre is not None:
+            self._cierre.destroy()
+        resumen = self._resumen_final
+        self._cierre = ttk.Frame(self, padding=(30, 24))
+        self._cierre.pack(fill="both", expand=True)
+        ttk.Label(self._cierre, text="Revisión terminada", style="Titulo.TLabel").pack(
+            anchor="w"
+        )
+        ttk.Label(
+            self._cierre,
+            text=(
+                f"{resumen['revisados']} revisados · {resumen['correctos']} correctos · "
+                f"{resumen['falsos']} falsos · {resumen['sin_revisar']} sin revisar"
+            ),
+            font=("DejaVu Sans", 12),
+        ).pack(anchor="w", pady=(18, 4))
+        ttk.Label(
+            self._cierre,
+            text=(
+                f"{resumen['documentos']} documento(s) en la carpeta · "
+                f"{resumen['documentos'] - resumen['revisados']} sin JSON"
+            ),
+            style="Muted.TLabel",
+        ).pack(anchor="w")
+        ttk.Button(
+            self._cierre, text="Guardar resumen", command=self.guardar_resumen
+        ).pack(anchor="w", pady=(18, 6))
+        ttk.Label(
+            self._cierre, textvariable=self.var_resumen, style="Muted.TLabel"
+        ).pack(anchor="w")
+        self.var_doc.set("")
+        self.var_estado.set("lista terminada")
+
+    def guardar_resumen(self) -> None:
+        resumen = self._resumen_final or self._resumen_documentos()
+        nombre = fenix_slug(self.carpeta.name if self.carpeta else self.proyecto)
+        destino = Path.home() / "Desktop" / f"verificacion-resumen-{nombre}.json"
+        datos = {
+            "carpeta": str(self.carpeta) if self.carpeta else "",
+            "generado": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+            **resumen,
+        }
+        try:
+            destino.parent.mkdir(parents=True, exist_ok=True)
+            destino.write_text(
+                json.dumps(datos, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            self.var_resumen.set(f"No se pudo guardar el resumen: {exc}")
+            return
+        self.var_resumen.set(f"Resumen guardado: {destino}")
+        print(f"[resumen] {destino}")
 
     def abrir_carpeta(self) -> None:
         carpeta = Path.home() / "Desktop"
@@ -985,16 +1650,24 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Verificación humana de unidades, puntos y citas del parser."
     )
-    parser.add_argument("archivo", nargs="?", type=Path, help="programa .pdf o .docx")
+    parser.add_argument(
+        "ruta",
+        nargs="?",
+        type=Path,
+        help="programa .pdf/.docx/.odt o carpeta con documentos",
+    )
     parser.add_argument("--proyecto", help="id del proyecto (por defecto, el nombre del archivo)")
     args = parser.parse_args(argv)
 
-    documento = args.archivo.expanduser() if args.archivo else None
-    if documento is not None and not documento.is_file():
-        print(f"[error] no existe el archivo: {documento}", file=sys.stderr)
+    ruta = args.ruta.expanduser() if args.ruta else None
+    if ruta is not None and not ruta.exists():
+        print(f"[error] no existe la ruta: {ruta}", file=sys.stderr)
         raise SystemExit(2)
 
-    app = Verificador(documento, args.proyecto)
+    if ruta is not None and ruta.is_dir():
+        app = Verificador(carpeta=ruta)
+    else:
+        app = Verificador(documento=ruta, proyecto=args.proyecto)
     app.mainloop()
 
 
