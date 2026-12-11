@@ -325,6 +325,7 @@ class Verificador(tk.Tk):
             self.documentos = []
         self.indice_documento = 0
         self.documento = self.documentos[0] if self.documentos else None
+        self.proyecto_override = proyecto
         self.proyecto = fenix_slug(proyecto or (documento.stem if documento else "proyecto"))
         self.pendientes = (
             [doc for doc in self.documentos if not self._json_verificacion(doc).exists()]
@@ -342,6 +343,10 @@ class Verificador(tk.Tk):
         self.filas_unidades: list[dict] = []
         self.filas_puntos: list[dict] = []
         self.filas_citas: list[dict] = []
+        self.estados_citas: dict[int, dict] = {}
+        self._ocurrencias: dict[tuple[str, str | None], int] = {}
+        self._por_id: dict[str, list[int]] = {}
+        self._ids_referenciados: set[int] = set()
         self.activo: dict | None = None
         self.observaciones: tk.Text | None = None
 
@@ -546,6 +551,7 @@ class Verificador(tk.Tk):
 
     # ------------------------------------------------------------ helpers
     def _cerrar(self) -> None:
+        self._cancelar_avance()
         if self.proceso and self.proceso.poll() is None:
             self.proceso.terminate()
         self.destroy()
@@ -623,10 +629,11 @@ class Verificador(tk.Tk):
             self.pendientes = []
 
         if self.modo_lote:
-            if not self.pendientes:
+            primero = self._siguiente_pendiente(0)
+            if primero is None:
                 self._mostrar_cierre()
                 return
-            self._ir_a_indice(self.documentos.index(self.pendientes[0]))
+            self._ir_a_indice(primero)
             return
         self._ir_a_indice(0)
 
@@ -656,7 +663,7 @@ class Verificador(tk.Tk):
                 )
             else:
                 self.var_doc.set(
-                    f"documento — de {len(self.pendientes)} · {self.documento.name} "
+                    f"documento ? de {len(self.pendientes)} · {self.documento.name} "
                     "(ya revisado)"
                 )
         else:
@@ -668,7 +675,10 @@ class Verificador(tk.Tk):
         self._cancelar_avance()
         self.indice_documento = max(0, min(indice, len(self.documentos) - 1))
         self.documento = self.documentos[self.indice_documento]
-        self.proyecto = fenix_slug(self.documento.stem)
+        if not self.modo_lote and self.proyecto_override and self.indice_documento == 0:
+            self.proyecto = fenix_slug(self.proyecto_override)
+        else:
+            self.proyecto = fenix_slug(self.documento.stem)
         self.cargando = False
         self.cargado = False
         self._limpiar()
@@ -743,6 +753,7 @@ class Verificador(tk.Tk):
         if not self.modo_lote:
             self.documentos = [ruta]
             self.pendientes = []
+            self.proyecto_override = None
             self._ir_a_indice(0)
             return
         if ruta in self.documentos:
@@ -827,6 +838,10 @@ class Verificador(tk.Tk):
         self.filas_unidades.clear()
         self.filas_puntos.clear()
         self.filas_citas.clear()
+        self.estados_citas.clear()
+        self._ocurrencias = {}
+        self._por_id = {}
+        self._ids_referenciados.clear()
         self.activo = None
         self.observaciones = None
         self.cargado = False
@@ -875,10 +890,10 @@ class Verificador(tk.Tk):
             anchor="w",
         ).pack(fill="x", padx=6, pady=(12, 4))
 
-    def _fila_base(self) -> dict:
+    def _fila_base(self, sangria: int = 4) -> dict:
         marco = tk.Frame(self.interior, bg=BG_ROW, highlightthickness=1,
                          highlightbackground=BORDER)
-        marco.pack(fill="x", padx=4, pady=(0, 6))
+        marco.pack(fill="x", padx=(max(4, sangria), 4), pady=(0, 6))
         barra = tk.Frame(marco, bg=BG_ROW, width=3)
         barra.pack(side="left", fill="y")
         cuerpo = tk.Frame(marco, bg=BG_ROW)
@@ -998,9 +1013,18 @@ class Verificador(tk.Tk):
         estado.pack(side="right", padx=(6, 0))
         return marco, etiqueta, estado
 
-    def _checkboxes(self, controles: tk.Frame, fila: dict, texto_falso: str) -> None:
-        var_correcto = tk.BooleanVar(value=False)
-        var_falso = tk.BooleanVar(value=False)
+    def _checkboxes(
+        self,
+        controles: tk.Frame,
+        fila: dict,
+        texto_falso: str,
+        variables: tuple[tk.BooleanVar, tk.BooleanVar] | None = None,
+    ) -> None:
+        if variables is None:
+            var_correcto = tk.BooleanVar(value=False)
+            var_falso = tk.BooleanVar(value=False)
+        else:
+            var_correcto, var_falso = variables
         tk.Checkbutton(
             controles,
             text="es correcto",
@@ -1017,6 +1041,24 @@ class Verificador(tk.Tk):
         ).pack(side="left", padx=(0, 10))
         fila["var_correcto"] = var_correcto
         fila["var_falso"] = var_falso
+
+    def _estado_cita(self, indice: int, cita: dict) -> dict:
+        estado = {
+            "indice": indice,
+            "cita": cita,
+            "cruda": cita.get("cruda") or "",
+            "var_correcto": tk.BooleanVar(value=False),
+            "var_falso": tk.BooleanVar(value=False),
+            "categoria": tk.StringVar(value=""),
+            "pertenece": tk.StringVar(
+                value=(cita.get("alcance_nodo") or {}).get("codigo") or ""
+            ),
+            "nota": tk.StringVar(value=""),
+            "filas": [],
+        }
+        self.estados_citas[indice] = estado
+        self.filas_citas.append(estado)
+        return estado
 
     def _estado_fila(self, fila: dict) -> str:
         if fila["var_falso"].get():
@@ -1050,8 +1092,10 @@ class Verificador(tk.Tk):
             else:
                 campo.configure(state="disabled" if estado == "correcto" else "normal")
 
-    def _crear_unidad(self, unidad: dict, numeros: list[str]) -> None:
-        fila = self._fila_base()
+    def _crear_unidad(
+        self, unidad: dict, numeros: list[str], sangria: int = 4
+    ) -> None:
+        fila = self._fila_base(sangria)
         cuerpo = fila["cuerpo"]
         etiqueta = unidad.get("etiqueta") or ""
         titulo = unidad.get("titulo") or ""
@@ -1078,6 +1122,16 @@ class Verificador(tk.Tk):
         )
         tipo.set(tipo_por_etiqueta(etiqueta))
         tipo.pack(side="left")
+        bib_ids = unidad.get("bibliografia_unidad") or []
+        bib_codigo = str(unidad.get("numero", ""))
+        bib_label = tk.Label(
+            controles,
+            text=self._resumen_bibliografia(bib_ids, bib_codigo),
+            bg=BG_ROW,
+            fg=MUTED,
+            font=("DejaVu Sans", 8),
+        )
+        bib_label.pack(side="left", padx=(12, 0))
 
         tk.Label(cuerpo, text="debería decir", bg=BG_ROW, fg=MUTED, anchor="w").pack(
             fill="x", pady=(4, 0)
@@ -1101,6 +1155,9 @@ class Verificador(tk.Tk):
                 "nota": nota,
                 "estado_label": estado_label,
                 "campos": [editor, nota, tipo],
+                "bib_ids": bib_ids,
+                "bib_codigo": bib_codigo,
+                "bib_label": bib_label,
             }
         )
         self.filas_unidades.append(fila)
@@ -1113,8 +1170,10 @@ class Verificador(tk.Tk):
         cabecera_label.bind("<Button-1>", lambda _e, f=fila: self._activar(f, True))
         self._enlazar_rueda(cuerpo)
 
-    def _crear_punto(self, punto: dict, numeros: list[str], unidad: dict) -> None:
-        fila = self._fila_base()
+    def _crear_punto(
+        self, punto: dict, numeros: list[str], unidad: dict, sangria: int = 20
+    ) -> None:
+        fila = self._fila_base(sangria)
         cuerpo = fila["cuerpo"]
         titulo = punto.get("titulo") or ""
         codigo = str(punto.get("codigo") or "")
@@ -1144,6 +1203,27 @@ class Verificador(tk.Tk):
             bg=BG_ROW,
             fg=MUTED,
         ).pack(side="left", padx=(8, 0))
+
+        fuente = punto.get("fuente_bibliografia")
+        if fuente == "unidad":
+            aviso = "↳ hereda bibliografía de la unidad"
+        elif fuente == "general":
+            aviso = "↳ usa la bibliografía general"
+        elif fuente == "subpunto":
+            aviso = "↳ bibliografía en los subpuntos"
+        elif punto.get("sin_bibliografia"):
+            aviso = "sin bibliografía"
+        else:
+            aviso = ""
+        if aviso:
+            tk.Label(
+                cuerpo,
+                text=aviso,
+                bg=BG_ROW,
+                fg=MUTED,
+                anchor="w",
+                font=("DejaVu Sans", 9),
+            ).pack(fill="x", pady=(2, 0))
 
         tk.Label(cuerpo, text="debería decir", bg=BG_ROW, fg=MUTED, anchor="w").pack(
             fill="x", pady=(4, 0)
@@ -1179,53 +1259,186 @@ class Verificador(tk.Tk):
         cabecera_label.bind("<Button-1>", lambda _e, f=fila: self._activar(f, True))
         self._enlazar_rueda(cuerpo)
 
-    def _crear_cita(self, cita: dict, indice: int) -> None:
-        fila = self._fila_base()
+    def _crear_cita(self, estado: dict, sangria: int = 36) -> None:
+        fila = self._fila_base(sangria)
         cuerpo = fila["cuerpo"]
-        cruda = cita.get("cruda") or ""
+        cita = estado["cita"]
+        cruda = estado["cruda"]
+        pagina = cita.get("pagina")
+        cabecera = f"B{estado['indice'] + 1} · p. {pagina if pagina is not None else '?'} · {cruda}"
         cabecera_frame, cabecera_label, estado_label = self._cabecera(
-            cuerpo, f"B{indice + 1} · {cruda}", cruda[:60], tamano=9
+            cuerpo, cabecera, cruda[:60], tamano=9
         )
 
         controles = tk.Frame(cuerpo, bg=BG_ROW)
         controles.pack(fill="x", pady=(4, 0))
-        self._checkboxes(controles, fila, "no es cita")
+        self._checkboxes(
+            controles,
+            fila,
+            "no es cita",
+            variables=(estado["var_correcto"], estado["var_falso"]),
+        )
         tk.Label(controles, text="categoría", bg=BG_ROW, fg=MUTED).pack(side="left")
         categoria = ttk.Combobox(
             controles,
+            textvariable=estado["categoria"],
             values=["", *CATEGORIAS],
             state="readonly",
-            width=15,
+            width=13,
         )
-        categoria.set("")
-        categoria.pack(side="left", padx=(6, 14))
+        categoria.pack(side="left", padx=(6, 12))
         categoria.bind("<<ComboboxSelected>>", lambda _e: self.contar())
 
         tk.Label(controles, text="pertenece a", bg=BG_ROW, fg=MUTED).pack(side="left")
-        pertenece = tk.Entry(controles, bg="#ffffff", fg=FG, relief="solid", bd=1, width=12)
-        pertenece.pack(side="left", padx=(6, 14))
+        pertenece = tk.Entry(
+            controles,
+            textvariable=estado["pertenece"],
+            bg="#ffffff",
+            fg=FG,
+            relief="solid",
+            bd=1,
+            width=9,
+        )
+        pertenece.pack(side="left", padx=(6, 12))
 
         tk.Label(controles, text="nota", bg=BG_ROW, fg=MUTED).pack(side="left")
-        nota = tk.Entry(controles, bg="#ffffff", fg=FG, relief="solid", bd=1)
+        nota = tk.Entry(
+            controles,
+            textvariable=estado["nota"],
+            bg="#ffffff",
+            fg=FG,
+            relief="solid",
+            bd=1,
+        )
         nota.pack(side="left", fill="x", expand=True, padx=(6, 0))
 
         fila.update(
             {
-                "indice": indice,
+                "indice": estado["indice"],
                 "cruda": cruda,
-                "categoria": categoria,
-                "pertenece": pertenece,
-                "nota": nota,
                 "estado_label": estado_label,
                 "campos": [categoria, pertenece, nota],
+                "estado_cita": estado,
             }
         )
-        self.filas_citas.append(fila)
+        estado["filas"].append(fila)
         for widget in (categoria, pertenece, nota):
             widget.bind("<FocusIn>", lambda _e, f=fila: self._activar(f))
         for widget in (fila["frame"], cuerpo, cabecera_frame, cabecera_label):
             widget.bind("<Button-1>", lambda _e, f=fila: self._activar(f))
         cabecera_label.bind("<Button-1>", lambda _e, f=fila: self._activar(f, True))
+        self._enlazar_rueda(cuerpo)
+        self._aplicar_estado(fila)
+
+    def _subtitulo(self, texto: str, sangria: int) -> None:
+        tk.Label(
+            self.interior,
+            text=texto,
+            bg=BG,
+            fg=MUTED,
+            anchor="w",
+            font=("DejaVu Sans", 8, "italic"),
+        ).pack(fill="x", padx=(sangria, 4), pady=(1, 1))
+
+    def _resolver_cita(self, identificador: str, codigo: str | None = None) -> int | None:
+        if codigo is not None:
+            indice = self._ocurrencias.get((identificador, codigo))
+            if indice is not None:
+                return indice
+        indices = self._por_id.get(identificador) or []
+        return indices[0] if indices else None
+
+    def _crear_bibliografia(
+        self,
+        ids: list[str],
+        sangria: int,
+        etiqueta: str,
+        codigo: str | None = None,
+    ) -> None:
+        indices: list[int] = []
+        for identificador in ids:
+            indice = self._resolver_cita(identificador, codigo)
+            if indice is None:
+                continue
+            tipo = (self.estados_citas[indice]["cita"].get("alcance_nodo") or {}).get(
+                "tipo"
+            )
+            if tipo == "general" and codigo is not None:
+                continue
+            if indice not in indices and indice not in self._ids_referenciados:
+                indices.append(indice)
+        if not indices:
+            return
+        self._subtitulo(etiqueta, sangria)
+        for indice in indices:
+            self._crear_cita(self.estados_citas[indice], sangria + 8)
+            self._ids_referenciados.add(indice)
+
+    def _resumen_bibliografia(
+        self, ids: list[str], codigo: str | None = None
+    ) -> str:
+        if not self._por_id:
+            return ""
+        indices: list[int] = []
+        for identificador in ids:
+            indice = self._resolver_cita(identificador, codigo)
+            if indice is None:
+                continue
+            tipo = (self.estados_citas[indice]["cita"].get("alcance_nodo") or {}).get(
+                "tipo"
+            )
+            if tipo == "general" and codigo is not None:
+                continue
+            if indice not in indices:
+                indices.append(indice)
+        if not indices:
+            return ""
+        categorias = [
+            self.estados_citas[indice]["categoria"].get() for indice in indices
+        ]
+        if any(not categoria for categoria in categorias):
+            return f"bib {len(indices)}"
+        conteo: dict[str, int] = {}
+        for categoria in categorias:
+            conteo[categoria] = conteo.get(categoria, 0) + 1
+        abreviaturas = (
+            ("específica", "esp"),
+            ("complementaria", "comp"),
+            ("general", "gen"),
+            ("no es cita", "no cita"),
+        )
+        partes = [
+            f"{conteo[categoria]} {abreviatura}"
+            for categoria, abreviatura in abreviaturas
+            if conteo.get(categoria)
+        ]
+        return f"bib {len(indices)} " + " + ".join(partes)
+
+    def _crear_subpunto(self, subpunto: dict, sangria: int) -> None:
+        marco = tk.Frame(
+            self.interior, bg=BG_ROW, highlightthickness=1, highlightbackground=BORDER
+        )
+        marco.pack(fill="x", padx=(sangria, 4), pady=(0, 4))
+        cuerpo = tk.Frame(marco, bg=BG_ROW)
+        cuerpo.pack(fill="x", padx=8, pady=5)
+        tk.Label(
+            cuerpo,
+            text=f"{subpunto.get('codigo')} · {subpunto.get('titulo')}",
+            bg=BG_ROW,
+            fg=FG,
+            anchor="w",
+            justify="left",
+            wraplength=460,
+            font=("DejaVu Sans", 9),
+        ).pack(fill="x")
+        tk.Label(
+            cuerpo,
+            text=f"subpunto · p. {subpunto.get('pagina')}",
+            bg=BG_ROW,
+            fg=MUTED,
+            anchor="w",
+            font=("DejaVu Sans", 8),
+        ).pack(fill="x")
         self._enlazar_rueda(cuerpo)
 
     def _crear_observaciones(self) -> None:
@@ -1241,8 +1454,20 @@ class Verificador(tk.Tk):
 
     def _construir_filas(self, parsed: dict) -> None:
         unidades = parsed.get("unidades") or []
+        citas = parsed.get("citas") or []
         numeros = [str(i) for i in range(1, len(unidades) + 1)]
-        self._bloque("UNIDADES Y PUNTOS")
+        self._ocurrencias = {}
+        self._por_id = {}
+        for indice, cita in enumerate(citas):
+            identificador = cita.get("id")
+            codigo = (cita.get("alcance_nodo") or {}).get("codigo")
+            self._ocurrencias[(identificador, codigo)] = indice
+            self._por_id.setdefault(identificador, []).append(indice)
+        for indice, cita in enumerate(citas):
+            self._estado_cita(indice, cita)
+        self._ids_referenciados.clear()
+
+        self._bloque("ESTRUCTURA DEL DOCUMENTO")
         if not unidades:
             tk.Label(
                 self.interior,
@@ -1253,11 +1478,56 @@ class Verificador(tk.Tk):
             ).pack(fill="x", padx=8, pady=4)
         for unidad in unidades:
             self._crear_unidad(unidad, numeros)
+            self._crear_bibliografia(
+                unidad.get("bibliografia_unidad") or [],
+                20,
+                "bibliografía de la unidad",
+                str(unidad.get("numero", "")),
+            )
             for punto in unidad.get("puntos") or []:
                 self._crear_punto(punto, numeros, unidad)
+                if punto.get("bibliografia"):
+                    self._crear_bibliografia(
+                        punto["bibliografia"],
+                        36,
+                        "bibliografía del punto",
+                        punto.get("codigo"),
+                    )
+                for subpunto in punto.get("subpuntos") or []:
+                    self._crear_subpunto(subpunto, 36)
+                    if subpunto.get("bibliografia"):
+                        self._crear_bibliografia(
+                            subpunto["bibliografia"],
+                            52,
+                            "bibliografía del subpunto",
+                            subpunto.get("codigo"),
+                        )
 
-        self._bloque("BIBLIOGRAFÍA")
-        citas = parsed.get("citas") or []
+        general: list[int] = []
+        for indice, cita in enumerate(citas):
+            if (cita.get("alcance_nodo") or {}).get("tipo") == "general":
+                general.append(indice)
+        for identificador in parsed.get("bibliografia_general") or []:
+            indice = self._resolver_cita(identificador, None)
+            if indice is not None and indice not in general:
+                general.append(indice)
+        if general:
+            self._bloque("BIBLIOGRAFÍA GENERAL")
+            for indice in general:
+                if indice in self._ids_referenciados:
+                    continue
+                self._crear_cita(self.estados_citas[indice], 20)
+                self._ids_referenciados.add(indice)
+
+        sin_ubicar = [
+            indice for indice in range(len(citas)) if indice not in self._ids_referenciados
+        ]
+        if sin_ubicar:
+            self._bloque("CITAS SIN UBICAR")
+            for indice in sin_ubicar:
+                self._crear_cita(self.estados_citas[indice], 20)
+                self._ids_referenciados.add(indice)
+
         if not citas:
             tk.Label(
                 self.interior,
@@ -1266,8 +1536,6 @@ class Verificador(tk.Tk):
                 fg=MUTED,
                 anchor="w",
             ).pack(fill="x", padx=8, pady=4)
-        for indice, cita in enumerate(citas):
-            self._crear_cita(cita, indice)
 
         self._bloque("OBSERVACIONES")
         self._crear_observaciones()
@@ -1411,6 +1679,14 @@ class Verificador(tk.Tk):
         self.var_revisado.set(f"revisado: {porcentaje} %")
         sin_categoria = sum(1 for f in self.filas_citas if not f["categoria"].get().strip())
         self.var_citas_sin_categoria.set(f"citas sin categoría: {sin_categoria}")
+        for fila in self.filas_unidades:
+            etiqueta = fila.get("bib_label")
+            if etiqueta is not None:
+                etiqueta.configure(
+                    text=self._resumen_bibliografia(
+                        fila.get("bib_ids") or [], fila.get("bib_codigo")
+                    )
+                )
 
     def _filas_visibles(self) -> list[dict]:
         if not hasattr(self, "lienzo"):
@@ -1418,7 +1694,9 @@ class Verificador(tk.Tk):
         inicio, fin = self.lienzo.yview()
         alto = max(1, self.interior.winfo_height())
         arriba, abajo = inicio * alto, fin * alto
-        filas = self.filas_unidades + self.filas_puntos + self.filas_citas
+        filas = self.filas_unidades + self.filas_puntos
+        for estado in self.estados_citas.values():
+            filas.extend(estado["filas"])
         return [
             fila
             for fila in filas
@@ -1428,19 +1706,35 @@ class Verificador(tk.Tk):
 
     def marcar_visibles(self) -> None:
         visibles = self._filas_visibles()
-        if not visibles:
+        unicos: list[dict] = []
+        vistos: set[int] = set()
+        for fila in visibles:
+            estado = fila.get("estado_cita")
+            clave = id(estado) if estado is not None else id(fila)
+            if clave in vistos:
+                continue
+            vistos.add(clave)
+            unicos.append(fila)
+        if not unicos:
             messagebox.showinfo("Fénix", "No hay filas visibles para marcar.")
             return
         if not messagebox.askyesno(
             "Fénix",
-            f"¿Marcar {len(visibles)} fila(s) visibles como correctas?\n\n"
+            f"¿Marcar {len(unicos)} fila(s) visibles como correctas?\n\n"
             "Esto desmarca cualquier error en esas filas.",
         ):
             return
-        for fila in visibles:
-            fila["var_correcto"].set(True)
-            fila["var_falso"].set(False)
-            self._aplicar_estado(fila, "correcto")
+        for fila in unicos:
+            estado = fila.get("estado_cita")
+            if estado is not None:
+                estado["var_correcto"].set(True)
+                estado["var_falso"].set(False)
+                for duplicada in estado["filas"]:
+                    self._aplicar_estado(duplicada, "correcto")
+            else:
+                fila["var_correcto"].set(True)
+                fila["var_falso"].set(False)
+                self._aplicar_estado(fila, "correcto")
         self.contar()
 
     # ------------------------------------------------------------- guardado
@@ -1497,10 +1791,7 @@ class Verificador(tk.Tk):
             self.var_guardado.set("No hay documento cargado para guardar.")
             return
         self._cancelar_avance()
-        destino = self._json_verificacion(self.documento) if self.documento else None
-        if destino is None:
-            self.var_guardado.set("No hay documento para guardar.")
-            return
+        destino = Path.home() / "Desktop" / f"verificacion-{self.proyecto}.json"
         try:
             destino.parent.mkdir(parents=True, exist_ok=True)
             datos = self._armar()
