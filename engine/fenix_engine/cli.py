@@ -9,10 +9,10 @@ from pathlib import Path
 
 from . import __version__
 from .ingest import estado, ingerir
+from .parse import parsear_proyecto
 from .paths import crear, proyecto
 
 PENDIENTES = {
-    "parse": "estructura de unidades/puntos (FSM de 5 estados)",
     "profile": "síntesis por perfil",
     "validate": "verificación de citas contra el texto extraído",
     "assemble": "paquete .fenix + PDF/DOCX",
@@ -35,6 +35,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--catedra", default="")
     p.add_argument("--carrera", default="")
 
+    pa = sub.add_parser("parse", help="estructura unidades, puntos y citas")
+    pa.add_argument("proyecto")
+
     s = sub.add_parser("status", help="estado de las etapas")
     s.add_argument("proyecto")
 
@@ -46,14 +49,23 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "ingest":
         ruta = crear(args.proyecto, args.catedra, args.carrera)
-        for archivo in args.carpeta.iterdir() if args.carpeta.is_dir() else []:
-            if archivo.is_file():
+        if args.carpeta.is_dir():
+            for archivo in args.carpeta.iterdir():
                 destino = ruta / "raw" / archivo.name
-                if not destino.exists():
+                if archivo.is_file() and not destino.exists():
                     destino.write_bytes(archivo.read_bytes())
         datos = ingerir(ruta)
         total = sum(f.get("paginas", 0) for f in datos["fuentes"])
         print(f"[ok] {len(datos['fuentes'])} fuente(s), {total} página(s) -> {ruta / 'work'}")
+        return 0
+
+    if args.cmd == "parse":
+        resultado = parsear_proyecto(proyecto(args.proyecto))
+        puntos = sum(len(u["puntos"]) for u in resultado["unidades"])
+        print(
+            f"[ok] {len(resultado['unidades'])} unidad(es), {puntos} punto(s), "
+            f"{len(resultado['citas'])} cita(s) | estilo: {resultado['estilo_jerarquia']}"
+        )
         return 0
 
     if args.cmd == "status":
@@ -61,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd in PENDIENTES:
-        proyecto(args.proyecto)  # valida que exista
+        proyecto(args.proyecto)
         return _pendiente(args.cmd)
 
     return 2

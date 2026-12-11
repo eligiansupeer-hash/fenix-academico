@@ -1,0 +1,642 @@
+"""Parser curricular: FSM de 5 estados portada de CurricularSyllabusParser.kt.
+
+Diferencia con el original Kotlin: cada unidad, punto y cita se ancla a la página
+real del PDF. Sin página no hay validador de citas, y sin validador no hay producto.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .paths import escribir_json, leer_json
+
+# --------------------------------------------------------------------------- #
+# Normalización
+# --------------------------------------------------------------------------- #
+
+_STOPWORDS = {
+    "a", "al", "algo", "ante", "bajo", "con", "contra", "de", "del", "desde", "donde",
+    "durante", "e", "el", "ella", "en", "entre", "era", "es", "esa", "ese", "eso", "esta",
+    "este", "esto", "fue", "ha", "hacia", "hasta", "la", "las", "le", "les", "lo", "los",
+    "más", "mediante", "muy", "ni", "no", "o", "para", "pero", "por", "que", "se", "según",
+    "ser", "si", "sin", "sobre", "son", "su", "sus", "tal", "también", "te", "ti", "tu",
+    "un", "una", "uno", "y", "ya", "the", "of", "and",
+}
+
+_PARTICULAS = {
+    "de", "del", "la", "las", "los", "vda", "viuda", "van", "von", "da", "dos", "san", "santa",
+}
+
+
+def normalizar(texto: str) -> str:
+    """Minúsculas, sin acentos, espacios colapsados."""
+    sin_tildes = unicodedata.normalize("NFKD", texto)
+    plano = "".join(c for c in sin_tildes if not unicodedata.combining(c))
+    return re.sub(r"\s+", " ", plano.lower()).strip()
+
+
+def tokenizar(texto: str) -> list[str]:
+    return [t for t in re.findall(r"[a-z0-9]{3,}", normalizar(texto)) if t not in _STOPWORDS]
+
+
+def apellido_canonico(segmento: str) -> str:
+    tokens = [t for t in normalizar(segmento).split(" ") if t and t not in _PARTICULAS]
+    return tokens[0] if tokens else ""
+
+
+def simhash64(tokens: list[str]) -> int:
+    if not tokens:
+        return 0
+    vector = [0] * 64
+    for token in tokens:
+        h = int.from_bytes(hashlib.blake2b(token.encode(), digest_size=8).digest(), "big")
+        for i in range(64):
+            vector[i] += 1 if h >> i & 1 else -1
+    valor = 0
+    for i in range(64):
+        if vector[i] > 0:
+            valor |= 1 << i
+    return valor
+
+
+def hamming(a: int, b: int) -> int:
+    return bin(a ^ b).count("1")
+
+
+# --------------------------------------------------------------------------- #
+# Regex (equivalentes a las del parser Kotlin)
+# --------------------------------------------------------------------------- #
+
+_MACRO = re.compile(
+    r"^\s*(?:(?:\d+[\.\-\)]\s*)?)(UNIDAD(?:\s+TEM[AÁ]TICA)?|BOLILLA|M[OÓ]DULO|EJE(?:\s+TEM[AÁ]TICO)?"
+    r"|BLOQUE(?:\s+TEM[AÁ]TICO)?|GU[IÍ]A(?:\s+DE\s+APRENDIZAJE|\s+DE\s+ESTUDIO)?|PARTE|SECCI[OÓ]N"
+    r"|CAP[IÍ]TULO)\s*(?:N\s*[°ºo\.]?\s*)?"
+    r"([IVXLCDM]+|\d+|[A-Z](?=[\.\:\-\s])|PRIMER[OA]?|SEGUND[OA]|TERCER[OA]?|CUART[OA]|QUINT[OA]"
+    r"|SEXT[OA]|S[EÉ]PTIM[OA]|OCTAV[OA]|NOVEN[OA]|D[EÉ]CIM[OA]|UNO|DOS|TRES|CUATRO|CINCO|SEIS"
+    r"|SIETE|OCHO|NUEVE|DIEZ)\b[\s\.\:\-—–]*(.*)$",
+    re.IGNORECASE,
+)
+_DECIMAL = re.compile(
+    r"^\s*(?:TEMA|PUNTO|CONTENIDO|APARTADO)?\s*(\d{1,2}(?:\.\d{1,2}){1,3})[\.\)\-\s—–:]+\s*(.+)$",
+    re.IGNORECASE,
+)
+_ORDINAL = re.compile(
+    r"^\s*(?:(?:TEMA|PUNTO|SUBTEMA|CONTENIDO)\b\s*(\d{1,2}|[A-Z])|(\d{1,2})\s*[\)\.\-—–])"
+    r"\s*[\.\:\-—–]?\s*(.+)$",
+    re.IGNORECASE,
+)
+_SUBPUNTO_LETRA = re.compile(r"^\s*([a-zA-Z])[\)\.\-]\s+(.+)$")
+_ITEM_LETRADO = re.compile(r"^\s*([a-zA-Z])\s*[\)\.\-—–]+\s*(.+)$")
+_CONTENIDOS = re.compile(r"^\s*CONTENIDOS?(?:\s+M[IÍ]NIMOS)?\s*:?\s*$", re.IGNORECASE)
+_BIB_GENERAL = re.compile(
+    r"^\s*(?:\d+[\.\-\)]\s*)?(?:BIBLIOGRAF[IÍ]A\s+GENERAL(?:\s+DE\s+LA\s+C[AÁ]TEDRA|\s+DEL\s+PROGRAMA)?"
+    r"|REFERENCIAS\s+BIBLIOGR[AÁ]FICAS\s+GENERALES|OBRAS\s+CITADAS|FUENTES\s+DOCUMENTALES\s+GENERALES)"
+    r"\s*:?\s*$",
+    re.IGNORECASE,
+)
+_BIB_UNIDAD = re.compile(
+    r"^\s*(?:•|\-|\*|\d+[\.\)])?\s*(?:BIBLIOGRAF[IÍ]A(?:\s+DE\s+LA\s+UNIDAD|\s+ESPEC[IÍ]FICA"
+    r"|\s+DEL\s+M[OÓ]DULO|\s+DE\s+LA\s+BOLILLA)?|LECTURAS\s+RECOMENDADAS"
+    r"|MATERIAL\s+DE\s+LECTURA"
+    r"|FUENTES\s+DE\s+INFORMACI[OÓ]N)\s*:?\s*(.*)$",
+    re.IGNORECASE,
+)
+_SUB_OBLIGATORIA = re.compile(
+    r"\b(OBLIGATORIA|TRONCAL|DOCTRINA\s+CENTRAL|FUNDAMENTAL|B[AÁ]SICA|ESPEC[IÍ]FICA)\b",
+    re.IGNORECASE,
+)
+_SUB_COMPLEMENTARIA = re.compile(
+    r"\b(COMPLEMENTARIA|DE\s+CONSULTA|AMPLIATORIA|OPTATIVA|PR[AÁ]CTICA|CASU[IÍ]STICA|JURISPRUDENCIA"
+    r"|FALLOS)\b",
+    re.IGNORECASE,
+)
+_DETECTOR_CITA = re.compile(
+    r"^\s*(?:[\-•\*]\s*|\[\d+\]\s*|\d+\.\s*)?"
+    r"([A-ZÁÉÍÓÚÑÜ][a-záéíóúñüA-ZÁÉÍÓÚÑÜ\-\s]{1,35}),\s*"
+    r"([A-ZÁÉÍÓÚÑÜ][a-záéíóúñü\.\s]{0,25}?)(?:\s*[\(\[]\s*(\d{4}[a-z]?)\s*[\)\]]"
+    r"|\s*[\.,;]\s*(\d{4}[a-z]?)\b|\s*[\:\.\-—]\s*[\"«“]?[A-ZÁÉÍÓÚÑÜ])",
+    re.IGNORECASE,
+)
+_RANGO_PAGINAS = re.compile(
+    r"\b(?:pp?\.|p[aá]gs?\.|p[aá]ginas?)\s*(\d{1,4})\s*(?:[\-–—a]\s*(\d{1,4}))?\b", re.IGNORECASE
+)
+_ANIO = re.compile(r"\b(18\d{2}|19\d{2}|20[0-3]\d)[a-z]?\b")
+_SEPARADOR_TEMAS = re.compile(r"(?:\.\s+\-\s+|(?<=[\.\!\?;])\s+)")
+_ESPACIOS = re.compile(r"\s+")
+
+UMBRAL_AFINIDAD = 0.34  # a partir de acá una cita suelta se ancla a un punto
+
+_TERMINALES = {".", ";", ":", "!", "?", "…"}
+_CIERRES = "\"'”’)]}"
+_APERTURAS = {"¿", "¡", "“", '"', "‘", "'", "(", "["}
+
+_NUMERALES = {
+    "primer": 1, "primero": 1, "primera": 1, "uno": 1,
+    "segundo": 2, "segunda": 2, "dos": 2,
+    "tercer": 3, "tercero": 3, "tercera": 3, "tres": 3,
+    "cuarto": 4, "cuarta": 4, "cuatro": 4,
+    "quinto": 5, "quinta": 5, "cinco": 5,
+    "sexto": 6, "sexta": 6, "seis": 6,
+    "septimo": 7, "septima": 7, "siete": 7,
+    "octavo": 8, "octava": 8, "ocho": 8,
+    "noveno": 9, "novena": 9, "nueve": 9,
+    "decimo": 10, "decima": 10, "diez": 10,
+}
+_ROMANOS = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000}
+
+
+def a_entero(token: str, fallback: int) -> int:
+    """Arábigo, romano, letra o numeral en español -> 1-based."""
+    plano = normalizar(token)
+    limpio = plano.upper()
+    if limpio.isdigit():
+        return int(limpio)
+    if plano in _NUMERALES:
+        return _NUMERALES[plano]
+    if limpio and all(c in _ROMANOS for c in limpio):
+        total, previo = 0, 0
+        for c in reversed(limpio):
+            actual = _ROMANOS[c]
+            total += -actual if actual < previo else actual
+            previo = actual
+        if 1 <= total <= 50:
+            return total
+    if len(limpio) == 1 and "A" <= limpio <= "Z":
+        return ord(limpio) - 64
+    return fallback
+
+
+# --------------------------------------------------------------------------- #
+# Modelo
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class Punto:
+    codigo: str
+    titulo: str
+    pagina: int
+    contenido: str
+    conceptos: list[str] = field(default_factory=list)
+    subpuntos: list[dict] = field(default_factory=list)
+
+
+@dataclass
+class Unidad:
+    numero: int
+    titulo: str
+    etiqueta: str
+    pagina: int
+    implicita: bool = False
+    puntos: list[Punto] = field(default_factory=list)
+
+
+@dataclass
+class Cita:
+    id: str
+    fuente_id: str
+    pagina: int
+    unidad: int
+    punto: str | None
+    cruda: str
+    autores: list[str]
+    titulo: str
+    anio: int | None
+    paginas: tuple[int | None, int | None]
+    alcance: str
+    global_ref: bool = False
+    afinidad: float = 0.0
+
+
+# --------------------------------------------------------------------------- #
+# Utilidades de línea
+# --------------------------------------------------------------------------- #
+
+
+def colapsar(texto: str) -> str:
+    return _ESPACIOS.sub(" ", texto).strip()
+
+
+def termina_oracion(linea: str) -> bool:
+    cola = linea.rstrip().rstrip(_CIERRES)
+    return bool(cola) and cola[-1] in _TERMINALES
+
+
+def empieza_oracion(linea: str) -> bool:
+    limpio = linea.lstrip()
+    return bool(limpio) and (limpio[0].isupper() or limpio[0] in _APERTURAS)
+
+
+def es_subtitulo_libre(linea: str) -> bool:
+    t = linea.strip()
+    if not 8 <= len(t) <= 96 or t.endswith("."):
+        return False
+    if any(p in t for p in ("UNIVERSIDAD", "FACULTAD", "PROGRAMA")):
+        return False
+    letras = [c for c in t if c.isalpha()]
+    return len(letras) >= 3 and all(c.isupper() for c in letras)
+
+
+def sanear_ocr(texto: str) -> list[str]:
+    texto = texto.replace("\r\n", "\n").replace("\r", "\n")
+    texto = re.sub(r"(?<=[a-záéíóúñA-ZÁÉÍÓÚÑ])@(?=[a-záéíóúñA-ZÁÉÍÓÚÑ])", "a", texto)
+    texto = re.sub(r"(?<=[a-záéíóúñA-ZÁÉÍÓÚÑ])0(?=[a-záéíóúñA-ZÁÉÍÓÚÑ])", "o", texto)
+    return texto.split("\n")
+
+
+def _separar_temas(texto: str) -> list[str]:
+    partes = [p.strip().rstrip(".;:") for p in _SEPARADOR_TEMAS.split(texto)]
+    return [p for p in partes if len(p) >= 3]
+
+
+def _cita_id(apellido: str, anio: int | None, titulo: str) -> str:
+    clave = f"{apellido}|{anio or 0}|{normalizar(titulo)}".encode()
+    return "CIT-" + hashlib.sha1(clave).hexdigest()[:8].upper()
+
+
+def _titulo_de_cita(cruda: str, apellido: str, anio: int | None) -> str:
+    trabajo = cruda
+    comillas = re.search(r"[\"«“]([^\"»”]{6,160})[\"»”]", trabajo)
+    if comillas:
+        return comillas.group(1).strip()
+    if anio is not None:
+        idx = trabajo.find(str(anio))
+        if idx != -1 and idx + 4 < len(trabajo):
+            trabajo = re.sub(r"^[)\].:,;\s\-—]+", "", trabajo[idx + 4:])
+    else:
+        idx = trabajo.lower().find(apellido.lower())
+        if idx != -1:
+            resto = trabajo[idx + len(apellido):]
+            corte = min((p for p in (resto.find(":"), resto.find(".")) if p != -1), default=-1)
+            if corte != -1 and corte + 1 < len(resto):
+                trabajo = resto[corte + 1:].strip()
+    corte = re.search(
+        r"\b(?:Editorial|Ed\.|Ediciones|pp\.|pág\.|págs\.|cap\.|en\s+[A-ZÁÉÍÓÚÑ])\b",
+        trabajo,
+        re.IGNORECASE,
+    )
+    if corte and corte.start() > 8:
+        trabajo = trabajo[: corte.start()]
+    return re.sub(r"[.,;\s\-—]+$", "", trabajo).lstrip()
+
+
+def _leer_cita(linea: str, alcance: str, unidad: int, punto: str | None) -> Cita | None:
+    limpia = linea.strip().lstrip("-•*").strip()
+    if len(limpia) < 10:
+        return None
+    m = _DETECTOR_CITA.search(limpia)
+    if m:
+        apellido_bruto = m.group(1).strip()
+        nombre = m.group(2).strip()
+        anio_txt = m.group(3) or m.group(4) or ""
+        anio = int(anio_txt[:4]) if anio_txt[:4].isdigit() else None
+        if anio is None:
+            hallado = _ANIO.search(limpia)
+            anio = int(hallado.group(1)) if hallado else None
+    else:
+        if alcance == "INLINE":
+            return None
+        partes = re.split(r"[,:.]", limpia, maxsplit=2)
+        if len(partes) < 2:
+            return None
+        apellido_bruto = partes[0].strip()
+        nombre = partes[1].strip()
+        hallado = _ANIO.search(limpia)
+        anio = int(hallado.group(1)) if hallado else None
+
+    apellido = apellido_canonico(apellido_bruto)
+    titulo = _titulo_de_cita(limpia, apellido_bruto, anio)
+    rango = _RANGO_PAGINAS.search(limpia)
+    desde = int(rango.group(1)) if rango else None
+    hasta = (int(rango.group(2)) if rango and rango.group(2) else desde) if rango else None
+    return Cita(
+        id=_cita_id(apellido, anio, titulo),
+        fuente_id="",
+        pagina=0,
+        unidad=unidad,
+        punto=punto,
+        cruda=limpia,
+        autores=[f"{apellido_bruto}, {nombre}".strip(", ")],
+        titulo=titulo,
+        anio=anio,
+        paginas=(desde, hasta),
+        alcance=alcance,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# FSM
+# --------------------------------------------------------------------------- #
+
+
+def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
+    """paginas: [{"pagina": 1, "texto": "..."}] en orden."""
+    lineas: list[tuple[int, str]] = []
+    for bloque in paginas:
+        for linea in sanear_ocr(bloque.get("texto", "")):
+            if linea.strip():
+                lineas.append((bloque["pagina"], linea))
+
+    tiene_contenedores = any(_MACRO.fullmatch(linea.strip()) for _, linea in lineas)
+
+    unidades: list[Unidad] = []
+    citas: list[Cita] = []
+    estado = "PREAMBULO"
+    unidad: Unidad | None = None
+    punto: Punto | None = None
+    pagina_actual = 1
+    cerro_oracion = True
+    estilo = "UNIDADES_ESTANDAR"
+
+    def nueva_unidad(
+        numero: int, etiqueta: str, titulo: str, pagina: int, implicita: bool = False
+    ) -> Unidad:
+        u = Unidad(numero, titulo or etiqueta, etiqueta, pagina, implicita)
+        unidades.append(u)
+        return u
+
+    for pagina, cruda in lineas:
+        linea = cruda.strip()
+        pagina_actual = pagina
+
+        # 1. Bibliografía general
+        if _BIB_GENERAL.fullmatch(linea):
+            estado = "BIB_GENERAL"
+            punto = None
+            continue
+
+        # 2. Macro-contenedor
+        m = _MACRO.fullmatch(linea)
+        if m:
+            tipo = m.group(1).upper()
+            token = m.group(2)
+            titulo = colapsar(m.group(3))
+            numero = a_entero(token, len(unidades) + 1)
+            etiqueta = f"{tipo} {token.upper()}"
+            estilo = tipo
+            unidad = nueva_unidad(numero, etiqueta, titulo, pagina)
+            punto = None
+            estado = "CABECERA_UNIDAD"
+            continue
+
+        # 3. Bibliografía de unidad
+        mb = _BIB_UNIDAD.fullmatch(linea)
+        if mb and estado != "BIB_GENERAL":
+            estado = "BIB_UNIDAD"
+            continue
+
+        # 3.5 Bloque CONTENIDOS
+        if unidad is not None and _CONTENIDOS.fullmatch(linea):
+            estado = "CONTENIDOS"
+            punto = None
+            cerro_oracion = True
+            continue
+
+        # 4. Sub-encabezados de bibliografía
+        if estado in ("BIB_UNIDAD", "BIB_GENERAL"):
+            if len(linea) < 65 and not _DETECTOR_CITA.search(linea):
+                if _SUB_COMPLEMENTARIA.search(linea) or _SUB_OBLIGATORIA.search(linea):
+                    continue
+
+        # 5. Líneas de bibliografía
+        if estado in ("BIB_UNIDAD", "BIB_GENERAL"):
+            alcance = "GENERAL" if estado == "BIB_GENERAL" else "UNIDAD"
+            numero = unidad.numero if (alcance == "UNIDAD" and unidad) else 0
+            cita = _leer_cita(linea, alcance, numero, None)
+            if cita:
+                cita.fuente_id, cita.pagina = fuente_id, pagina
+                citas.append(cita)
+            continue
+
+        # 6. Contenidos de la unidad
+        if estado == "CONTENIDOS" and unidad is not None:
+            letrado = _ITEM_LETRADO.fullmatch(linea)
+            decimal = _DECIMAL.fullmatch(linea)
+            codigo_decimal = decimal.group(1).strip() if decimal else None
+            unidad_decimal = int(codigo_decimal.split(".")[0]) if codigo_decimal else None
+            if letrado:
+                letra = letrado.group(1).lower()
+                cuerpo = letrado.group(2).strip()
+                temas = _separar_temas(cuerpo)
+                punto = Punto(
+                    f"{unidad.numero}.{letra}",
+                    colapsar(temas[0]) if temas else colapsar(cuerpo),
+                    pagina,
+                    colapsar(cuerpo),
+                    temas,
+                )
+                unidad.puntos.append(punto)
+            elif decimal and unidad_decimal == unidad.numero:
+                temas = _separar_temas(decimal.group(2).strip())
+                punto = Punto(codigo_decimal, colapsar(temas[0]) if temas else "", pagina,
+                              colapsar(decimal.group(2)), temas)
+                unidad.puntos.append(punto)
+            else:
+                if punto is None or (cerro_oracion and empieza_oracion(linea)):
+                    temas = _separar_temas(linea)
+                    codigo = f"{unidad.numero}.{len(unidad.puntos) + 1}"
+                    punto = Punto(codigo, colapsar(temas[0]) if temas else colapsar(linea), pagina,
+                                  colapsar(linea), temas)
+                    unidad.puntos.append(punto)
+                else:
+                    punto.contenido = colapsar(f"{punto.contenido} {linea}")
+                    punto.conceptos.extend(_separar_temas(linea))
+            cerro_oracion = termina_oracion(linea)
+            continue
+
+        # 7. Cita inline
+        if _DETECTOR_CITA.search(linea) and unidad is not None:
+            cita = _leer_cita(linea, "INLINE", unidad.numero, punto.codigo if punto else None)
+            if cita:
+                cita.fuente_id, cita.pagina = fuente_id, pagina
+                citas.append(cita)
+                continue
+
+        # 7b. Punto decimal
+        decimal = _DECIMAL.fullmatch(linea)
+        if decimal:
+            codigo = decimal.group(1).strip()
+            unidad_codigo = int(codigo.split(".")[0])
+            if tiene_contenedores and (unidad is None or unidad_codigo != unidad.numero):
+                continue
+            if unidad is None:
+                pagina_actual = pagina
+                unidad = nueva_unidad(1, "UNIDAD 1", "Contenidos Analíticos Unidad 1", pagina, True)
+            temas = _separar_temas(decimal.group(2).strip())
+            if (codigo.count(".") >= 2 and punto is not None
+                    and codigo.startswith(punto.codigo + ".")):
+                punto.subpuntos.append({
+                    "codigo": codigo,
+                    "titulo": colapsar(decimal.group(2)),
+                    "pagina": pagina,
+                })
+            else:
+                punto = Punto(codigo, colapsar(temas[0]) if temas else "", pagina,
+                              colapsar(decimal.group(2)), temas)
+                unidad.puntos.append(punto)
+            estado = "CUERPO_PUNTO"
+            continue
+
+        # 8. Punto ordinal
+        ordinal = _ORDINAL.fullmatch(linea)
+        if ordinal and unidad is not None:
+            token_a, token_b = ordinal.group(1) or "", ordinal.group(2) or ""
+            if tiene_contenedores and not token_a:
+                continue
+            numero = a_entero(token_a or token_b, len(unidad.puntos) + 1)
+            temas = _separar_temas(ordinal.group(3).strip())
+            punto = Punto(f"{unidad.numero}.{numero}", colapsar(temas[0]) if temas else "", pagina,
+                          colapsar(ordinal.group(3)), temas)
+            unidad.puntos.append(punto)
+            estado = "CUERPO_PUNTO"
+            continue
+
+        # 9. Subpunto alfabético
+        sub = _SUBPUNTO_LETRA.fullmatch(linea)
+        if sub and punto is not None:
+            letra = sub.group(1).lower()
+            punto.subpuntos.append({
+                "codigo": f"{punto.codigo}.{letra}",
+                "titulo": colapsar(sub.group(2)),
+                "pagina": pagina,
+            })
+            continue
+
+        # 9.5 Subtítulo temático libre
+        if es_subtitulo_libre(linea):
+            if estado == "CABECERA_UNIDAD" and unidad is not None:
+                if unidad.titulo == unidad.etiqueta and len(linea) < 110:
+                    unidad.titulo = colapsar(linea)
+                continue
+            if tiene_contenedores and estado == "PREAMBULO":
+                continue
+            if unidad is None:
+                unidad = nueva_unidad(1, "UNIDAD 1", "Contenidos Analíticos Unidad 1", pagina, True)
+            codigo = f"{unidad.numero}.{len(unidad.puntos) + 1}"
+            punto = Punto(codigo, colapsar(linea), pagina, colapsar(linea), [colapsar(linea)])
+            unidad.puntos.append(punto)
+            estado = "CUERPO_PUNTO"
+            estilo = "SUBTITULOS_TEMATICOS_LIBRES"
+            continue
+
+        # 10. Continuación
+        if estado == "CABECERA_UNIDAD" and unidad is not None:
+            if unidad.titulo == unidad.etiqueta and len(linea) < 110:
+                unidad.titulo = colapsar(linea)
+        elif estado == "CUERPO_PUNTO" and punto is not None:
+            punto.contenido = colapsar(f"{punto.contenido} {linea}")
+            punto.conceptos.extend(_separar_temas(linea))
+
+    if not unidades:
+        unidad = nueva_unidad(1, "UNIDAD 1", "Contenidos Analíticos", pagina_actual, True)
+        texto = " ".join(t for _, t in lineas[:15]).strip() or "Contenidos Analíticos"
+        unidad.puntos.append(Punto("1.1", colapsar(texto)[:120], pagina_actual, colapsar(texto),
+                                   [colapsar(texto)[:120]]))
+    for u in unidades:
+        if not u.puntos:
+            u.puntos.append(Punto(f"{u.numero}.1", u.titulo, u.pagina, u.titulo, [u.titulo]))
+
+    citas = _reconciliar(unidades, citas)
+    return {
+        "fuente_rectora": fuente_id,
+        "estilo_jerarquia": estilo,
+        "bibliografia_general_sin_vincular": any(c.global_ref for c in citas),
+        "unidades": [
+            {
+                "numero": u.numero,
+                "etiqueta": u.etiqueta,
+                "titulo": u.titulo,
+                "pagina": u.pagina,
+                "implicita": u.implicita,
+                "puntos": [
+                    {
+                        "codigo": p.codigo,
+                        "titulo": p.titulo,
+                        "pagina": p.pagina,
+                        "contenido": p.contenido,
+                        "conceptos": p.conceptos,
+                        "subpuntos": p.subpuntos,
+                    }
+                    for p in u.puntos
+                ],
+            }
+            for u in unidades
+        ],
+        "citas": [
+            {
+                "id": c.id,
+                "fuente_id": c.fuente_id,
+                "pagina": c.pagina,
+                "unidad": c.unidad,
+                "punto": c.punto,
+                "cruda": c.cruda,
+                "autores": c.autores,
+                "titulo": c.titulo,
+                "anio": c.anio,
+                "paginas": list(c.paginas),
+                "alcance": c.alcance,
+                "global_ref": c.global_ref,
+                "afinidad": c.afinidad,
+            }
+            for c in citas
+        ],
+    }
+
+
+def parsear_proyecto(ruta: Path) -> dict:
+    """Lee work/extracted.json, parsea la fuente rectora y escribe work/parsed.json."""
+    datos = leer_json(ruta / "work" / "extracted.json")
+    fuentes = datos.get("fuentes", [])
+    if not fuentes:
+        raise SystemExit("[error] no hay fuentes: corré 'fenix ingest' primero")
+    rectora = next(
+        (f for f in fuentes if "programa" in f["archivo"].lower() and f.get("texto")),
+        next((f for f in fuentes if f.get("texto")), fuentes[0]),
+    )
+    resultado = parsear(rectora.get("texto", []), rectora["id"])
+    escribir_json(ruta / "work" / "parsed.json", resultado)
+    return resultado
+
+
+def _reconciliar(unidades: list[Unidad], citas: list[Cita]) -> list[Cita]:
+    """Vincula citas generales/de unidad a un punto por autor y solapamiento léxico."""
+    if not citas:
+        return citas
+    resultado = []
+    for cita in citas:
+        if cita.punto:
+            resultado.append(cita)
+            continue
+        apellido = apellido_canonico(cita.autores[0] if cita.autores else "")
+        tokens_titulo = tokenizar(cita.titulo)
+        hash_titulo = simhash64(tokens_titulo)
+        mejor, mejor_punto, mejor_unidad = 0.0, None, None
+        for u in unidades:
+            if cita.unidad and u.numero != cita.unidad:
+                continue
+            for p in u.puntos:
+                texto_punto = f"{u.titulo} {p.titulo} {' '.join(p.conceptos)}"
+                normalizado = normalizar(texto_punto)
+                tokens = tokenizar(texto_punto)
+                bonus = 0.55 if len(apellido) >= 3 and apellido in normalizado else 0.0
+                compartidos = len(set(tokens_titulo) & set(tokens))
+                solape = compartidos / len(tokens_titulo) if tokens_titulo else 0.0
+                similitud = (64 - hamming(hash_titulo, simhash64(tokens))) / 64.0
+                afinidad = bonus + 0.65 * solape + 0.35 * similitud
+                if afinidad > mejor:
+                    mejor, mejor_punto, mejor_unidad = afinidad, p, u
+        cita.afinidad = round(mejor, 3)
+        if mejor >= UMBRAL_AFINIDAD and mejor_punto is not None and mejor_unidad is not None:
+            cita.punto = mejor_punto.codigo
+            cita.unidad = mejor_unidad.numero
+        elif cita.unidad:
+            unidad = next((u for u in unidades if u.numero == cita.unidad), None)
+            cita.punto = unidad.puntos[0].codigo if unidad and unidad.puntos else None
+        else:
+            cita.global_ref = True
+        resultado.append(cita)
+    return resultado

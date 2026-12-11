@@ -1,0 +1,100 @@
+from fenix_engine.parse import a_entero, parsear
+
+PROGRAMA = [
+    {
+        "pagina": 1,
+        "texto": (
+            "UNIVERSIDAD NACIONAL DE SAN JUAN\n"
+            "FACULTAD DE CIENCIAS SOCIALES\n"
+            "DEPARTAMENTO DE TRABAJO SOCIAL\n"
+            "PROGRAMA ANALÍTICO\n"
+            "Teoría de la Intervención I\n"
+            "Año 2026"
+        ),
+    },
+    {
+        "pagina": 2,
+        "texto": (
+            "UNIDAD I\n"
+            "LA INTERVENCIÓN SOCIAL\n"
+            "CONTENIDOS\n"
+            "a.- Concepto de intervención social. Su construcción histórica.\n"
+            "b.- Modelos de intervención. El modelo asistencial.\n"
+            "1.1 La cuestión social en América Latina\n"
+            "BIBLIOGRAFÍA\n"
+            "- Carballeda, Alfredo (2002). La intervención en lo social. Paidós.\n"
+            "- Aquín de Brignone, Nora (2005). Trabajo Social. Espacio Editorial."
+        ),
+    },
+    {
+        "pagina": 3,
+        "texto": (
+            "UNIDAD II\n"
+            "METODOLOGÍA\n"
+            "CONTENIDOS\n"
+            "a.- El diagnóstico social.\n"
+            "b.- La planificación estratégica.\n"
+            "\n"
+            "BIBLIOGRAFÍA GENERAL\n"
+            "- Rozas Pagaza, Margarita (2001). Una perspectiva teórico metodológica.\n"
+            "- Netto, José Paulo (1992). Capitalismo y trabajo social."
+        ),
+    },
+]
+
+
+def _parseado():
+    return parsear(PROGRAMA, "F01")
+
+
+def test_dos_unidades():
+    r = _parseado()
+    assert [u["numero"] for u in r["unidades"]] == [1, 2]
+    assert r["unidades"][0]["titulo"] == "LA INTERVENCIÓN SOCIAL"
+    assert r["estilo_jerarquia"] == "UNIDAD"
+
+
+def test_puntos_letrados_y_decimales():
+    r = _parseado()
+    codigos = [p["codigo"] for p in r["unidades"][0]["puntos"]]
+    assert codigos == ["1.a", "1.b", "1.1"]
+    codigos2 = [p["codigo"] for p in r["unidades"][1]["puntos"]]
+    assert codigos2 == ["2.a", "2.b"]
+
+
+def test_paginas_ancladas():
+    r = _parseado()
+    assert r["unidades"][0]["pagina"] == 2
+    assert r["unidades"][1]["pagina"] == 3
+    assert r["unidades"][0]["puntos"][2]["pagina"] == 2
+
+
+def test_citas_con_alcance_y_pagina():
+    r = _parseado()
+    assert len(r["citas"]) == 4
+    alcances = sorted(c["alcance"] for c in r["citas"])
+    assert alcances == ["GENERAL", "GENERAL", "UNIDAD", "UNIDAD"]
+    assert all(c["pagina"] in (2, 3) for c in r["citas"])
+    assert all(c["fuente_id"] == "F01" for c in r["citas"])
+
+
+def test_citas_de_unidad_quedan_vinculadas_a_un_punto():
+    r = _parseado()
+    de_unidad = [c for c in r["citas"] if c["alcance"] == "UNIDAD"]
+    assert all(c["punto"] is not None for c in de_unidad)
+    assert all(c["unidad"] == 1 for c in de_unidad)
+
+
+def test_apellido_con_particula():
+    r = _parseado()
+    autores = " ".join(a for c in r["citas"] for a in c["autores"])
+    assert "Aquín de Brignone" in autores
+
+
+def test_a_entero():
+    assert a_entero("I", 99) == 1
+    assert a_entero("IV", 99) == 4
+    assert a_entero("3", 99) == 3
+    assert a_entero("Primera", 99) == 1
+    assert a_entero("B", 99) == 2
+    assert a_entero("???", 99) == 99
