@@ -101,6 +101,13 @@ _CIERRE_BIB = re.compile(
 )
 # Invariante de cita: año de 4 cifras, "s/f" o "s.d.".
 _ANIO_VALIDO = re.compile(r"\b(1[89]\d{2}|20[0-3]\d)\b|\bs\s*/\s*f\b|\bs\.\s?d\.?", re.IGNORECASE)
+# ¿La línea arranca una entrada bibliográfica nueva? ("APELLIDO, Nombre" o viñeta)
+_PARECE_ENTRADA = re.compile(
+    r"^[A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü'’\-]{1,30}"
+    r"(?:\s+[A-Za-zÁÉÍÓÚÑÜáéíóúñü'’\-]+){0,4},\s*[A-ZÁÉÍÓÚÑÜ]"
+)
+_NUEVA_ENTRADA = re.compile(r"^\s*(?:[-•*]\s+|\[\d+\]\s+)")
+
 # Familia "A - Título" (secciones letradas, sin palabra contenedora).
 _LETRA_UNIDAD = re.compile(r"^\s*([A-Z])\s*[-–—]\s+(.+)$")
 _BIB_GENERAL = re.compile(
@@ -221,6 +228,7 @@ class Cita:
     alcance: str
     global_ref: bool = False
     afinidad: float = 0.0
+    confianza: str = "alta"
 
 
 # --------------------------------------------------------------------------- #
@@ -386,6 +394,33 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         unidades.append(u)
         return u
 
+    # Bibliografía: las entradas ocupan varias líneas en el PDF. Se acumulan.
+    bib_buffer: list[str] = []
+    bib_pagina = 1
+    bib_alcance = "UNIDAD"
+    bib_unidad = 0
+
+    def volcar_bib() -> None:
+        nonlocal bib_buffer
+        if not bib_buffer:
+            return
+        bloque = colapsar(" ".join(bib_buffer))
+        bib_buffer = []
+        if len(bloque) < 12:
+            return
+        tiene_anio = bool(_ANIO_VALIDO.search(bloque))
+        parece = bool(_PARECE_ENTRADA.match(bloque))
+        if not tiene_anio and not parece:
+            rechazadas.append({"pagina": bib_pagina, "cruda": bloque, "motivo": "no_es_cita"})
+            return
+        cita = _leer_cita(bloque, bib_alcance, bib_unidad, None)
+        if cita is None:
+            rechazadas.append({"pagina": bib_pagina, "cruda": bloque, "motivo": "no_es_cita"})
+            return
+        cita.fuente_id, cita.pagina = fuente_id, bib_pagina
+        cita.confianza = "alta" if tiene_anio else "baja"
+        citas.append(cita)
+
     for pagina, cruda in lineas:
         linea = cruda.strip()
         pagina_actual = pagina
@@ -398,6 +433,8 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
 
         # 2. Macro-contenedor
         m = _MACRO.fullmatch(linea)
+        if m and bib_buffer:
+            volcar_bib()
         if m:
             tipo = m.group(1).upper()
             token = m.group(2)
@@ -438,6 +475,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
 
         # 3.7 ¿Empieza el bloque administrativo? La bibliografía se cierra acá.
         if estado in ("BIB_UNIDAD", "BIB_GENERAL") and _CIERRE_BIB.match(linea):
+            volcar_bib()
             estado = "POST_BIB"
             punto = None
             continue
@@ -451,19 +489,19 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 if _SUB_COMPLEMENTARIA.search(linea) or _SUB_OBLIGATORIA.search(linea):
                     continue
 
-        # 5. Líneas de bibliografía
+        # 5. Bibliografía: se acumula por bloques, no línea por línea.
         if estado in ("BIB_UNIDAD", "BIB_GENERAL"):
             alcance = "GENERAL" if estado == "BIB_GENERAL" else "UNIDAD"
             numero = unidad.numero if (alcance == "UNIDAD" and unidad) else 0
-            cita = _leer_cita(linea, alcance, numero, None)
-            if cita:
-                cita.fuente_id, cita.pagina = fuente_id, pagina
-                if not _ANIO_VALIDO.search(cita.cruda):
-                    rechazadas.append(
-                        {"pagina": pagina, "cruda": cita.cruda, "motivo": "sin_anio"}
-                    )
-                    continue
-                citas.append(cita)
+            if bib_buffer and (_NUEVA_ENTRADA.match(linea) or _PARECE_ENTRADA.match(linea)):
+                volcar_bib()
+            if not bib_buffer:
+                bib_pagina = pagina
+            if len(bib_buffer) >= 4:
+                volcar_bib()
+                bib_pagina = pagina
+            bib_alcance, bib_unidad = alcance, numero
+            bib_buffer.append(linea)
             continue
 
         # 6. Contenidos de la unidad
@@ -507,6 +545,13 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             cita = _leer_cita(linea, "INLINE", unidad.numero, punto.codigo if punto else None)
             if cita:
                 cita.fuente_id, cita.pagina = fuente_id, pagina
+                tiene_anio = bool(_ANIO_VALIDO.search(cita.cruda))
+                if not tiene_anio and not _PARECE_ENTRADA.match(cita.cruda):
+                    rechazadas.append(
+                        {"pagina": pagina, "cruda": cita.cruda, "motivo": "no_es_cita_inline"}
+                    )
+                    continue
+                cita.confianza = "alta" if tiene_anio else "baja"
                 citas.append(cita)
                 continue
 
@@ -610,6 +655,8 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             punto.contenido = colapsar(f"{punto.contenido} {linea}")
             punto.conceptos.extend(_separar_temas(linea))
 
+    volcar_bib()
+
     if not unidades:
         unidad = nueva_unidad(1, "UNIDAD 1", "Contenidos Analíticos", pagina_actual, True)
         texto = " ".join(t for _, t in lineas[:15]).strip() or "Contenidos Analíticos"
@@ -660,6 +707,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 "paginas": list(c.paginas),
                 "alcance": c.alcance,
                 "global_ref": c.global_ref,
+                "confianza": c.confianza,
                 "afinidad": c.afinidad,
             }
             for c in citas

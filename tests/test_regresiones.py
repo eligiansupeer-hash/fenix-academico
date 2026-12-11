@@ -60,8 +60,9 @@ def test_cita_sin_anio_se_rechaza_pero_no_se_pierde():
     )
     assert len(r["citas"]) == 1
     assert r["citas"][0]["anio"] is None
+    assert r["citas"][0]["confianza"] == "alta"  # tiene s/f
     assert len(r["citas_rechazadas"]) == 1
-    assert r["citas_rechazadas"][0]["motivo"] == "sin_anio"
+    assert r["citas_rechazadas"][0]["motivo"] == "no_es_cita"
 
 
 def test_secciones_letradas_son_unidades():

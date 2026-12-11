@@ -118,8 +118,10 @@ def test_bibliografia_cierra_en_cronograma():
     assert "Prof. Titular" not in crudas
 
 
-def test_cita_sin_anio_se_rechaza_y_se_lista():
+def test_cita_sin_anio_se_acepta_con_confianza_baja():
+    """Un clásico sin año (BORDA) no se pierde: entra con confianza baja."""
     r = _p(BIBLIO)
-    rechazadas = " ".join(x["cruda"] for x in r["citas_rechazadas"])
-    assert "BORDA" in rechazadas
-    assert all(x["motivo"] == "sin_anio" for x in r["citas_rechazadas"])
+    borda = [c for c in r["citas"] if "BORDA" in c["cruda"]]
+    assert len(borda) == 1
+    assert borda[0]["confianza"] == "baja"
+    assert all("Atentamente" not in c["cruda"] for c in r["citas"])
