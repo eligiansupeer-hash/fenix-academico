@@ -5,6 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "console"))
 
 from verificador import (  # noqa: E402
     bloques_documento,
+    categoria_json,
     construir_salida,
     contadores,
     indice_busqueda,
@@ -13,6 +14,47 @@ from verificador import (  # noqa: E402
     pagina_en,
     tipo_por_etiqueta,
 )
+
+
+def test_categoria_json_normaliza_al_vocabulario_del_json():
+    assert categoria_json("específica") == "especifica"
+    assert categoria_json("especifica") == "especifica"
+    assert categoria_json("complementaria") == "complementaria"
+    assert categoria_json("general") == "general"
+    assert categoria_json("no es cita") is None
+    assert categoria_json("") is None
+
+
+def test_construir_salida_cita_con_correccion_y_revision():
+    correcto = "Haverman, R. y Knopf, K. (1970). El sistema de precios. Amorrortu.\n" \
+               "Castro, A. y Lessa, C. (1970). Introducción a la economía. Siglo XXI."
+    datos = construir_salida(
+        "programa.pdf",
+        "demo",
+        [],
+        [],
+        [
+            {
+                "indice": 0,
+                "cruda": "mezcla de dos fuentes",
+                "estado": "falso",
+                "revision": "individual",
+                "categoria": "especifica",
+                "pertenece_a": "1",
+                "correcto": correcto,
+                "nota": "mezcla dos fuentes; la segunda está incompleta",
+            }
+        ],
+        "",
+        generado="2026-12-11T12:00:00-03:00",
+    )
+    cita = datos["bibliografia"][0]
+    assert cita["correcto"] == correcto
+    assert "\n" in cita["correcto"]
+    assert cita["revision"] == "individual"
+    assert cita["estado"] == "falso"
+    assert cita["nota"].startswith("mezcla dos fuentes")
+    assert datos["contadores"]["citas_corregidas"] == 1
 
 
 def test_construir_salida_conserva_saltos_de_linea():
@@ -81,8 +123,18 @@ def test_contadores_cuentan_estados_y_citas_sin_categoria():
         },
     ]
     bibliografia = [
-        {"indice": 0, "estado": "sin_revisar", "categoria": ""},
-        {"indice": 1, "estado": "correcto", "categoria": "general"},
+        {
+            "indice": 0,
+            "estado": "sin_revisar",
+            "categoria": "",
+            "correcto": "corregida a mano",
+        },
+        {
+            "indice": 1,
+            "estado": "correcto",
+            "categoria": "general",
+            "correcto": "",
+        },
     ]
     resumen = contadores(unidades, puntos, bibliografia)
     assert resumen["unidades"] == 3
@@ -98,6 +150,7 @@ def test_contadores_cuentan_estados_y_citas_sin_categoria():
     assert resumen["citas_correctas"] == 1
     assert resumen["citas_falsas"] == 0
     assert resumen["citas_sin_revisar"] == 1
+    assert resumen["citas_corregidas"] == 1
     assert resumen["citas_sin_categoria"] == 1
     assert resumen["revisado_pct"] == 67
 

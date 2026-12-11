@@ -135,6 +135,16 @@ SEP_FG = "#8a8a94"
 
 
 # --------------------------------------------------------------------- datos
+def categoria_json(valor: str | None) -> str | None:
+    """Categoría de cita en el vocabulario del JSON de verificación."""
+    limpio = (valor or "").strip()
+    if limpio in ("específica", "especifica"):
+        return "especifica"
+    if limpio in ("complementaria", "general"):
+        return limpio
+    return None
+
+
 def _estado_fila_json(fila: dict, booleano: str) -> str:
     estado = fila.get("estado")
     if estado in ("correcto", "falso", "sin_revisar"):
@@ -175,6 +185,9 @@ def contadores(unidades: list[dict], puntos: list[dict], bibliografia: list[dict
         "citas_correctas": cc,
         "citas_falsas": fc,
         "citas_sin_revisar": sc,
+        "citas_corregidas": sum(
+            1 for b in bibliografia if (b.get("correcto") or "").strip()
+        ),
         "citas_sin_categoria": sum(
             1 for b in bibliografia if not (b.get("categoria") or "").strip()
         ),
@@ -348,6 +361,7 @@ class Verificador(tk.Tk):
         self._por_id: dict[str, list[int]] = {}
         self._ids_referenciados: set[int] = set()
         self.activo: dict | None = None
+        self.cita_activa: dict | None = None
         self.observaciones: tk.Text | None = None
 
         self.coincidencias: list[tuple[str, str, int]] = []
@@ -460,6 +474,8 @@ class Verificador(tk.Tk):
 
         marco = ttk.Frame(caja)
         marco.pack(fill="both", expand=True)
+        self._marco_arbol = marco
+        self._construir_editor_cita(caja)
         self.lienzo = tk.Canvas(marco, bg=BG, highlightthickness=0, width=640)
         barra = ttk.Scrollbar(marco, orient="vertical", command=self.lienzo.yview)
         self.lienzo.configure(yscrollcommand=barra.set)
@@ -478,6 +494,101 @@ class Verificador(tk.Tk):
         )
         for widget in (self.lienzo, self.interior):
             self._enlazar_rueda(widget)
+
+    def _construir_editor_cita(self, padre: ttk.Frame) -> None:
+        self.editor_cita = ttk.Frame(padre, padding=(0, 6, 0, 6))
+        self.var_cita_titulo = tk.StringVar(value="")
+        self.var_cita_categoria = tk.StringVar(value="")
+        self.var_cita_pertenece = tk.StringVar(value="")
+        self.var_cita_aviso = tk.StringVar(value="")
+
+        ttk.Label(
+            self.editor_cita,
+            textvariable=self.var_cita_titulo,
+            style="Sec.TLabel",
+            wraplength=600,
+            justify="left",
+        ).pack(anchor="w")
+        ttk.Label(self.editor_cita, text="debería decir", style="Muted.TLabel").pack(
+            anchor="w", pady=(4, 0)
+        )
+        marco_deberia = tk.Frame(self.editor_cita, bg=BG)
+        marco_deberia.pack(fill="x")
+        self.txt_cita_deberia = tk.Text(
+            marco_deberia,
+            height=4,
+            wrap="word",
+            font=("DejaVu Sans", 10),
+            bg="#ffffff",
+            fg=FG,
+            relief="solid",
+            bd=1,
+            padx=6,
+            pady=4,
+            undo=True,
+            highlightthickness=0,
+        )
+        barra_deberia = ttk.Scrollbar(
+            marco_deberia, orient="vertical", command=self.txt_cita_deberia.yview
+        )
+        self.txt_cita_deberia.configure(yscrollcommand=barra_deberia.set)
+        self.txt_cita_deberia.pack(side="left", fill="x", expand=True)
+        barra_deberia.pack(side="right", fill="y")
+
+        ttk.Label(self.editor_cita, text="nota", style="Muted.TLabel").pack(
+            anchor="w", pady=(4, 0)
+        )
+        marco_nota = tk.Frame(self.editor_cita, bg=BG)
+        marco_nota.pack(fill="x")
+        self.txt_cita_nota = tk.Text(
+            marco_nota,
+            height=2,
+            wrap="word",
+            font=("DejaVu Sans", 9),
+            bg="#ffffff",
+            fg=FG,
+            relief="solid",
+            bd=1,
+            padx=6,
+            pady=3,
+            undo=True,
+            highlightthickness=0,
+        )
+        barra_nota = ttk.Scrollbar(
+            marco_nota, orient="vertical", command=self.txt_cita_nota.yview
+        )
+        self.txt_cita_nota.configure(yscrollcommand=barra_nota.set)
+        self.txt_cita_nota.pack(side="left", fill="x", expand=True)
+        barra_nota.pack(side="right", fill="y")
+
+        controles = ttk.Frame(self.editor_cita)
+        controles.pack(fill="x", pady=(4, 0))
+        ttk.Label(controles, text="categoría", style="Muted.TLabel").pack(side="left")
+        self.combo_cita_categoria = ttk.Combobox(
+            controles,
+            textvariable=self.var_cita_categoria,
+            values=["", *CATEGORIAS],
+            state="readonly",
+            width=14,
+        )
+        self.combo_cita_categoria.pack(side="left", padx=(6, 12))
+        ttk.Label(controles, text="pertenece a", style="Muted.TLabel").pack(side="left")
+        self.entrada_cita_pertenece = ttk.Entry(
+            controles, textvariable=self.var_cita_pertenece, width=10
+        )
+        self.entrada_cita_pertenece.pack(side="left", padx=(6, 12))
+        self.btn_aplicar_cita = ttk.Button(
+            controles, text="aplicar a esta cita", command=self._aplicar_editor_cita
+        )
+        self.btn_aplicar_cita.pack(side="left")
+        tk.Label(
+            self.editor_cita,
+            textvariable=self.var_cita_aviso,
+            bg=BG,
+            fg="#8a6d2f",
+            anchor="w",
+            font=("DejaVu Sans", 8),
+        ).pack(fill="x", pady=(2, 0))
 
     def _panel_derecho(self, paned: ttk.Panedwindow) -> None:
         caja = ttk.Frame(paned)
@@ -742,6 +853,8 @@ class Verificador(tk.Tk):
         if self.cargando:
             messagebox.showinfo("Fénix", "Esperá a que termine la carga actual.")
             return
+        if self.cita_activa is not None:
+            self._ocultar_editor_cita()
         elegido = filedialog.askopenfilename(
             title="Abrir otro programa",
             filetypes=[("Programas", "*.pdf *.docx *.odt"), ("Todos", "*.*")],
@@ -843,6 +956,9 @@ class Verificador(tk.Tk):
         self._por_id = {}
         self._ids_referenciados.clear()
         self.activo = None
+        self.cita_activa = None
+        if hasattr(self, "editor_cita"):
+            self.editor_cita.grid_remove()
         self.observaciones = None
         self.cargado = False
         self.contar()
@@ -930,6 +1046,8 @@ class Verificador(tk.Tk):
         return etiqueta
 
     def _activar(self, fila: dict, enfocar: bool = False) -> None:
+        if "estado_cita" not in fila and self.cita_activa is not None:
+            self._ocultar_editor_cita()
         anterior = self.activo
         if anterior is not None and anterior is not fila:
             self.activo = None
@@ -1049,11 +1167,11 @@ class Verificador(tk.Tk):
             "cruda": cita.get("cruda") or "",
             "var_correcto": tk.BooleanVar(value=False),
             "var_falso": tk.BooleanVar(value=False),
-            "categoria": tk.StringVar(value=""),
-            "pertenece": tk.StringVar(
-                value=(cita.get("alcance_nodo") or {}).get("codigo") or ""
-            ),
-            "nota": tk.StringVar(value=""),
+            "categoria": "",
+            "pertenece": (cita.get("alcance_nodo") or {}).get("codigo") or "",
+            "correcto": "",
+            "nota": "",
+            "revision": "individual",
             "filas": [],
         }
         self.estados_citas[indice] = estado
@@ -1072,7 +1190,13 @@ class Verificador(tk.Tk):
             fila["var_falso"].set(False)
         elif cual == "falso" and fila["var_falso"].get():
             fila["var_correcto"].set(False)
+        estado_cita = fila.get("estado_cita")
+        if estado_cita is not None:
+            estado_cita["revision"] = "individual"
         self._aplicar_estado(fila)
+        if self.cita_activa is estado_cita:
+            self._actualizar_editor_estado()
+            self._refrescar_aviso_cita()
         self.contar()
 
     def _aplicar_estado(self, fila: dict, estado: str | None = None) -> None:
@@ -1083,8 +1207,23 @@ class Verificador(tk.Tk):
         self._pintar_fondo(fila["cuerpo"], fondos[estado])
         fila["frame"].configure(highlightbackground=bordes[estado])
         fila["barra"].configure(bg=ACCENT if self.activo is fila else bordes[estado])
-        fila["estado_label"].configure(text=estado if estado != "sin_revisar" else "",
-                                       fg=colores[estado])
+        estado_cita = fila.get("estado_cita")
+        if estado_cita is not None:
+            corregida = bool(
+                estado_cita["correcto"].strip() or estado_cita["nota"].strip()
+            )
+            if estado == "sin_revisar" and corregida:
+                fila["estado_label"].configure(text="corregida", fg="#8a6d2f")
+            else:
+                fila["estado_label"].configure(
+                    text=estado if estado != "sin_revisar" else "",
+                    fg=colores[estado],
+                )
+        else:
+            fila["estado_label"].configure(
+                text=estado if estado != "sin_revisar" else "",
+                fg=colores[estado],
+            )
         for campo in fila["campos"]:
             clase = campo.winfo_class()
             if clase == "TCombobox":
@@ -1265,70 +1404,136 @@ class Verificador(tk.Tk):
         cita = estado["cita"]
         cruda = estado["cruda"]
         pagina = cita.get("pagina")
-        cabecera = f"B{estado['indice'] + 1} · p. {pagina if pagina is not None else '?'} · {cruda}"
+        resumen = cruda[:90] + ("…" if len(cruda) > 90 else "")
+        cabecera = (
+            f"B{estado['indice'] + 1} · p. {pagina if pagina is not None else '?'} · {resumen}"
+        )
         cabecera_frame, cabecera_label, estado_label = self._cabecera(
             cuerpo, cabecera, cruda[:60], tamano=9
         )
 
         controles = tk.Frame(cuerpo, bg=BG_ROW)
-        controles.pack(fill="x", pady=(4, 0))
+        controles.pack(fill="x", pady=(3, 0))
         self._checkboxes(
             controles,
             fila,
             "no es cita",
             variables=(estado["var_correcto"], estado["var_falso"]),
         )
-        tk.Label(controles, text="categoría", bg=BG_ROW, fg=MUTED).pack(side="left")
-        categoria = ttk.Combobox(
-            controles,
-            textvariable=estado["categoria"],
-            values=["", *CATEGORIAS],
-            state="readonly",
-            width=13,
-        )
-        categoria.pack(side="left", padx=(6, 12))
-        categoria.bind("<<ComboboxSelected>>", lambda _e: self.contar())
-
-        tk.Label(controles, text="pertenece a", bg=BG_ROW, fg=MUTED).pack(side="left")
-        pertenece = tk.Entry(
-            controles,
-            textvariable=estado["pertenece"],
-            bg="#ffffff",
-            fg=FG,
-            relief="solid",
-            bd=1,
-            width=9,
-        )
-        pertenece.pack(side="left", padx=(6, 12))
-
-        tk.Label(controles, text="nota", bg=BG_ROW, fg=MUTED).pack(side="left")
-        nota = tk.Entry(
-            controles,
-            textvariable=estado["nota"],
-            bg="#ffffff",
-            fg=FG,
-            relief="solid",
-            bd=1,
-        )
-        nota.pack(side="left", fill="x", expand=True, padx=(6, 0))
 
         fila.update(
             {
                 "indice": estado["indice"],
                 "cruda": cruda,
                 "estado_label": estado_label,
-                "campos": [categoria, pertenece, nota],
+                "campos": [],
                 "estado_cita": estado,
             }
         )
         estado["filas"].append(fila)
-        for widget in (categoria, pertenece, nota):
-            widget.bind("<FocusIn>", lambda _e, f=fila: self._activar(f))
         for widget in (fila["frame"], cuerpo, cabecera_frame, cabecera_label):
-            widget.bind("<Button-1>", lambda _e, f=fila: self._activar(f))
-        cabecera_label.bind("<Button-1>", lambda _e, f=fila: self._activar(f, True))
+            widget.bind("<Button-1>", lambda _e, f=fila: self._seleccionar_cita(f))
         self._enlazar_rueda(cuerpo)
         self._aplicar_estado(fila)
+
+    def _seleccionar_cita(self, fila: dict) -> None:
+        estado = fila.get("estado_cita")
+        if estado is None:
+            return
+        if self.cita_activa is not None and self.cita_activa is not estado:
+            if self._editor_cambios():
+                self._aplicar_editor_cita(silencioso=True)
+        self._activar(fila)
+        self.cita_activa = estado
+        self._mostrar_editor_cita()
+
+    def _mostrar_editor_cita(self) -> None:
+        estado = self.cita_activa
+        if estado is None:
+            return
+        if not self.editor_cita.winfo_manager():
+            self.editor_cita.pack(
+                side="bottom", fill="x", before=self._marco_arbol
+            )
+        cita = estado["cita"]
+        pagina = cita.get("pagina")
+        titulo = estado["cruda"][:140]
+        self.var_cita_titulo.set(
+            f"CITA {estado['indice'] + 1} · p. {pagina if pagina is not None else '?'} · {titulo}"
+        )
+        self.txt_cita_deberia.delete("1.0", "end")
+        self.txt_cita_deberia.insert("1.0", estado["correcto"])
+        self.txt_cita_nota.delete("1.0", "end")
+        self.txt_cita_nota.insert("1.0", estado["nota"])
+        self.var_cita_categoria.set(estado["categoria"])
+        self.var_cita_pertenece.set(estado["pertenece"])
+        self._actualizar_editor_estado()
+        self._refrescar_aviso_cita()
+
+    def _editor_cambios(self) -> bool:
+        estado = self.cita_activa
+        if estado is None:
+            return False
+        return (
+            self.txt_cita_deberia.get("1.0", "end-1c") != estado["correcto"]
+            or self.txt_cita_nota.get("1.0", "end-1c") != estado["nota"]
+            or self.var_cita_categoria.get() != estado["categoria"]
+            or self.var_cita_pertenece.get().strip() != estado["pertenece"]
+        )
+
+    def _aplicar_editor_cita(self, silencioso: bool = False) -> None:
+        estado = self.cita_activa
+        if estado is None:
+            return
+        estado["correcto"] = self.txt_cita_deberia.get("1.0", "end-1c")
+        estado["nota"] = self.txt_cita_nota.get("1.0", "end-1c")
+        estado["categoria"] = self.var_cita_categoria.get()
+        estado["pertenece"] = self.var_cita_pertenece.get().strip()
+        self._refrescar_cita(estado)
+        self._refrescar_aviso_cita()
+        self.contar()
+        if not silencioso:
+            self.var_guardado.set("Corrección aplicada a la cita seleccionada.")
+
+    def _refrescar_cita(self, estado: dict) -> None:
+        for fila in estado["filas"]:
+            self._aplicar_estado(fila)
+
+    def _refrescar_aviso_cita(self) -> None:
+        estado = self.cita_activa
+        if estado is None:
+            self.var_cita_aviso.set("")
+            return
+        if estado["correcto"].strip() and self._estado_fila(estado) == "sin_revisar":
+            self.var_cita_aviso.set(
+                "escribiste una corrección: la cita sigue sin marcar como correcta o falsa."
+            )
+        else:
+            self.var_cita_aviso.set("")
+
+    def _actualizar_editor_estado(self) -> None:
+        estado = self.cita_activa
+        if estado is None:
+            return
+        correcto = self._estado_fila(estado) == "correcto"
+        self.txt_cita_deberia.configure(
+            state="disabled" if correcto else "normal"
+        )
+        self.txt_cita_nota.configure(state="disabled" if correcto else "normal")
+        self.combo_cita_categoria.configure(
+            state="disabled" if correcto else "readonly"
+        )
+        self.entrada_cita_pertenece.configure(
+            state="disabled" if correcto else "normal"
+        )
+        self.btn_aplicar_cita.configure(state="disabled" if correcto else "normal")
+
+    def _ocultar_editor_cita(self) -> None:
+        if self.cita_activa is not None and self._editor_cambios():
+            self._aplicar_editor_cita(silencioso=True)
+        self.cita_activa = None
+        if self.editor_cita.winfo_manager():
+            self.editor_cita.pack_forget()
 
     def _subtitulo(self, texto: str, sangria: int) -> None:
         tk.Label(
@@ -1393,9 +1598,7 @@ class Verificador(tk.Tk):
                 indices.append(indice)
         if not indices:
             return ""
-        categorias = [
-            self.estados_citas[indice]["categoria"].get() for indice in indices
-        ]
+        categorias = [self.estados_citas[indice]["categoria"] for indice in indices]
         if any(not categoria for categoria in categorias):
             return f"bib {len(indices)}"
         conteo: dict[str, int] = {}
@@ -1468,6 +1671,14 @@ class Verificador(tk.Tk):
         self._ids_referenciados.clear()
 
         self._bloque("ESTRUCTURA DEL DOCUMENTO")
+        tk.Label(
+            self.interior,
+            text="seleccioná una cita para abrir su editor abajo",
+            bg=BG,
+            fg=MUTED,
+            anchor="w",
+            font=("DejaVu Sans", 8),
+        ).pack(fill="x", padx=8, pady=(0, 2))
         if not unidades:
             tk.Label(
                 self.interior,
@@ -1670,14 +1881,16 @@ class Verificador(tk.Tk):
         self.var_puntos.set(
             f"Puntos {tp} total · {cp} correctos · {fp} falsos · {sp} sin revisar"
         )
+        corregidas = sum(1 for f in self.filas_citas if f["correcto"].strip())
         self.var_citas.set(
-            f"Citas {tc} total · {cc} correctos · {fc} falsos · {sc} sin revisar"
+            f"Citas {tc} total · {cc} correctos · {fc} falsos · "
+            f"{corregidas} corregidas · {sc} sin revisar"
         )
         revisados = cu + fu + cp + fp + cc + fc
         total = tu + tp + tc
         porcentaje = round(100 * revisados / total) if total else 0
         self.var_revisado.set(f"revisado: {porcentaje} %")
-        sin_categoria = sum(1 for f in self.filas_citas if not f["categoria"].get().strip())
+        sin_categoria = sum(1 for f in self.filas_citas if not f["categoria"].strip())
         self.var_citas_sin_categoria.set(f"citas sin categoría: {sin_categoria}")
         for fila in self.filas_unidades:
             etiqueta = fila.get("bib_label")
@@ -1729,12 +1942,16 @@ class Verificador(tk.Tk):
             if estado is not None:
                 estado["var_correcto"].set(True)
                 estado["var_falso"].set(False)
+                estado["revision"] = "masiva"
                 for duplicada in estado["filas"]:
                     self._aplicar_estado(duplicada, "correcto")
             else:
                 fila["var_correcto"].set(True)
                 fila["var_falso"].set(False)
                 self._aplicar_estado(fila, "correcto")
+        if self.cita_activa is not None:
+            self._actualizar_editor_estado()
+            self._refrescar_aviso_cita()
         self.contar()
 
     # ------------------------------------------------------------- guardado
@@ -1768,9 +1985,11 @@ class Verificador(tk.Tk):
                 "indice": f["indice"],
                 "cruda": f["cruda"][:60],
                 "estado": self._estado_fila(f),
-                "categoria": f["categoria"].get(),
-                "pertenece_a": f["pertenece"].get(),
-                "nota": f["nota"].get(),
+                "revision": f["revision"],
+                "categoria": categoria_json(f["categoria"]),
+                "pertenece_a": f["pertenece"],
+                "correcto": f["correcto"],
+                "nota": f["nota"],
             }
             for f in self.filas_citas
         ]
@@ -1790,6 +2009,8 @@ class Verificador(tk.Tk):
         if not self.cargado:
             self.var_guardado.set("No hay documento cargado para guardar.")
             return
+        if self.cita_activa is not None and self._editor_cambios():
+            self._aplicar_editor_cita(silencioso=True)
         self._cancelar_avance()
         destino = Path.home() / "Desktop" / f"verificacion-{self.proyecto}.json"
         try:
