@@ -27,7 +27,7 @@ Fuera del repo (gitignored): la consola (`desktop/`), la app 2 (`tutor/`) y los 
 | `ingest` | implementado (PDF → texto por página) |
 | `parse` | implementado (unidades, puntos, citas con página) |
 | `profile` | pendiente |
-| `validate` | pendiente |
+| `validate` | pendiente (invariante de cita ya en `parse`) |
 | `assemble` | pendiente |
 
 ## Uso
@@ -41,6 +41,17 @@ fenix status ti1
 
 Los datos viven en `$FENIX_HOME` (por defecto `~/.fenix-academico/proyectos`).
 La carpeta del proyecto **es** el estado. No hay base de datos de sesiones.
+
+## Invariantes del ejecutor
+
+Derivadas de tres programas reales (UTN FRBA, UNLP Informática, UNLP Jurídicas):
+
+1. Un contenedor se reconoce por palabra completa: `Bloques:` no es `BLOQUE S`.
+2. El título de una unidad nunca es un ítem numerado ni una línea de continuación.
+3. La numeración de puntos es secuencial: `26.529` es una ley, no el punto 26.
+4. La bibliografía **cierra** en el bloque administrativo (cronograma, modalidad, firmas).
+5. Una cita sin año, `s/f` o `s.d.` no se acepta: va a `citas_rechazadas` con motivo.
+6. Con familia letrada (`A - Título`) no se inventan unidades implícitas.
 
 ## Reglas de ingeniería
 
