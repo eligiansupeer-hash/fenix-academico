@@ -146,7 +146,7 @@ Farmacología en Enfermería 96
 
 def test_documento_que_no_es_programa_se_declara_no_aplica():
     r = _p(PLAN)
-    assert r["tipo_documento"] == "plan_de_estudios"
+    assert r["tipo_documento"] == "plan_de_carrera"
     assert r["calidad"]["nivel"] == "no_aplica"
 
 

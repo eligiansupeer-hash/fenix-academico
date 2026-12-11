@@ -110,6 +110,8 @@ _NUEVA_ENTRADA = re.compile(r"^\s*(?:[-•*]\s+|\[\d+\]\s+)")
 
 # Familia "A - Título" (secciones letradas, sin palabra contenedora).
 _LETRA_UNIDAD = re.compile(r"^\s*([A-Z])\s*[-–—]\s+(.+)$")
+# Vocabulario de estructura curricular: sirve para distinguir un programa de un plan.
+_ESTRUCTURA = re.compile(r"\b(UNIDAD|BOLILLA|CONTENIDOS|BIBLIOGRAF)", re.IGNORECASE)
 # Documentos que NO son programas de cátedra (planes, diseños curriculares).
 _NO_ES_PROGRAMA = re.compile(
     r"\b(PLAN DE ESTUDIOS|DISE[ÑN]O CURRICULAR|PLAN DE LA CARRERA|CORRELATIVIDADES)\b",
@@ -719,17 +721,29 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             u.puntos.append(Punto(f"{u.numero}.1", u.titulo, u.pagina, u.titulo, [u.titulo]))
 
     citas = _reconciliar(unidades, citas)
-    es_programa = not (
-        len(unidades) <= 1
-        and _NO_ES_PROGRAMA.search(" ".join(linea for _, linea in lineas[:400]))
-    )
+    texto = " ".join(linea for _, linea in lineas)
+    marcas = len(_ESTRUCTURA.findall(texto))
+    if len(unidades) >= 2:
+        tipo_doc = "programa"
+    elif marcas >= 15:
+        tipo_doc = "multi_asignatura"   # un PDF con varios programas adentro
+    elif marcas >= 3:
+        tipo_doc = "programa"
+    elif _NO_ES_PROGRAMA.search(texto[:6000]):
+        tipo_doc = "plan_de_carrera"
+    else:
+        tipo_doc = "desconocido"
     calidad = evaluar_calidad(unidades, citas, rechazadas, len(lineas))
-    if not es_programa:
+    if tipo_doc == "multi_asignatura":
+        calidad = {"nivel": "fallido", "motivos": ["varias_asignaturas_en_un_pdf"],
+                   "unidades": len(unidades), "puntos": sum(len(u.puntos) for u in unidades),
+                   "citas": len(citas), "citas_rechazadas": len(rechazadas)}
+    elif tipo_doc == "plan_de_carrera":
         calidad = {"nivel": "no_aplica", "motivos": ["documento_no_es_programa_de_catedra"],
                    "unidades": len(unidades), "puntos": sum(len(u.puntos) for u in unidades),
                    "citas": len(citas), "citas_rechazadas": len(rechazadas)}
     return {
-        "tipo_documento": "programa" if es_programa else "plan_de_estudios",
+        "tipo_documento": tipo_doc,
         "calidad": calidad,
         "fuente_rectora": fuente_id,
         "estilo_jerarquia": estilo,

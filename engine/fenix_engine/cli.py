@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .batch import imprimir_tabla, procesar_carpeta
 from .ingest import estado, ingerir
 from .parse import parsear_proyecto
 from .paths import crear, proyecto
@@ -38,6 +39,9 @@ def main(argv: list[str] | None = None) -> int:
     pa = sub.add_parser("parse", help="estructura unidades, puntos y citas")
     pa.add_argument("proyecto")
 
+    b = sub.add_parser("batch", help="procesa una carpeta y reporta calidad")
+    b.add_argument("carpeta", type=Path)
+
     s = sub.add_parser("status", help="estado de las etapas")
     s.add_argument("proyecto")
 
@@ -66,6 +70,11 @@ def main(argv: list[str] | None = None) -> int:
             f"[ok] {len(resultado['unidades'])} unidad(es), {puntos} punto(s), "
             f"{len(resultado['citas'])} cita(s) | estilo: {resultado['estilo_jerarquia']}"
         )
+        return 0
+
+    if args.cmd == "batch":
+        filas = procesar_carpeta(args.carpeta, destino=args.carpeta)
+        imprimir_tabla(filas)
         return 0
 
     if args.cmd == "status":
