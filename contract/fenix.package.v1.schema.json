@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "fenix.package/1",
+  "title": "Paquete Fénix",
+  "type": "object",
+  "required": ["schema", "proyecto", "perfil", "fuentes", "secciones", "citas"],
+  "properties": {
+    "schema": { "const": "fenix.package/1" },
+    "proyecto": {
+      "type": "object",
+      "required": ["id", "catedra"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+        "catedra": { "type": "string" },
+        "carrera": { "type": "string" },
+        "perfil": { "type": "string" }
+      }
+    },
+    "perfil": { "enum": ["teorico", "clinico", "procedimental", "normativo"] },
+    "fuentes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "archivo", "sha256", "paginas"],
+        "properties": {
+          "id": { "type": "string" },
+          "archivo": { "type": "string" },
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "paginas": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "secciones": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "titulo", "contenido_md", "citas"],
+        "properties": {
+          "id": { "type": "string" },
+          "titulo": { "type": "string" },
+          "contenido_md": { "type": "string" },
+          "citas": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "citas": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "fuente_id", "pagina", "texto_exacto", "verificada"],
+        "properties": {
+          "id": { "type": "string" },
+          "fuente_id": { "type": "string" },
+          "pagina": { "type": "integer", "minimum": 1 },
+          "texto_exacto": { "type": "string", "minLength": 12 },
+          "verificada": { "type": "boolean" }
+        }
+      }
+    },
+    "generado": {
+      "type": "object",
+      "properties": {
+        "fecha": { "type": "string" },
+        "modelo": { "type": "string" },
+        "tokens_entrada": { "type": "integer" },
+        "tokens_salida": { "type": "integer" }
+      }
+    }
+  }
+}

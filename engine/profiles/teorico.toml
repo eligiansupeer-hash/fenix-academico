@@ -1,0 +1,18 @@
+# Perfil de ejemplo. Los perfiles reales son datos, no código.
+# Los privados van en engine/profiles/private/ (gitignored).
+
+id = "teorico"
+nombre = "Teórico-argumentativo"
+carreras = ["trabajo social", "sociología", "humanidades"]
+
+[secciones]
+a = { titulo = "Mapa conceptual", requiere_citas = true }
+b = { titulo = "Conceptos clave", requiere_citas = true }
+c = { titulo = "Glosario", requiere_citas = true }
+d = { titulo = "Explicación tipo Feynman", requiere_citas = true }
+e = { titulo = "Preguntas de recuperación activa", requiere_citas = false }
+f = { titulo = "Vacíos del material", requiere_citas = false }
+
+[reglas]
+citas_obligatorias = true
+max_tokens_por_seccion = 2000

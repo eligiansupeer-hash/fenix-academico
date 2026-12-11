@@ -1,0 +1,54 @@
+# Fénix Académico
+
+Motor de procesamiento académico + consola de operador.
+
+## La regla
+
+> **El motor es un servicio con dos modos. La consola es un cliente. La app 2 no procesa: convierte.**
+
+- **Modo local:** `fenix serve` en `127.0.0.1:8800`, consola conectada.
+- **Modo servidor:** el mismo motor en un VPS; la consola apunta a otra URL.
+- Mismo contrato, cero reescritura.
+
+## Estructura
+
+```
+contract/   esquema del paquete .fenix (lo comparten motor, consola y app 2)
+engine/     servicio Python: ingesta, perfiles, validador de citas, ensamblado
+tests/      pruebas del motor
+```
+
+Fuera del repo (gitignored): la consola (`desktop/`), la app 2 (`tutor/`) y los perfiles privados.
+
+## Estado (fase 0)
+
+| Verbo | Estado |
+|---|---|
+| `ingest` | implementado (PDF → texto por página) |
+| `parse` | pendiente |
+| `profile` | pendiente |
+| `validate` | pendiente |
+| `assemble` | pendiente |
+
+## Uso
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -e '.[dev]'
+fenix ingest ~/catedra/teoria-intervencion-1 --proyecto ti1 --catedra "Teoría de la Intervención I"
+fenix status ti1
+```
+
+Los datos viven en `$FENIX_HOME` (por defecto `~/.fenix-academico/proyectos`).
+La carpeta del proyecto **es** el estado. No hay base de datos de sesiones.
+
+## Reglas de ingeniería
+
+1. La UI no contiene lógica. Un botón = un verbo.
+2. Cada etapa escribe un archivo en `work/`. Si no hay archivo, no pasó.
+3. Las citas se verifican contra el texto extraído. Lo que no aparece, se descarta.
+4. Nada de `.fenix` fuera del motor.
+
+---
+
+© Eli Gian Cortez Leonardi. Todos los derechos reservados.
