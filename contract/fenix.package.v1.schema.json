@@ -57,6 +57,20 @@
           "verificada": { "type": "boolean" },
           "alcance": { "enum": ["UNIDAD", "GENERAL", "INLINE"] },
           "alcance_mapeo": { "enum": ["punto", "unidad", "general"] },
+          "alcance_nodo": {
+            "type": "object",
+            "required": ["tipo"],
+            "properties": {
+              "tipo": {
+                "enum": [
+                  "bolilla", "unidad", "eje", "nucleo", "modulo", "bloque",
+                  "tema", "parte", "seccion", "capitulo", "guia", "taller",
+                  "punto", "subpunto", "general"
+                ]
+              },
+              "codigo": { "type": ["string", "null"] }
+            }
+          },
           "punto": { "type": ["string", "null"] },
           "puntos": { "type": "array", "items": { "type": "string" } },
           "punto_sugerido": { "type": ["string", "null"] },
@@ -75,6 +89,13 @@
           "numero": { "type": "integer", "minimum": 1 },
           "etiqueta": { "type": "string" },
           "titulo": { "type": "string" },
+          "titulo_largo": { "type": "boolean" },
+          "tipo_contenedor": {
+            "enum": [
+              "unidad", "bolilla", "eje", "nucleo", "modulo", "bloque",
+              "tema", "parte", "seccion", "capitulo", "guia", "taller"
+            ]
+          },
           "pagina": { "type": "integer", "minimum": 1 },
           "implicita": { "type": "boolean" },
           "cuerpo": { "type": "string" },
@@ -87,13 +108,29 @@
               "properties": {
                 "codigo": { "type": "string" },
                 "titulo": { "type": "string" },
+                "titulo_largo": { "type": "boolean" },
                 "pagina": { "type": "integer", "minimum": 1 },
                 "contenido": { "type": "string" },
                 "conceptos": { "type": "array", "items": { "type": "string" } },
-                "subpuntos": { "type": "array", "items": { "type": "object" } },
+                "subpuntos": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["codigo", "titulo", "pagina"],
+                    "properties": {
+                      "codigo": { "type": "string" },
+                      "titulo": { "type": "string" },
+                      "titulo_largo": { "type": "boolean" },
+                      "pagina": { "type": "integer", "minimum": 1 },
+                      "contenido": { "type": "string" },
+                      "conceptos": { "type": "array", "items": { "type": "string" } },
+                      "bibliografia": { "type": "array", "items": { "type": "string" } }
+                    }
+                  }
+                },
                 "bibliografia": { "type": "array", "items": { "type": "string" } },
                 "fuente_bibliografia": {
-                  "enum": ["punto", "unidad", "general", "ninguna"]
+                  "enum": ["punto", "unidad", "general", "subpunto", "ninguna"]
                 },
                 "sin_bibliografia": { "type": "boolean" }
               }

@@ -127,12 +127,13 @@ def test_cita_sin_anio_se_acepta_con_confianza_baja():
     assert all("Atentamente" not in c["cruda"] for c in r["citas"])
 
 
-def test_bibliografia_de_unidad_no_se_asigna_por_afinidad():
-    """Sin marcador de punto, la cita pertenece a la unidad, no a un punto."""
+def test_bibliografia_sin_nodo_queda_como_general():
+    """Sin unidad ni punto abierto no hay nodo: la cita es general."""
     r = _p(BIBLIO)
     assert r["citas"]
-    assert all(c["alcance_mapeo"] == "unidad" for c in r["citas"])
+    assert all(c["alcance_mapeo"] == "general" for c in r["citas"])
     assert all(c["punto"] is None and c["puntos"] == [] for c in r["citas"])
+    assert all(c["alcance_nodo"]["tipo"] == "general" for c in r["citas"])
     assert all(p["bibliografia"] == [] for u in r["unidades"] for p in u["puntos"])
 
 

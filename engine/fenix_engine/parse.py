@@ -72,10 +72,80 @@ def hamming(a: int, b: int) -> int:
 # Regex (equivalentes a las del parser Kotlin)
 # --------------------------------------------------------------------------- #
 
+# --------------------------------------------------------------------------- #
+# Taxonomía de contenedores (datos, no regex enterrada)
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True)
+class Contenedor:
+    """Un tipo de división mayor que el documento puede usar.
+
+    `anida` indica que el contenedor suele colgar de otro (TEMA dentro de EJE).
+    `debil` marca los que necesitan título propio para no confundirse con
+    reglamentos (PARTE / SECCIÓN / CAPÍTULO).
+    """
+
+    nombre: str
+    tipo: str
+    alias: tuple[str, ...] = ()
+    anida: bool = False
+    debil: bool = False
+
+
+CONTENEDORES: tuple[Contenedor, ...] = (
+    Contenedor("UNIDAD", "unidad", ("UNIDADES", "UNIDAD TEMÁTICA", "UNIDAD DE APRENDIZAJE")),
+    Contenedor("BOLILLA", "bolilla", ("BOLILLAS",)),
+    Contenedor("EJE TEMÁTICO", "eje", ("EJE", "EJES", "EJE TEMATICO", "EJES TEMÁTICOS")),
+    Contenedor(
+        "NÚCLEO PROBLÉMICO",
+        "nucleo",
+        ("NUCLEO PROBLEMICO", "NÚCLEO", "NUCLEO", "NÚCLEOS PROBLÉMICOS"),
+    ),
+    Contenedor("MÓDULO", "modulo", ("MODULO", "MÓDULOS", "MODULOS"), anida=True),
+    Contenedor("BLOQUE", "bloque", ("BLOQUES", "BLOQUE CURRICULAR", "BLOQUE TEMÁTICO"), anida=True),
+    Contenedor("TEMA", "tema", ("TEMAS",), anida=True),
+    Contenedor("PARTE", "parte", ("PARTES",), debil=True),
+    Contenedor("SECCIÓN", "seccion", ("SECCION", "SECCIONES"), anida=True, debil=True),
+    Contenedor(
+        "CAPÍTULO",
+        "capitulo",
+        ("CAPITULO", "CAPÍTULOS", "CAPITULOS"),
+        anida=True,
+        debil=True,
+    ),
+    Contenedor(
+        "GUÍA DE APRENDIZAJE",
+        "guia",
+        ("GUÍA", "GUIA", "GUÍA DE ESTUDIO", "GUIA DE ESTUDIO", "GUÍAS DE APRENDIZAJE"),
+        anida=True,
+    ),
+    Contenedor("TALLER", "taller", ("TALLERES",), anida=True),
+)
+
+_NOMBRES_CONTENEDOR = sorted(
+    {nombre for spec in CONTENEDORES for nombre in (spec.nombre, *spec.alias)},
+    key=lambda n: (-len(n.split()), -len(n)),
+)
+_TIPO_POR_NOMBRE = {
+    normalizar(nombre): spec.tipo for spec in CONTENEDORES for nombre in (spec.nombre, *spec.alias)
+}
+_DEBIL_POR_TIPO = {spec.tipo: spec.debil for spec in CONTENEDORES}
+
+
+def tipo_contenedor(nombre: str) -> str:
+    """Nombre detectado en el documento -> tipo canónico."""
+    return _TIPO_POR_NOMBRE.get(normalizar(nombre), "unidad")
+
+
+def es_contenedor_debil(nombre: str) -> bool:
+    return _DEBIL_POR_TIPO.get(tipo_contenedor(nombre), False)
+
+
 _MACRO = re.compile(
-    r"^\s*(?:(?:\d+[\.\-\)]\s*)?)(UNIDAD(?:\s+TEM[AÁ]TICA)?|BOLILLA|M[OÓ]DULO|EJE(?:\s+TEM[AÁ]TICO)?"
-    r"|BLOQUE(?:\s+TEM[AÁ]TICO)?|GU[IÍ]A(?:\s+DE\s+APRENDIZAJE|\s+DE\s+ESTUDIO)?|PARTE|SECCI[OÓ]N"
-    r"|CAP[IÍ]TULO)\b\s*(?:N\s*[°ºo\.]?\s*)?"
+    r"^\s*(?:(?:\d+[\.\-\)]\s*)?)(?P<nombre>"
+    + "|".join(re.escape(nombre) for nombre in _NOMBRES_CONTENEDOR)
+    + r")\b\s*(?:N\s*[°ºo\.]?\s*)?"
     r"([IVXLCDM]+|\d+|(?-i:[A-Z])(?=[\.\:\-\s])|PRIMER[OA]?|SEGUND[OA]|TERCER[OA]?|CUART[OA]|QUINT[OA]"
     r"|SEXT[OA]|S[EÉ]PTIM[OA]|OCTAV[OA]|NOVEN[OA]|D[EÉ]CIM[OA]|UNO|DOS|TRES|CUATRO|CINCO|SEIS"
     r"|SIETE|OCHO|NUEVE|DIEZ)\b[\s\.\:\-—–]*(.*)$",
@@ -97,9 +167,23 @@ _CONTENIDOS = re.compile(r"^\s*CONTENIDOS?(?:\s+M[IÍ]NIMOS)?\s*:?\s*$", re.IGNO
 # Encabezados que CIERRAN la bibliografía (cronograma, actas, firmas...).
 _CIERRE_BIB = re.compile(
     r"^\s*(?:\d+[\.\)\-]\s*)?(?:CRONOGRAMA|DICTADO\s+DE\s+CLASES|MODALIDAD|EVALUACI[OÓ]N"
-    r"|METODOLOG[IÍ]A\s+DE\s+EVALUACI|R[EÉ]GIMEN|FIRMAS?|ACREDITACI[OÓ]N|ANEXO|AP[EÉ]NDICE)\b",
+    r"|METODOLOG[IÍ]A|R[EÉ]GIMEN|FIRMAS?|ACREDITACI[OÓ]N|ANEXO|AP[EÉ]NDICE"
+    r"|OBJETIVOS?|FUNDAMENTACI[OÓ]N|PROP[OÓ]SITOS?|CARGA\s+HORARIA)\b",
     re.IGNORECASE,
 )
+# Encabezados administrativos / etiquetas de sección: cortan CUALQUIER ítem
+# abierto (no solo la bibliografía). Se exige línea corta para no confundir un
+# título temático ("Evaluación de proyectos") con la sección "EVALUACIÓN".
+_CIERRE_ITEM = re.compile(
+    r"^\s*(?:\d+[\.\)\-]\s*)?(?:CRONOGRAMA|DICTADO\s+DE\s+CLASES|MODALIDAD"
+    r"|EVALUACI[OÓ]N|METODOLOG[IÍ]A(?:\s+DE\s+(?:EVALUACI[OÓ]N|TRABAJO))?|R[EÉ]GIMEN|FIRMAS?"
+    r"|ACREDITACI[OÓ]N|ANEXO|AP[EÉ]NDICE|OBJETIVOS?(?:\s+(?:GENERALES|ESPEC[IÍ]FICOS|PARTICULARES|DE\s+APRENDIZAJE))?"
+    r"|FUNDAMENTACI[OÓ]N|PROP[OÓ]SITOS?|CARGA\s+HORARIA|HORAS?\s+(?:TOTALES|SEMANALES)"
+    r"|CONTENIDOS?(?:\s+M[IÍ]NIMOS)?)\s*:?\s*$",
+    re.IGNORECASE,
+)
+# Viñeta genérica: límite de ítem, no parte del título.
+_VINETA = re.compile(r"^\s*[-–—•*]\s+(.+)$")
 # Invariante de cita: año de 4 cifras, "s/f" o "s.d.".
 _ANIO_VALIDO = re.compile(r"\b(1[89]\d{2}|20[0-3]\d)\b|\bs\s*/\s*f\b|\bs\.\s?d\.?", re.IGNORECASE)
 # ¿La línea arranca una entrada bibliográfica nueva? ("APELLIDO, Nombre" o viñeta)
@@ -125,9 +209,11 @@ _BIB_GENERAL = re.compile(
     re.IGNORECASE,
 )
 # Rótulo SIN calificador, en mayúsculas: es candidato a bibliografía general.
-# En minúsculas/Altas mixtas ("Bibliografía:") es la bibliografía de la unidad.
+# En minúsculas/Altas mixtas ("Bibliografía:") es la bibliografía del último
+# nodo abierto (punto o subpunto).
 _BIB_SOLA = re.compile(
-    r"^(?:BIBLIOGRAF[IÍ]A|REFERENCIAS\s+BIBLIOGR[AÁ]FICAS)\s*:?$"
+    r"^(?:BIBLIOGRAF[IÍ]A|REFERENCIAS(?:\s+BIBLIOGR[AÁ]FICAS)?|LECTURAS"
+    r"|MATERIAL\s+DE\s+LECTURA|FUENTES)\s*:?$"
 )
 _BIB_GENERAL_TITULOS = {
     "general",
@@ -137,9 +223,11 @@ _BIB_GENERAL_TITULOS = {
 }
 _BIB_UNIDAD = re.compile(
     r"^\s*(?:•|\-|\*|\d+[\.\)])?\s*(?:BIBLIOGRAF[IÍ]A(?:\s+DE\s+LA\s+UNIDAD|\s+ESPEC[IÍ]FICA"
-    r"|\s+DEL\s+M[OÓ]DULO|\s+DE\s+LA\s+BOLILLA)?|LECTURAS\s+RECOMENDADAS"
-    r"|MATERIAL\s+DE\s+LECTURA"
-    r"|FUENTES\s+DE\s+INFORMACI[OÓ]N)\s*:?\s*(.*)$",
+    r"|\s+DEL\s+M[OÓ]DULO|\s+DE\s+LA\s+BOLILLA|\s+ADICIONAL|\s+COMPLEMENTARIA|\s+OBLIGATORIA"
+    r"|\s+B[AÁ]SICA)?|LECTURAS(?:\s+RECOMENDADAS|\s+OBLIGATORIAS)?"
+    r"|MATERIAL(?:ES)?\s+DE\s+LECTURA"
+    r"|FUENTES\s+(?:DE\s+INFORMACI[OÓ]N|BIBLIOGR[AÁ]FICAS|DOCUMENTALES)"
+    r"|REFERENCIAS(?:\s+BIBLIOGR[AÁ]FICAS)?)\s*:?\s*(.*)$",
     re.IGNORECASE,
 )
 # Marcador explícito de punto dentro de la bibliografía: la línea es SOLO códigos
@@ -231,6 +319,7 @@ class Punto:
     contenido: str
     conceptos: list[str] = field(default_factory=list)
     subpuntos: list[dict] = field(default_factory=list)
+    titulo_largo: bool = False
 
 
 @dataclass
@@ -242,6 +331,9 @@ class Unidad:
     implicita: bool = False
     puntos: list[Punto] = field(default_factory=list)
     cuerpo: str = ""
+    # Nombre real del contenedor en el documento: "unidad" | "bolilla" | "eje"...
+    tipo_contenedor: str = "unidad"
+    titulo_largo: bool = False
 
 
 @dataclass
@@ -260,6 +352,8 @@ class Cita:
     # Alcance declarado por el documento: "punto" | "unidad" | "general".
     alcance_mapeo: str = "unidad"
     puntos: list[str] = field(default_factory=list)
+    # Nodo exacto al que pertenece la cita (punto, subpunto, bolilla, eje...).
+    alcance_nodo: dict = field(default_factory=lambda: {"tipo": "general", "codigo": None})
     # Señal informativa del reconciliador. NO es asignación: el punto real sale
     # de los marcadores explícitos de la bibliografía.
     punto_sugerido: str | None = None
@@ -294,6 +388,71 @@ def titulo_de_item(texto: str) -> str:
     return limpiar_titulo(colapsar(texto))
 
 
+# Un título es un párrafo acumulado. Si el párrafo desborda, el resto va a
+# contenido y se marca `titulo_largo` (no se corta una palabra al medio).
+MAX_TITULO = 400
+
+_CONECTORES_FINALES = {
+    "a", "al", "ante", "bajo", "con", "contra", "de", "del", "desde", "donde",
+    "durante", "e", "el", "en", "entre", "hacia", "hasta", "la", "las", "los", "ni",
+    "o", "para", "por", "que", "segun", "sin", "sobre", "su", "sus", "tras", "u", "un",
+    "una", "uno", "y", "como", "cual", "cuales",
+}
+
+_ABRE_CONTINUACION = ",;:)]}»”’-–—/"
+
+
+def _letras(texto: str) -> list[str]:
+    return [c for c in texto if c.isalpha()]
+
+
+def _es_mayusculas(texto: str) -> bool:
+    letras = _letras(texto)
+    return bool(letras) and sum(c.isupper() for c in letras) / len(letras) > 0.8
+
+
+def _recorte_titulo(texto: str, limite: int = MAX_TITULO) -> tuple[str, str]:
+    """Devuelve (título, resto) sin cortar palabras ni dejar colgada una preposición."""
+    if len(texto) <= limite:
+        return texto, ""
+    corte = texto.rfind(" ", 0, limite)
+    if corte < limite // 2:
+        corte = limite
+    cabeza, cola = texto[:corte].rstrip(_PUNTUACION_FINAL), texto[corte:].strip()
+    # No cerrar el título en "de" / "la" / "y": se retrocede una palabra.
+    while len(cabeza) > limite // 2 and cabeza.split():
+        if normalizar(cabeza.split()[-1]) not in _CONECTORES_FINALES:
+            break
+        cabeza = cabeza.rsplit(" ", 1)[0].rstrip(_PUNTUACION_FINAL)
+    if not cabeza:
+        cabeza, cola = texto[:limite], texto[limite:].strip()
+    return cabeza, cola
+
+
+def continua_titulo(acumulado: str, linea: str) -> bool:
+    """¿La línea sigue el párrafo-título abierto?
+
+    Solo se une lo que continúa una oración o comparte el estilo tipográfico:
+    línea que empieza en minúscula, signo de continuación, o bloque en
+    mayúsculas seguido de otro bloque en mayúsculas. Una oración nueva en
+    mayúscula abre otro ítem.
+    """
+    t = linea.strip()
+    if not t:
+        return False
+    if t[0].islower() or t[0] in _ABRE_CONTINUACION:
+        return True
+    previo = acumulado.rstrip()
+    if not previo:
+        return True
+    if previo[-1] in ",;:—–-":
+        return True
+    ultima = normalizar(previo.split()[-1]) if previo.split() else ""
+    if ultima in _CONECTORES_FINALES:
+        return True
+    return _es_mayusculas(previo) and _es_mayusculas(t)
+
+
 def es_titulo_general(linea: str) -> bool:
     """Calificador suelto de bibliografía general: GENERAL, DE LA CÁTEDRA..."""
     return normalizar(linea).strip(" .:") in _BIB_GENERAL_TITULOS
@@ -303,9 +462,9 @@ def es_encabezado_unidad(linea: str, familia_letras: bool) -> bool:
     """¿La línea abre una unidad? (mismo criterio que el FSM, sin side effects)."""
     m = _MACRO.fullmatch(linea)
     if m:
-        tipo = m.group(1).upper()
+        nombre = m.group("nombre")
         titulo = limpiar_titulo(m.group(3))
-        if tipo not in ("PARTE", "SECCIÓN", "CAPÍTULO") or (
+        if not es_contenedor_debil(nombre) or (
             titulo and titulo[0].isupper() and len(titulo) >= 3
         ):
             return True
@@ -342,6 +501,58 @@ def sanear_ocr(texto: str) -> list[str]:
 def _separar_temas(texto: str) -> list[str]:
     partes = [p.strip().rstrip(".;:") for p in _SEPARADOR_TEMAS.split(texto)]
     return [p for p in partes if len(p) >= 3]
+
+
+# --------------------------------------------------------------------------- #
+# Acumulación por párrafo
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class _Acumulador:
+    """Párrafo-título en construcción.
+
+    tipo: "unidad" (cabecera), "punto"/"subpunto" (ítem codificado, se acumula
+    todo hasta un límite) o "libre" (ítem sin código: une solo continuaciones).
+    """
+
+    tipo: str
+    ref: object
+    partes: list[str] = field(default_factory=list)
+
+
+def _finalizar_item(acum: _Acumulador) -> None:
+    """Vuelca el párrafo acumulado al nodo, con recorte a 400 y overflow."""
+    texto = colapsar(" ".join(p for p in acum.partes if p))
+    titulo = limpiar_titulo(texto)
+    titulo, resto = _recorte_titulo(titulo)
+    ref = acum.ref
+
+    if acum.tipo == "unidad":
+        ref.titulo = titulo or ref.etiqueta
+        ref.titulo_largo = bool(resto)
+        if resto:
+            ref.cuerpo = colapsar(f"{resto} {ref.cuerpo}")
+        return
+
+    if isinstance(ref, Punto):
+        ref.titulo = titulo
+        ref.contenido = colapsar(resto) if resto else texto
+        ref.conceptos = _separar_temas(texto)
+        ref.titulo_largo = bool(resto)
+        return
+
+    # subpunto: dict
+    ref["titulo"] = titulo
+    ref["contenido"] = colapsar(resto) if resto else texto
+    ref["conceptos"] = _separar_temas(texto)
+    ref["titulo_largo"] = bool(resto)
+
+
+def _es_codigo_decimal(codigo: str) -> bool:
+    """Código jerárquico decimal ("1.1", "1.1.1"): su último tramo es numérico."""
+    partes = codigo.split(".")
+    return len(partes) >= 2 and partes[-1].isdigit()
 
 
 def _cita_id(apellido: str, anio: int | None, titulo: str) -> str:
@@ -548,15 +759,78 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     estado = "PREAMBULO"
     unidad: Unidad | None = None
     punto: Punto | None = None
+    subpunto: dict | None = None
+    nodo_abierto: dict | None = None
+    acumulador: _Acumulador | None = None
     pagina_actual = 1
-    cerro_oracion = True
     estilo = "UNIDADES_ESTANDAR"
 
+    def cerrar_item() -> None:
+        nonlocal acumulador
+        if acumulador is not None:
+            _finalizar_item(acumulador)
+            acumulador = None
+
+    def abrir_item(tipo: str, ref: object, texto: str) -> None:
+        nonlocal acumulador
+        cerrar_item()
+        acumulador = _Acumulador(tipo, ref, [texto] if texto else [])
+
+    def nodo_unidad_de(u: Unidad | None) -> dict:
+        if u is None:
+            return {"tipo": "general", "codigo": None}
+        return {"tipo": u.tipo_contenedor, "codigo": str(u.numero)}
+
+    def nodo_actual() -> dict:
+        return dict(nodo_abierto) if nodo_abierto else {"tipo": "general", "codigo": None}
+
+    def anotar_cuerpo(texto: str) -> None:
+        """Texto que ya no es título: cuerpo del punto o de la unidad."""
+        if punto is not None:
+            punto.contenido = colapsar(f"{punto.contenido} {texto}")
+            punto.conceptos.extend(_separar_temas(texto))
+        elif unidad is not None:
+            unidad.cuerpo = colapsar(f"{unidad.cuerpo} {texto}")
+
+    def nuevo_punto_libre(texto: str) -> Punto:
+        nonlocal punto, nodo_abierto
+        codigo = f"{unidad.numero}.{len(unidad.puntos) + 1}" if unidad else "1.1"
+        punto = Punto(codigo, "", pagina_actual, "")
+        if unidad is not None:
+            unidad.puntos.append(punto)
+        nodo_abierto = {"tipo": "punto", "codigo": codigo}
+        abrir_item("libre", punto, texto)
+        return punto
+
+    def nuevo_subpunto(codigo: str, texto: str) -> dict:
+        nonlocal subpunto, nodo_abierto
+        subpunto = {
+            "codigo": codigo,
+            "titulo": "",
+            "pagina": pagina_actual,
+            "contenido": "",
+            "conceptos": [],
+            "bibliografia": [],
+            "titulo_largo": False,
+        }
+        if punto is not None:
+            punto.subpuntos.append(subpunto)
+        nodo_abierto = {"tipo": "subpunto", "codigo": codigo}
+        abrir_item("subpunto", subpunto, texto)
+        return subpunto
+
     def nueva_unidad(
-        numero: int, etiqueta: str, titulo: str, pagina: int, implicita: bool = False
+        numero: int,
+        etiqueta: str,
+        titulo: str,
+        pagina: int,
+        implicita: bool = False,
+        tipo: str = "unidad",
     ) -> Unidad:
-        u = Unidad(numero, titulo or etiqueta, etiqueta, pagina, implicita)
+        nonlocal unidad, nodo_abierto
+        u = Unidad(numero, titulo or etiqueta, etiqueta, pagina, implicita, tipo_contenedor=tipo)
         unidades.append(u)
+        nodo_abierto = nodo_unidad_de(u)
         return u
 
     # Bibliografía: las entradas ocupan varias líneas en el PDF. Se acumulan.
@@ -565,6 +839,8 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     bib_alcance = "UNIDAD"
     bib_unidad = 0
     bib_puntos: list[str] = []
+    # Nodo exacto al que se ancla la bibliografía en curso.
+    bib_nodo: dict = {"tipo": "general", "codigo": None}
 
     def volcar_bib() -> None:
         nonlocal bib_buffer
@@ -579,12 +855,20 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         if not tiene_anio and not parece:
             rechazadas.append({"pagina": bib_pagina, "cruda": bloque, "motivo": "no_es_cita"})
             return
-        if bib_alcance == "GENERAL":
+        if bib_alcance == "GENERAL" or bib_nodo.get("tipo") == "general":
             alcance_mapeo, puntos = "general", []
+            nodo = {"tipo": "general", "codigo": None}
         elif bib_puntos:
             alcance_mapeo, puntos = "punto", list(bib_puntos)
+            nodo = {"tipo": "punto", "codigo": puntos[0] if puntos else None}
         else:
-            alcance_mapeo, puntos = "unidad", []
+            tipo_nodo = bib_nodo.get("tipo", "general")
+            codigo_nodo = bib_nodo.get("codigo")
+            if tipo_nodo in ("punto", "subpunto"):
+                alcance_mapeo, puntos = "punto", ([codigo_nodo] if codigo_nodo else [])
+            else:
+                alcance_mapeo, puntos = "unidad", []
+            nodo = {"tipo": tipo_nodo, "codigo": codigo_nodo}
         cita = _leer_cita(
             bloque,
             bib_alcance,
@@ -597,6 +881,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             rechazadas.append({"pagina": bib_pagina, "cruda": bloque, "motivo": "no_es_cita"})
             return
         cita.fuente_id, cita.pagina = fuente_id, bib_pagina
+        cita.alcance_nodo = nodo
         cita.confianza = "alta" if tiene_anio else "baja"
         citas.append(cita)
 
@@ -606,81 +891,148 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
 
         # 1. Bibliografía general
         if _BIB_GENERAL.fullmatch(linea):
+            cerrar_item()
+            if bib_buffer:
+                volcar_bib()
             estado = "BIB_GENERAL"
             punto = None
+            subpunto = None
             bib_puntos = []
+            bib_nodo = {"tipo": "general", "codigo": None}
             continue
 
         # 1.5 Rótulo suelto (posible rótulo partido por la extracción del PDF).
+        # En mayúsculas es el rótulo de la unidad (o de la bibliografía general);
+        # si ya estamos leyendo bibliografía, es un subtítulo y no cambia alcance.
         if _BIB_SOLA.fullmatch(linea):
+            cerrar_item()
             if bib_buffer:
                 volcar_bib()
-            estado = "BIB_GENERAL" if idx in bib_general_idx else "BIB_UNIDAD"
+            if estado in ("BIB_UNIDAD", "BIB_GENERAL"):
+                bib_puntos = []
+                continue
+            es_general = idx in bib_general_idx
+            estado = "BIB_GENERAL" if es_general else "BIB_UNIDAD"
             punto = None
+            subpunto = None
             bib_puntos = []
+            bib_nodo = (
+                {"tipo": "general", "codigo": None} if es_general else nodo_unidad_de(unidad)
+            )
             continue
 
-        # 2. Macro-contenedor
+        # 2. Macro-contenedor (tabla CONTENEDORES)
         m = _MACRO.fullmatch(linea)
-        if m and bib_buffer:
-            volcar_bib()
         if m:
-            tipo = m.group(1).upper()
-            token = m.group(2)
+            nombre = m.group("nombre")
             titulo = limpiar_titulo(m.group(3))
             # PARTE / SECCIÓN / CAPÍTULO son contenedores débiles: aparecen en reglamentos
             # y resoluciones. Solo valen como unidad si traen título propio.
-            if tipo in ("PARTE", "SECCIÓN", "CAPÍTULO") and not (
+            if es_contenedor_debil(nombre) and not (
                 titulo and titulo[0].isupper() and len(titulo) >= 3
             ):
                 m = None
-            if m is not None:
-                numero = a_entero(token, len(unidades) + 1)
-                etiqueta = f"{tipo} {token.upper()}"
-                estilo = tipo
-                unidad = nueva_unidad(numero, etiqueta, titulo, pagina)
-                punto = None
-                bib_puntos = []
-                estado = "CABECERA_UNIDAD"
-                continue
+        if m is not None:
+            cerrar_item()
+            if bib_buffer:
+                volcar_bib()
+            tipo = tipo_contenedor(nombre)
+            token = m.group(2)
+            numero = a_entero(token, len(unidades) + 1)
+            etiqueta = f"{nombre.upper()} {token.upper()}"
+            estilo = nombre.upper()
+            unidad = nueva_unidad(numero, etiqueta, "", pagina, tipo=tipo)
+            punto = None
+            subpunto = None
+            bib_puntos = []
+            bib_nodo = nodo_unidad_de(unidad)
+            estado = "CABECERA_UNIDAD"
+            abrir_item("unidad", unidad, titulo)
+            continue
 
         # 2.5 Contenedor letrado ("A - Introducción"): familia detectada por pre-scan.
         if familia_letras:
             ml = _LETRA_UNIDAD.fullmatch(linea)
             if ml and len(ml.group(2)) < 100:
+                cerrar_item()
+                if bib_buffer:
+                    volcar_bib()
                 letra, titulo = ml.group(1), limpiar_titulo(ml.group(2))
                 numero = a_entero(letra, len(unidades) + 1)
-                unidad = nueva_unidad(numero, f"SECCIÓN {letra}", titulo, pagina)
+                unidad = nueva_unidad(
+                    numero, f"SECCIÓN {letra}", "", pagina, tipo="seccion"
+                )
                 punto = None
+                subpunto = None
                 bib_puntos = []
+                bib_nodo = nodo_unidad_de(unidad)
                 estado = "CONTENIDOS"
-                cerro_oracion = True
                 estilo = "SECCIONES_LETRADAS"
+                abrir_item("unidad", unidad, titulo)
                 continue
 
-        # 3. Bibliografía de unidad
+        # 3. Bibliografía del último nodo abierto ("Bibliografía:", "Lecturas:").
         mb = _BIB_UNIDAD.fullmatch(linea)
         if mb and estado != "BIB_GENERAL":
+            cerrar_item()
+            if bib_buffer:
+                volcar_bib()
+            if estado != "BIB_UNIDAD":
+                bib_nodo = nodo_actual()
             estado = "BIB_UNIDAD"
             bib_puntos = []
+            punto = None
+            subpunto = None
             continue
 
-        # 3.5 Bloque CONTENIDOS
-        if unidad is not None and _CONTENIDOS.fullmatch(linea):
+        # 3.5 Bloque CONTENIDOS (nunca después de cerrar la bibliografía: la
+        # columna "CONTENIDO" de un cronograma no reabre contenidos).
+        if (
+            unidad is not None
+            and estado != "POST_BIB"
+            and _CONTENIDOS.fullmatch(linea)
+        ):
+            cerrar_item()
             estado = "CONTENIDOS"
             punto = None
-            cerro_oracion = True
+            subpunto = None
             continue
 
         # 3.7 ¿Empieza el bloque administrativo? La bibliografía se cierra acá.
         if estado in ("BIB_UNIDAD", "BIB_GENERAL") and _CIERRE_BIB.match(linea):
+            cerrar_item()
             volcar_bib()
             estado = "POST_BIB"
             punto = None
+            subpunto = None
             continue
 
         if estado == "POST_BIB":
             continue
+
+        # 4.4 Un código decimal del mismo contenedor cierra la bibliografía:
+        # debajo de "Bibliografía:" puede empezar el punto siguiente.
+        if estado in ("BIB_UNIDAD", "BIB_GENERAL") and unidad is not None:
+            corte = _DECIMAL.fullmatch(linea)
+            if corte:
+                if (
+                    not _MARCADOR_PUNTOS.fullmatch(linea)
+                    and int(corte.group(1).split(".")[0]) == unidad.numero
+                ):
+                    volcar_bib()
+                    estado = "CUERPO_PUNTO"
+                    punto = None
+                    subpunto = None
+                    bib_puntos = []
+            else:
+                ordinal = _ORDINAL.fullmatch(linea)
+                token = (ordinal.group(1) or ordinal.group(2)) if ordinal else ""
+                if token and a_entero(token, 0) == len(unidad.puntos) + 1:
+                    volcar_bib()
+                    estado = "CUERPO_PUNTO"
+                    punto = None
+                    subpunto = None
+                    bib_puntos = []
 
         # 4. Sub-encabezados de bibliografía
         if estado in ("BIB_UNIDAD", "BIB_GENERAL"):
@@ -697,6 +1049,11 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             if marcador:
                 volcar_bib()
                 bib_puntos = _CODIGO_EN_MARCADOR.findall(marcador.group("codes"))
+                bib_nodo = (
+                    {"tipo": "punto", "codigo": bib_puntos[0]}
+                    if bib_puntos
+                    else {"tipo": "general", "codigo": None}
+                )
                 continue
 
         # 5. Bibliografía: se acumula por bloques, no línea por línea.
@@ -714,6 +1071,16 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             bib_buffer.append(linea)
             continue
 
+        # 5.5 Límites de ítem: etiquetas administrativas o de sección.
+        # Cortan cualquier párrafo-título abierto (no solo la bibliografía).
+        if _CIERRE_ITEM.fullmatch(linea):
+            cerrar_item()
+            punto = None
+            subpunto = None
+            if estado in ("CONTENIDOS", "CUERPO_PUNTO"):
+                estado = "CABECERA_UNIDAD"
+            continue
+
         # 6. Contenidos de la unidad
         if estado == "CONTENIDOS" and unidad is not None:
             letrado = _ITEM_LETRADO.fullmatch(linea)
@@ -723,31 +1090,43 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             if letrado:
                 letra = letrado.group(1).lower()
                 cuerpo = letrado.group(2).strip()
-                temas = _separar_temas(cuerpo)
-                punto = Punto(
-                    f"{unidad.numero}.{letra}",
-                    titulo_de_item(cuerpo),
-                    pagina,
-                    colapsar(cuerpo),
-                    temas,
-                )
-                unidad.puntos.append(punto)
-            elif decimal and unidad_decimal == unidad.numero:
-                temas = _separar_temas(decimal.group(2).strip())
-                punto = Punto(codigo_decimal, titulo_de_item(decimal.group(2)), pagina,
-                              colapsar(decimal.group(2)), temas)
-                unidad.puntos.append(punto)
-            else:
-                if punto is None or (cerro_oracion and empieza_oracion(linea)):
-                    temas = _separar_temas(linea)
-                    codigo = f"{unidad.numero}.{len(unidad.puntos) + 1}"
-                    punto = Punto(codigo, titulo_de_item(linea), pagina,
-                                  colapsar(linea), temas)
-                    unidad.puntos.append(punto)
+                if punto is not None and _es_codigo_decimal(punto.codigo):
+                    # "a)" debajo de un punto decimal es un subpunto, no un punto.
+                    nuevo_subpunto(f"{punto.codigo}.{letra}", cuerpo)
                 else:
-                    punto.contenido = colapsar(f"{punto.contenido} {linea}")
-                    punto.conceptos.extend(_separar_temas(linea))
-            cerro_oracion = termina_oracion(linea)
+                    cerrar_item()
+                    punto = Punto(f"{unidad.numero}.{letra}", "", pagina, "")
+                    unidad.puntos.append(punto)
+                    nodo_abierto = {"tipo": "punto", "codigo": punto.codigo}
+                    abrir_item("punto", punto, cuerpo)
+            elif decimal and unidad_decimal == unidad.numero:
+                if codigo_decimal and codigo_decimal.count(".") >= 2 and punto is not None and (
+                    codigo_decimal.startswith(punto.codigo + ".")
+                ):
+                    nuevo_subpunto(codigo_decimal, decimal.group(2).strip())
+                else:
+                    cerrar_item()
+                    repetido = any(p.codigo == codigo_decimal for p in unidad.puntos)
+                    if repetido:
+                        anotar_cuerpo(linea)
+                        continue
+                    punto = Punto(codigo_decimal, "", pagina, "")
+                    unidad.puntos.append(punto)
+                    nodo_abierto = {"tipo": "punto", "codigo": codigo_decimal}
+                    abrir_item("punto", punto, decimal.group(2).strip())
+            else:
+                if acumulador is not None and acumulador.tipo == "unidad":
+                    cerrar_item()
+                if acumulador is not None and (
+                    acumulador.tipo in ("punto", "subpunto")
+                    or (
+                        acumulador.tipo == "libre"
+                        and continua_titulo(colapsar(" ".join(acumulador.partes)), linea)
+                    )
+                ):
+                    acumulador.partes.append(linea)
+                else:
+                    nuevo_punto_libre(linea)
             continue
 
         # 7. Cita inline
@@ -755,6 +1134,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             cita = _leer_cita(linea, "INLINE", unidad.numero, punto.codigo if punto else None)
             if cita:
                 cita.fuente_id, cita.pagina = fuente_id, pagina
+                cita.alcance_nodo = nodo_actual()
                 tiene_anio = bool(_ANIO_VALIDO.search(cita.cruda))
                 if not tiene_anio and not _PARECE_ENTRADA.match(cita.cruda):
                     rechazadas.append(
@@ -776,24 +1156,23 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 if familia_letras:
                     continue
                 pagina_actual = pagina
-                unidad = nueva_unidad(1, "UNIDAD 1", "Contenidos Analíticos Unidad 1", pagina, True)
-            temas = _separar_temas(decimal.group(2).strip())
-            if (codigo.count(".") >= 2 and punto is not None
-                    and codigo.startswith(punto.codigo + ".")):
-                punto.subpuntos.append({
-                    "codigo": codigo,
-                    "titulo": colapsar(decimal.group(2)),
-                    "pagina": pagina,
-                })
+                unidad = nueva_unidad(
+                    1, "UNIDAD 1", "Contenidos Analíticos Unidad 1", pagina, True
+                )
+            if codigo.count(".") >= 2 and punto is not None and codigo.startswith(
+                punto.codigo + "."
+            ):
+                nuevo_subpunto(codigo, decimal.group(2).strip())
             else:
+                cerrar_item()
                 repetido = any(p.codigo == codigo for p in unidad.puntos)
                 if repetido:
-                    if punto is not None:
-                        punto.contenido = colapsar(f"{punto.contenido} {linea}")
+                    anotar_cuerpo(linea)
                     continue
-                punto = Punto(codigo, titulo_de_item(decimal.group(2)), pagina,
-                              colapsar(decimal.group(2)), temas)
+                punto = Punto(codigo, "", pagina, "")
                 unidad.puntos.append(punto)
+                nodo_abierto = {"tipo": "punto", "codigo": codigo}
+                abrir_item("punto", punto, decimal.group(2).strip())
             estado = "CUERPO_PUNTO"
             continue
 
@@ -811,14 +1190,16 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             esperado = len(unidad.puntos) + 1
             repetido = any(p.codigo == f"{unidad.numero}.{numero}" for p in unidad.puntos)
             if numero > esperado + 2 or repetido:
-                if punto is not None:
-                    punto.contenido = colapsar(f"{punto.contenido} {linea}")
-                    punto.conceptos.extend(_separar_temas(linea))
+                if acumulador is not None:
+                    acumulador.partes.append(linea)
+                else:
+                    anotar_cuerpo(linea)
                 continue
-            temas = _separar_temas(ordinal.group(3).strip())
-            punto = Punto(f"{unidad.numero}.{numero}", titulo_de_item(ordinal.group(3)), pagina,
-                          colapsar(ordinal.group(3)), temas)
+            cerrar_item()
+            punto = Punto(f"{unidad.numero}.{numero}", "", pagina, "")
             unidad.puntos.append(punto)
+            nodo_abierto = {"tipo": "punto", "codigo": punto.codigo}
+            abrir_item("punto", punto, ordinal.group(3).strip())
             estado = "CUERPO_PUNTO"
             continue
 
@@ -826,48 +1207,71 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         sub = _SUBPUNTO_LETRA.fullmatch(linea)
         if sub and punto is not None:
             letra = sub.group(1).lower()
-            punto.subpuntos.append({
-                "codigo": f"{punto.codigo}.{letra}",
-                "titulo": colapsar(sub.group(2)),
-                "pagina": pagina,
-            })
+            nuevo_subpunto(f"{punto.codigo}.{letra}", sub.group(2).strip())
+            estado = "CUERPO_PUNTO"
             continue
 
         # 9.5 Subtítulo temático libre
         if es_subtitulo_libre(linea):
             if estado == "CABECERA_UNIDAD" and unidad is not None:
-                if (
-                    unidad.titulo == unidad.etiqueta
-                    and len(linea) < 110
-                    and not _es_item(linea)
+                if acumulador is not None and continua_titulo(
+                    colapsar(" ".join(acumulador.partes)), linea
                 ):
-                    unidad.titulo = limpiar_titulo(linea)
+                    acumulador.partes.append(linea)
+                else:
+                    cerrar_item()
+                    anotar_cuerpo(linea)
                 continue
             if tiene_contenedores and estado == "PREAMBULO":
                 continue
             if unidad is None:
                 if familia_letras:
                     continue
-                unidad = nueva_unidad(1, "UNIDAD 1", "Contenidos Analíticos Unidad 1", pagina, True)
-            codigo = f"{unidad.numero}.{len(unidad.puntos) + 1}"
-            punto = Punto(codigo, limpiar_titulo(linea), pagina, colapsar(linea),
-                          _separar_temas(linea) or [colapsar(linea)])
-            unidad.puntos.append(punto)
+                unidad = nueva_unidad(
+                    1, "UNIDAD 1", "Contenidos Analíticos Unidad 1", pagina, True
+                )
+            nuevo_punto_libre(linea)
             estado = "CUERPO_PUNTO"
             if not tiene_contenedores:
                 estilo = "SUBTITULOS_TEMATICOS_LIBRES"
             continue
 
-        # 10. Continuación
-        if estado == "CABECERA_UNIDAD" and unidad is not None:
-            if unidad.titulo == unidad.etiqueta and len(linea) < 110 and not _es_item(linea):
-                unidad.titulo = limpiar_titulo(linea)
-            else:
-                unidad.cuerpo = colapsar(f"{unidad.cuerpo} {linea}")
-        elif estado == "CUERPO_PUNTO" and punto is not None:
-            punto.contenido = colapsar(f"{punto.contenido} {linea}")
-            punto.conceptos.extend(_separar_temas(linea))
+        # 9.7 Viñeta genérica: límite de ítem. En contenidos abre un ítem nuevo;
+        # en el cuerpo de la unidad se suma a la prosa.
+        vineta = _VINETA.fullmatch(linea)
+        if vineta:
+            cerrar_item()
+            if estado == "CONTENIDOS" and unidad is not None:
+                nuevo_punto_libre(vineta.group(1).strip())
+                continue
+            anotar_cuerpo(vineta.group(1).strip())
+            continue
 
+        # 10. Continuación del párrafo-título
+        if acumulador is not None:
+            tipo_item = acumulador.tipo
+            if tipo_item in ("punto", "subpunto"):
+                # Un ítem codificado termina solo en un límite explícito.
+                acumulador.partes.append(linea)
+                continue
+            if continua_titulo(colapsar(" ".join(acumulador.partes)), linea):
+                acumulador.partes.append(linea)
+                continue
+            cerrar_item()
+            if tipo_item == "unidad":
+                anotar_cuerpo(linea)
+            elif estado == "CONTENIDOS" and unidad is not None:
+                nuevo_punto_libre(linea)
+            else:
+                anotar_cuerpo(linea)
+            continue
+
+        if estado == "CABECERA_UNIDAD" and unidad is not None:
+            anotar_cuerpo(linea)
+        elif estado in ("CUERPO_PUNTO", "CONTENIDOS") and punto is not None:
+            anotar_cuerpo(linea)
+
+    cerrar_item()
     volcar_bib()
 
     if not unidades:
@@ -917,9 +1321,14 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                    "unidades": len(unidades), "puntos": sum(len(u.puntos) for u in unidades),
                    "citas": len(citas), "citas_rechazadas": len(rechazadas)}
     citas_por_punto: dict[str, list[str]] = {}
+    citas_por_subpunto: dict[str, list[str]] = {}
     citas_por_unidad: dict[int, list[str]] = {}
     for c in citas:
-        if c.alcance_mapeo == "punto":
+        tipo_nodo = c.alcance_nodo.get("tipo")
+        codigo_nodo = c.alcance_nodo.get("codigo")
+        if tipo_nodo == "subpunto" and codigo_nodo:
+            citas_por_subpunto.setdefault(codigo_nodo, []).append(c.id)
+        elif c.alcance_mapeo == "punto":
             for codigo in c.puntos:
                 citas_por_punto.setdefault(codigo, []).append(c.id)
         elif c.alcance_mapeo == "unidad":
@@ -927,9 +1336,11 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     bibliografia_general = [c.id for c in citas if c.alcance_mapeo == "general"]
     tiene_general = bool(bibliografia_general)
 
-    def fuente_de_punto(codigo: str, numero_unidad: int) -> str:
-        if citas_por_punto.get(codigo):
+    def fuente_de_punto(p: Punto, numero_unidad: int) -> str:
+        if citas_por_punto.get(p.codigo):
             return "punto"
+        if any(citas_por_subpunto.get(sp.get("codigo", "")) for sp in p.subpuntos):
+            return "subpunto"
         if citas_por_unidad.get(numero_unidad):
             return "unidad"
         return "general" if tiene_general else "ninguna"
@@ -947,6 +1358,8 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 "numero": u.numero,
                 "etiqueta": u.etiqueta,
                 "titulo": u.titulo,
+                "titulo_largo": u.titulo_largo,
+                "tipo_contenedor": u.tipo_contenedor,
                 "pagina": u.pagina,
                 "implicita": u.implicita,
                 "cuerpo": u.cuerpo,
@@ -955,13 +1368,20 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     {
                         "codigo": p.codigo,
                         "titulo": p.titulo,
+                        "titulo_largo": p.titulo_largo,
                         "pagina": p.pagina,
                         "contenido": p.contenido,
                         "conceptos": p.conceptos,
-                        "subpuntos": p.subpuntos,
+                        "subpuntos": [
+                            {
+                                **sp,
+                                "bibliografia": citas_por_subpunto.get(sp.get("codigo", ""), []),
+                            }
+                            for sp in p.subpuntos
+                        ],
                         "bibliografia": citas_por_punto.get(p.codigo, []),
-                        "fuente_bibliografia": fuente_de_punto(p.codigo, u.numero),
-                        "sin_bibliografia": fuente_de_punto(p.codigo, u.numero) == "ninguna",
+                        "fuente_bibliografia": fuente_de_punto(p, u.numero),
+                        "sin_bibliografia": fuente_de_punto(p, u.numero) == "ninguna",
                     }
                     for p in u.puntos
                 ],
@@ -978,6 +1398,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 "punto": c.punto,
                 "puntos": c.puntos,
                 "alcance_mapeo": c.alcance_mapeo,
+                "alcance_nodo": c.alcance_nodo,
                 "punto_sugerido": c.punto_sugerido,
                 "cruda": c.cruda,
                 "autores": c.autores,

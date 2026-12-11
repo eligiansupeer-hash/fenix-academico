@@ -93,7 +93,9 @@ def test_derecho_bibliografia_general_no_de_la_ultima_bolilla():
 
 def test_contabilidad_bibliografia_sigue_siendo_de_unidad():
     r = parsear(_paginas("contabilidad"), "F01")
-    assert len(r["citas"]) == 14
+    # 13 y no 14: antes entraba como cita una viñeta de "Objetivos de
+    # aprendizaje" que estaba después de la bibliografía. Mejor, no peor.
+    assert len(r["citas"]) == 13
     assert all(c["alcance_mapeo"] == "unidad" for c in r["citas"])
     assert r["tiene_general"] is False
     assert r["bibliografia_general"] == []
