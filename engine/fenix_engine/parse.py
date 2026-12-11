@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .paths import escribir_json, leer_json
+from .segmentar import segmentar
 
 # --------------------------------------------------------------------------- #
 # Normalización
@@ -823,6 +824,39 @@ def parsear_proyecto(ruta: Path) -> dict:
         next((f for f in fuentes if f.get("texto")), fuentes[0]),
     )
     resultado = parsear(rectora.get("texto", []), rectora["id"])
+
+    # Un solo PDF con varios programas adentro: se segmenta y se parsea cada uno.
+    if resultado.get("tipo_documento") == "multi_asignatura":
+        segmentos = segmentar(rectora.get("texto", []))
+        detalle = []
+        for seg in segmentos:
+            sub = parsear(seg["paginas"], rectora["id"])
+            if len(sub["unidades"]) == 1:
+                sub["unidades"][0]["titulo"] = seg["asignatura"]
+            nivel = sub["calidad"]["nivel"]
+            motivos = sub["calidad"]["motivos"]
+            # Un programa de una sola asignatura sin divisiones en unidades es normal.
+            if nivel == "dudoso" and all(m.startswith("una_sola_unidad_") for m in motivos):
+                nivel = "ok"
+            detalle.append(
+                {
+                    "asignatura": seg["asignatura"],
+                    "pagina": seg["pagina"],
+                    "nivel": nivel,
+                    "unidades": len(sub["unidades"]),
+                    "puntos": sum(len(u["puntos"]) for u in sub["unidades"]),
+                }
+            )
+        if detalle:
+            ok = sum(1 for d in detalle if d["nivel"] == "ok")
+            resultado["segmentos"] = detalle
+            resultado["calidad"] = {
+                "nivel": "ok" if ok == len(detalle) else "dudoso",
+                "motivos": [f"{len(detalle)}_segmentos", f"{ok}_ok"],
+                "unidades": sum(d["unidades"] for d in detalle),
+                "puntos": sum(d["puntos"] for d in detalle),
+            }
+
     escribir_json(ruta / "work" / "parsed.json", resultado)
     return resultado
 
