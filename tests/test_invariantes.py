@@ -1,0 +1,125 @@
+"""Invariantes del ejecutor, derivadas de tres programas reales.
+
+Cada fixture reproduce un modo de falla observado en documentos oficiales:
+  - utn_unidades: "Bloques:" generaba una unidad fantasma con número 19
+  - bolillas:     el primer ítem se comía el título; "26.529" (ley) se volvía el punto 26
+  - letras:       "A - Introducción" no se reconocía como unidad
+  - bibliografia: la bibliografía nunca cerraba y se comía el cronograma
+"""
+
+from fenix_engine.parse import parsear
+
+UTN = """\
+PROGRAMA ANALÍTICO DE ASIGNATURA
+DEPARTAMENTO: INGENIERIA CIVIL
+CARRERA: INGENIERIA CIVIL
+Bloques: Tecnologías Básicas (60 hs reloj) /Tecnologías Aplicadas (60 hs reloj)
+CONTENIDOS ANALÍTICOS
+UNIDAD 1. PROPIEDADES FÍSICAS DE LOS FLUIDOS
+1.1. Definición de fluido. Diferencias entre sólidos y fluidos.
+1.2. Concepto de partícula. Hipótesis del continuum.
+1.3. Densidad, peso específico, densidad relativa.
+UNIDAD 2. ESTÁTICA DE LOS FLUIDOS
+2.1. Características de la presión en un fluido en reposo relativo.
+2.2. Ecuación fundamental de la Hidrostática.
+"""
+
+BOLILLAS = """\
+BOLILLA I.
+1.- El Derecho objetivo. Concepto. Ramas del Derecho objetivo.
+evolución histórica. Su papel actual frente a las demás ramas del Derecho.
+2.- Las compilaciones, consolidaciones y los códigos. Concepto y diferencias.
+3.- La relación jurídica. Concepto. Elementos: sujeto, objeto y causa.
+Las leyes 26.529 y 17.711 regulan la materia.
+4- El ejercicio de los derechos. El principio de la buena fe.
+BOLILLA II
+1.- Aplicación e interpretación de la ley. Concepto. Escuelas.
+2.- La costumbre. Concepto. Clasificación. Elementos.
+"""
+
+LETRAS = """\
+PROGRAMA ANALÍTICO
+A - Introducción. Conceptos básicos
+Definiciones. Modelización de problemas del mundo real.
+Del problema real a su solución por computadora.
+B – Datos y Tipos de datos
+Concepto de Datos. Constantes y variables.
+Tipos de datos estándar. Operaciones.
+C - Algoritmos. Instrucciones
+Estructuras de control. Estructuras de decisión.
+D - Modularización. Procedimientos y funciones
+Concepto de modularización. Módulos. Parámetros.
+"""
+
+BIBLIO = """\
+BIBLIOGRAFÍA
+- Carballeda, Alfredo (2002). La intervención en lo social. Paidós.
+- Aquín de Brignone, Nora (2005). Trabajo Social. Espacio Editorial.
+BORDA, Guillermo A. Tratado de Derecho Civil. Parte General.
+CRONOGRAMA DICTADO DE CLASES
+Horario: 15:00hs. a 17:15hs.
+Aula asignada: aula Nº 2 (segundo año).
+Atentamente.
+Prof. Titular
+"""
+
+
+def _p(texto):
+    return parsear([{"pagina": 1, "texto": texto}], "F01")
+
+
+def test_bloques_no_crea_unidad_fantasma():
+    r = _p(UTN)
+    numeros = [u["numero"] for u in r["unidades"]]
+    assert numeros == [1, 2], numeros
+    assert all(u["numero"] != 19 for u in r["unidades"])
+    assert r["estilo_jerarquia"] == "UNIDAD"
+
+
+def test_utn_puntos_por_unidad():
+    r = _p(UTN)
+    assert [len(u["puntos"]) for u in r["unidades"]] == [3, 2]
+
+
+def test_bolillas_titulo_no_se_come_el_primer_item():
+    r = _p(BOLILLAS)
+    u1 = r["unidades"][0]
+    assert len(r["unidades"]) == 2
+    assert u1["titulo"].startswith("BOLILLA I"), u1["titulo"]
+    assert [p["codigo"] for p in u1["puntos"]] == ["1.1", "1.2", "1.3", "1.4"]
+
+
+def test_ley_no_se_convierte_en_punto():
+    r = _p(BOLILLAS)
+    codigos = [p["codigo"] for u in r["unidades"] for p in u["puntos"]]
+    assert "1.26" not in codigos
+    assert "1.17" not in codigos
+
+
+def test_bolilla_sin_punto_final_se_reconoce():
+    r = _p(BOLILLAS)
+    assert r["unidades"][1]["etiqueta"] == "BOLILLA II"
+
+
+def test_secciones_letradas():
+    r = _p(LETRAS)
+    assert r["estilo_jerarquia"] == "SECCIONES_LETRADAS"
+    assert [u["etiqueta"] for u in r["unidades"]] == [
+        "SECCIÓN A", "SECCIÓN B", "SECCIÓN C", "SECCIÓN D",
+    ]
+
+
+def test_bibliografia_cierra_en_cronograma():
+    r = _p(BIBLIO)
+    crudas = " ".join(c["cruda"] for c in r["citas"])
+    assert "Carballeda" in crudas
+    assert "Atentamente" not in crudas
+    assert "Horario" not in crudas
+    assert "Prof. Titular" not in crudas
+
+
+def test_cita_sin_anio_se_rechaza_y_se_lista():
+    r = _p(BIBLIO)
+    rechazadas = " ".join(x["cruda"] for x in r["citas_rechazadas"])
+    assert "BORDA" in rechazadas
+    assert all(x["motivo"] == "sin_anio" for x in r["citas_rechazadas"])

@@ -25,7 +25,7 @@ Fuera del repo (gitignored): la consola (`desktop/`), la app 2 (`tutor/`) y los 
 | Verbo | Estado |
 |---|---|
 | `ingest` | implementado (PDF → texto por página) |
-| `parse` | pendiente |
+| `parse` | implementado (unidades, puntos, citas con página) |
 | `profile` | pendiente |
 | `validate` | pendiente |
 | `assemble` | pendiente |
@@ -47,6 +47,7 @@ La carpeta del proyecto **es** el estado. No hay base de datos de sesiones.
 1. La UI no contiene lógica. Un botón = un verbo.
 2. Cada etapa escribe un archivo en `work/`. Si no hay archivo, no pasó.
 3. Las citas se verifican contra el texto extraído. Lo que no aparece, se descarta.
+   Una cita sin año (ni `s/f`) va a `citas_rechazadas` con su motivo: nunca se descarta en silencio.
 4. Nada de `.fenix` fuera del motor.
 
 ---

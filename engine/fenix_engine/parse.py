@@ -74,8 +74,8 @@ def hamming(a: int, b: int) -> int:
 _MACRO = re.compile(
     r"^\s*(?:(?:\d+[\.\-\)]\s*)?)(UNIDAD(?:\s+TEM[AÁ]TICA)?|BOLILLA|M[OÓ]DULO|EJE(?:\s+TEM[AÁ]TICO)?"
     r"|BLOQUE(?:\s+TEM[AÁ]TICO)?|GU[IÍ]A(?:\s+DE\s+APRENDIZAJE|\s+DE\s+ESTUDIO)?|PARTE|SECCI[OÓ]N"
-    r"|CAP[IÍ]TULO)\s*(?:N\s*[°ºo\.]?\s*)?"
-    r"([IVXLCDM]+|\d+|[A-Z](?=[\.\:\-\s])|PRIMER[OA]?|SEGUND[OA]|TERCER[OA]?|CUART[OA]|QUINT[OA]"
+    r"|CAP[IÍ]TULO)\b\s*(?:N\s*[°ºo\.]?\s*)?"
+    r"([IVXLCDM]+|\d+|(?-i:[A-Z])(?=[\.\:\-\s])|PRIMER[OA]?|SEGUND[OA]|TERCER[OA]?|CUART[OA]|QUINT[OA]"
     r"|SEXT[OA]|S[EÉ]PTIM[OA]|OCTAV[OA]|NOVEN[OA]|D[EÉ]CIM[OA]|UNO|DOS|TRES|CUATRO|CINCO|SEIS"
     r"|SIETE|OCHO|NUEVE|DIEZ)\b[\s\.\:\-—–]*(.*)$",
     re.IGNORECASE,
@@ -92,6 +92,17 @@ _ORDINAL = re.compile(
 _SUBPUNTO_LETRA = re.compile(r"^\s*([a-zA-Z])[\)\.\-]\s+(.+)$")
 _ITEM_LETRADO = re.compile(r"^\s*([a-zA-Z])\s*[\)\.\-—–]+\s*(.+)$")
 _CONTENIDOS = re.compile(r"^\s*CONTENIDOS?(?:\s+M[IÍ]NIMOS)?\s*:?\s*$", re.IGNORECASE)
+
+# Encabezados que CIERRAN la bibliografía (cronograma, actas, firmas...).
+_CIERRE_BIB = re.compile(
+    r"^\s*(?:\d+[\.\)\-]\s*)?(?:CRONOGRAMA|DICTADO\s+DE\s+CLASES|MODALIDAD|EVALUACI[OÓ]N"
+    r"|METODOLOG[IÍ]A\s+DE\s+EVALUACI|R[EÉ]GIMEN|FIRMAS?|ACREDITACI[OÓ]N|ANEXO|AP[EÉ]NDICE)\b",
+    re.IGNORECASE,
+)
+# Invariante de cita: año de 4 cifras, "s/f" o "s.d.".
+_ANIO_VALIDO = re.compile(r"\b(1[89]\d{2}|20[0-3]\d)\b|\bs\s*/\s*f\b|\bs\.\s?d\.?", re.IGNORECASE)
+# Familia "A - Título" (secciones letradas, sin palabra contenedora).
+_LETRA_UNIDAD = re.compile(r"^\s*([A-Z])\s*[-–—]\s+(.+)$")
 _BIB_GENERAL = re.compile(
     r"^\s*(?:\d+[\.\-\)]\s*)?(?:BIBLIOGRAF[IÍ]A\s+GENERAL(?:\s+DE\s+LA\s+C[AÁ]TEDRA|\s+DEL\s+PROGRAMA)?"
     r"|REFERENCIAS\s+BIBLIOGR[AÁ]FICAS\s+GENERALES|OBRAS\s+CITADAS|FUENTES\s+DOCUMENTALES\s+GENERALES)"
@@ -333,6 +344,17 @@ def _leer_cita(linea: str, alcance: str, unidad: int, punto: str | None) -> Cita
 # --------------------------------------------------------------------------- #
 
 
+def _es_item(linea: str) -> bool:
+    """¿La línea es un ítem numerado/letrado y no un título?"""
+    return bool(
+        _DECIMAL.fullmatch(linea)
+        or _ORDINAL.fullmatch(linea)
+        or _ITEM_LETRADO.fullmatch(linea)
+        or _SUBPUNTO_LETRA.fullmatch(linea)
+        or _LETRA_UNIDAD.fullmatch(linea)
+    )
+
+
 def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     """paginas: [{"pagina": 1, "texto": "..."}] en orden."""
     lineas: list[tuple[int, str]] = []
@@ -342,9 +364,14 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 lineas.append((bloque["pagina"], linea))
 
     tiene_contenedores = any(_MACRO.fullmatch(linea.strip()) for _, linea in lineas)
+    familia_letras = (
+        not tiene_contenedores
+        and sum(1 for _, linea in lineas if _LETRA_UNIDAD.fullmatch(linea.strip())) >= 3
+    )
 
     unidades: list[Unidad] = []
     citas: list[Cita] = []
+    rechazadas: list[dict] = []
     estado = "PREAMBULO"
     unidad: Unidad | None = None
     punto: Punto | None = None
@@ -383,6 +410,19 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             estado = "CABECERA_UNIDAD"
             continue
 
+        # 2.5 Contenedor letrado ("A - Introducción"): familia detectada por pre-scan.
+        if familia_letras:
+            ml = _LETRA_UNIDAD.fullmatch(linea)
+            if ml and len(ml.group(2)) < 100:
+                letra, titulo = ml.group(1), colapsar(ml.group(2))
+                numero = a_entero(letra, len(unidades) + 1)
+                unidad = nueva_unidad(numero, f"SECCIÓN {letra}", titulo, pagina)
+                punto = None
+                estado = "CONTENIDOS"
+                cerro_oracion = True
+                estilo = "SECCIONES_LETRADAS"
+                continue
+
         # 3. Bibliografía de unidad
         mb = _BIB_UNIDAD.fullmatch(linea)
         if mb and estado != "BIB_GENERAL":
@@ -394,6 +434,15 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             estado = "CONTENIDOS"
             punto = None
             cerro_oracion = True
+            continue
+
+        # 3.7 ¿Empieza el bloque administrativo? La bibliografía se cierra acá.
+        if estado in ("BIB_UNIDAD", "BIB_GENERAL") and _CIERRE_BIB.match(linea):
+            estado = "POST_BIB"
+            punto = None
+            continue
+
+        if estado == "POST_BIB":
             continue
 
         # 4. Sub-encabezados de bibliografía
@@ -409,6 +458,11 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             cita = _leer_cita(linea, alcance, numero, None)
             if cita:
                 cita.fuente_id, cita.pagina = fuente_id, pagina
+                if not _ANIO_VALIDO.search(cita.cruda):
+                    rechazadas.append(
+                        {"pagina": pagina, "cruda": cita.cruda, "motivo": "sin_anio"}
+                    )
+                    continue
                 citas.append(cita)
             continue
 
@@ -464,6 +518,8 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             if tiene_contenedores and (unidad is None or unidad_codigo != unidad.numero):
                 continue
             if unidad is None:
+                if familia_letras:
+                    continue
                 pagina_actual = pagina
                 unidad = nueva_unidad(1, "UNIDAD 1", "Contenidos Analíticos Unidad 1", pagina, True)
             temas = _separar_temas(decimal.group(2).strip())
@@ -475,6 +531,11 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     "pagina": pagina,
                 })
             else:
+                repetido = any(p.codigo == codigo for p in unidad.puntos)
+                if repetido:
+                    if punto is not None:
+                        punto.contenido = colapsar(f"{punto.contenido} {linea}")
+                    continue
                 punto = Punto(codigo, colapsar(temas[0]) if temas else "", pagina,
                               colapsar(decimal.group(2)), temas)
                 unidad.puntos.append(punto)
@@ -485,9 +546,20 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         ordinal = _ORDINAL.fullmatch(linea)
         if ordinal and unidad is not None:
             token_a, token_b = ordinal.group(1) or "", ordinal.group(2) or ""
-            if tiene_contenedores and not token_a:
+            # En un documento con contenedores, un "4." suelto en el preámbulo es una
+            # sección del documento, no un punto. Dentro de una unidad, "1.-" SÍ es un punto.
+            if tiene_contenedores and not token_a and estado == "PREAMBULO":
                 continue
             numero = a_entero(token_a or token_b, len(unidad.puntos) + 1)
+            # Invariante: numeración secuencial. Un salto grande es una ley/artículo
+            # ("26.529", "17.711"), no un punto. Un código repetido tampoco.
+            esperado = len(unidad.puntos) + 1
+            repetido = any(p.codigo == f"{unidad.numero}.{numero}" for p in unidad.puntos)
+            if numero > esperado + 2 or repetido:
+                if punto is not None:
+                    punto.contenido = colapsar(f"{punto.contenido} {linea}")
+                    punto.conceptos.extend(_separar_temas(linea))
+                continue
             temas = _separar_temas(ordinal.group(3).strip())
             punto = Punto(f"{unidad.numero}.{numero}", colapsar(temas[0]) if temas else "", pagina,
                           colapsar(ordinal.group(3)), temas)
@@ -509,23 +581,30 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         # 9.5 Subtítulo temático libre
         if es_subtitulo_libre(linea):
             if estado == "CABECERA_UNIDAD" and unidad is not None:
-                if unidad.titulo == unidad.etiqueta and len(linea) < 110:
+                if (
+                    unidad.titulo == unidad.etiqueta
+                    and len(linea) < 110
+                    and not _es_item(linea)
+                ):
                     unidad.titulo = colapsar(linea)
                 continue
             if tiene_contenedores and estado == "PREAMBULO":
                 continue
             if unidad is None:
+                if familia_letras:
+                    continue
                 unidad = nueva_unidad(1, "UNIDAD 1", "Contenidos Analíticos Unidad 1", pagina, True)
             codigo = f"{unidad.numero}.{len(unidad.puntos) + 1}"
             punto = Punto(codigo, colapsar(linea), pagina, colapsar(linea), [colapsar(linea)])
             unidad.puntos.append(punto)
             estado = "CUERPO_PUNTO"
-            estilo = "SUBTITULOS_TEMATICOS_LIBRES"
+            if not tiene_contenedores:
+                estilo = "SUBTITULOS_TEMATICOS_LIBRES"
             continue
 
         # 10. Continuación
         if estado == "CABECERA_UNIDAD" and unidad is not None:
-            if unidad.titulo == unidad.etiqueta and len(linea) < 110:
+            if unidad.titulo == unidad.etiqueta and len(linea) < 110 and not _es_item(linea):
                 unidad.titulo = colapsar(linea)
         elif estado == "CUERPO_PUNTO" and punto is not None:
             punto.contenido = colapsar(f"{punto.contenido} {linea}")
@@ -566,6 +645,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             }
             for u in unidades
         ],
+        "citas_rechazadas": rechazadas,
         "citas": [
             {
                 "id": c.id,
