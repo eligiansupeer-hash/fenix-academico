@@ -125,3 +125,46 @@ def test_cita_sin_anio_se_acepta_con_confianza_baja():
     assert len(borda) == 1
     assert borda[0]["confianza"] == "baja"
     assert all("Atentamente" not in c["cruda"] for c in r["citas"])
+
+
+# --- Autodiagnóstico: el motor declara cuándo no puede -------------------------
+
+PLAN = """\
+UNIVERSIDAD NACIONAL DE AVELLANEDA
+DISEÑO CURRICULAR
+ENFERMERÍA UNIVERSITARIA
+El plan de estudios se organiza en tres años.
+PRIMER AÑO
+Condiciones y Medio Ambiente de Trabajo 64
+Salud Pública I 64
+Biología Humana 128
+SEGUNDO AÑO
+Enfermería Materno Infantil 64
+Farmacología en Enfermería 96
+"""
+
+
+def test_documento_que_no_es_programa_se_declara_no_aplica():
+    r = _p(PLAN)
+    assert r["tipo_documento"] == "plan_de_estudios"
+    assert r["calidad"]["nivel"] == "no_aplica"
+
+
+def test_programa_bien_estructurado_da_calidad_ok():
+    r = _p(
+        "UNIDAD 1. PROPIEDADES\n"
+        "1.1. Definición de fluido.\n"
+        "1.2. Viscosidad.\n"
+        "UNIDAD 2. ESTÁTICA\n"
+        "2.1. Presión.\n"
+        "2.2. Empuje.\n"
+    )
+    assert r["calidad"]["nivel"] == "ok"
+    assert r["calidad"]["motivos"] == []
+
+
+def test_colapso_en_una_sola_unidad_es_fallido():
+    lineas = "\n".join(f"SUBTITULO TEMATICO NUMERO {i:03d}" for i in range(80))
+    r = _p(lineas)
+    assert r["calidad"]["nivel"] == "fallido"
+    assert any("una_sola_unidad" in m for m in r["calidad"]["motivos"])

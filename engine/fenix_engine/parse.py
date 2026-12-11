@@ -110,6 +110,11 @@ _NUEVA_ENTRADA = re.compile(r"^\s*(?:[-•*]\s+|\[\d+\]\s+)")
 
 # Familia "A - Título" (secciones letradas, sin palabra contenedora).
 _LETRA_UNIDAD = re.compile(r"^\s*([A-Z])\s*[-–—]\s+(.+)$")
+# Documentos que NO son programas de cátedra (planes, diseños curriculares).
+_NO_ES_PROGRAMA = re.compile(
+    r"\b(PLAN DE ESTUDIOS|DISE[ÑN]O CURRICULAR|PLAN DE LA CARRERA|CORRELATIVIDADES)\b",
+    re.IGNORECASE,
+)
 _BIB_GENERAL = re.compile(
     r"^\s*(?:\d+[\.\-\)]\s*)?(?:BIBLIOGRAF[IÍ]A\s+GENERAL(?:\s+DE\s+LA\s+C[AÁ]TEDRA|\s+DEL\s+PROGRAMA)?"
     r"|REFERENCIAS\s+BIBLIOGR[AÁ]FICAS\s+GENERALES|OBRAS\s+CITADAS|FUENTES\s+DOCUMENTALES\s+GENERALES)"
@@ -211,6 +216,7 @@ class Unidad:
     pagina: int
     implicita: bool = False
     puntos: list[Punto] = field(default_factory=list)
+    cuerpo: str = ""
 
 
 @dataclass
@@ -363,6 +369,43 @@ def _es_item(linea: str) -> bool:
     )
 
 
+def evaluar_calidad(unidades: list[Unidad], citas: list[Cita], rechazadas: list[dict],
+                    lineas: int) -> dict:
+    """El motor no adivina: si el documento no encaja, lo declara."""
+    motivos: list[str] = []
+    if not unidades:
+        return {"nivel": "fallido", "motivos": ["sin_unidades"]}
+
+    total = sum(len(u.puntos) for u in unidades)
+    nums = [u.numero for u in unidades]
+    duplicadas = len(nums) - len(set(nums))
+    flojas = sum(1 for u in unidades if len(u.puntos) <= 1 and not u.cuerpo)
+
+    if len(unidades) == 1 and total > 50:
+        motivos.append(f"una_sola_unidad_con_{total}_puntos")
+    if duplicadas:
+        motivos.append(f"unidades_duplicadas_{duplicadas}")
+    if len(unidades) > 1 and flojas / len(unidades) > 0.5:
+        motivos.append(f"{flojas}_de_{len(unidades)}_unidades_sin_puntos")
+    if citas and len(rechazadas) > 2 * len(citas):
+        motivos.append("mas_rechazadas_que_aceptadas")
+    if lineas >= 40 and total > lineas * 0.4:  # en documentos chicos la proporción engaña
+        motivos.append("puntos_cubren_casi_todo_el_texto")
+
+    fallido = any(m.startswith(("sin_unidades", "una_sola_unidad")) for m in motivos)
+    # (el nivel final se ajusta afuera si el documento no es un programa)
+    nivel = "fallido" if fallido else ("dudoso" if motivos else "ok")
+    return {
+        "nivel": nivel,
+        "motivos": motivos,
+        "unidades": len(unidades),
+        "puntos": total,
+        "unidades_con_pocos_puntos": flojas,
+        "citas": len(citas),
+        "citas_rechazadas": len(rechazadas),
+    }
+
+
 def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     """paginas: [{"pagina": 1, "texto": "..."}] en orden."""
     lineas: list[tuple[int, str]] = []
@@ -439,13 +482,20 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             tipo = m.group(1).upper()
             token = m.group(2)
             titulo = colapsar(m.group(3))
-            numero = a_entero(token, len(unidades) + 1)
-            etiqueta = f"{tipo} {token.upper()}"
-            estilo = tipo
-            unidad = nueva_unidad(numero, etiqueta, titulo, pagina)
-            punto = None
-            estado = "CABECERA_UNIDAD"
-            continue
+            # PARTE / SECCIÓN / CAPÍTULO son contenedores débiles: aparecen en reglamentos
+            # y resoluciones. Solo valen como unidad si traen título propio.
+            if tipo in ("PARTE", "SECCIÓN", "CAPÍTULO") and not (
+                titulo and titulo[0].isupper() and len(titulo) >= 3
+            ):
+                m = None
+            if m is not None:
+                numero = a_entero(token, len(unidades) + 1)
+                etiqueta = f"{tipo} {token.upper()}"
+                estilo = tipo
+                unidad = nueva_unidad(numero, etiqueta, titulo, pagina)
+                punto = None
+                estado = "CABECERA_UNIDAD"
+                continue
 
         # 2.5 Contenedor letrado ("A - Introducción"): familia detectada por pre-scan.
         if familia_letras:
@@ -651,6 +701,8 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         if estado == "CABECERA_UNIDAD" and unidad is not None:
             if unidad.titulo == unidad.etiqueta and len(linea) < 110 and not _es_item(linea):
                 unidad.titulo = colapsar(linea)
+            else:
+                unidad.cuerpo = colapsar(f"{unidad.cuerpo} {linea}")
         elif estado == "CUERPO_PUNTO" and punto is not None:
             punto.contenido = colapsar(f"{punto.contenido} {linea}")
             punto.conceptos.extend(_separar_temas(linea))
@@ -667,7 +719,18 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             u.puntos.append(Punto(f"{u.numero}.1", u.titulo, u.pagina, u.titulo, [u.titulo]))
 
     citas = _reconciliar(unidades, citas)
+    es_programa = not (
+        len(unidades) <= 1
+        and _NO_ES_PROGRAMA.search(" ".join(linea for _, linea in lineas[:400]))
+    )
+    calidad = evaluar_calidad(unidades, citas, rechazadas, len(lineas))
+    if not es_programa:
+        calidad = {"nivel": "no_aplica", "motivos": ["documento_no_es_programa_de_catedra"],
+                   "unidades": len(unidades), "puntos": sum(len(u.puntos) for u in unidades),
+                   "citas": len(citas), "citas_rechazadas": len(rechazadas)}
     return {
+        "tipo_documento": "programa" if es_programa else "plan_de_estudios",
+        "calidad": calidad,
         "fuente_rectora": fuente_id,
         "estilo_jerarquia": estilo,
         "bibliografia_general_sin_vincular": any(c.global_ref for c in citas),
@@ -678,6 +741,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 "titulo": u.titulo,
                 "pagina": u.pagina,
                 "implicita": u.implicita,
+                "cuerpo": u.cuerpo,
                 "puntos": [
                     {
                         "codigo": p.codigo,
