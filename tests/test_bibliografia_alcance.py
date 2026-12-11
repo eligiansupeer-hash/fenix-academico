@@ -227,3 +227,114 @@ def test_punto_sin_bibliografia_propia_ni_de_unidad():
     assert u1["puntos"][1]["sin_bibliografia"] is True
     assert u2["puntos"][0]["sin_bibliografia"] is True
     assert u2["bibliografia_unidad"] == []
+
+
+# --- 3. El rótulo decide el alcance -----------------------------------------
+
+
+def test_rotulo_calificado_despues_de_un_punto_es_de_la_unidad():
+    """'Bibliografía específica' cierra la unidad, no el último punto abierto."""
+    r = _p(
+        "UNIDAD 1. DATOS\n"
+        "CONTENIDOS\n"
+        "1.1. Tema uno.\n"
+        "1.2. Tema dos.\n"
+        "Bibliografía específica\n"
+        "- Carballeda, Alfredo (2002). La intervención en lo social. Paidós.\n"
+    )
+    cita = r["citas"][0]
+    assert cita["alcance_mapeo"] == "unidad"
+    assert cita["alcance_nodo"] == {"tipo": "unidad", "codigo": "1"}
+    assert cita["puntos"] == []
+    assert cita["punto"] is None
+    unidad = r["unidades"][0]
+    assert unidad["bibliografia_unidad"] == [cita["id"]]
+    assert all(p["bibliografia"] == [] for p in unidad["puntos"])
+
+
+def test_rotulo_desnudo_despues_de_un_punto_sigue_siendo_del_punto():
+    r = _p(
+        "UNIDAD 1. DATOS\n"
+        "CONTENIDOS\n"
+        "1.1. Tema uno.\n"
+        "Bibliografía:\n"
+        "- Carballeda, Alfredo (2002). La intervención en lo social. Paidós.\n"
+    )
+    cita = r["citas"][0]
+    assert cita["alcance_mapeo"] == "punto"
+    assert cita["alcance_nodo"] == {"tipo": "punto", "codigo": "1.1"}
+    assert r["unidades"][0]["bibliografia_unidad"] == []
+    assert r["unidades"][0]["puntos"][0]["bibliografia"] == [cita["id"]]
+
+
+def test_rotulo_general_al_final_sigue_siendo_general():
+    r = _p(
+        "UNIDAD 1. DATOS\n"
+        "CONTENIDOS\n"
+        "1.1. Tema uno.\n"
+        "Bibliografía general\n"
+        "- Carballeda, Alfredo (2002). La intervención en lo social. Paidós.\n"
+    )
+    cita = r["citas"][0]
+    assert cita["alcance_mapeo"] == "general"
+    assert cita["alcance_nodo"] == {"tipo": "general", "codigo": None}
+    assert cita["categoria"] == "general"
+    assert r["unidades"][0]["bibliografia_unidad"] == []
+
+
+def test_categoria_segun_el_rotulo():
+    r = _p(
+        "UNIDAD 1. DATOS\n"
+        "CONTENIDOS\n"
+        "1.1. Tema uno.\n"
+        "Bibliografía obligatoria\n"
+        "- Carballeda, Alfredo (2002). La intervención en lo social. Paidós.\n"
+        "Bibliografía de consulta\n"
+        "- Netto, José Paulo (1992). Capitalismo y trabajo social. Cortez.\n"
+    )
+    primera, segunda = r["citas"]
+    assert primera["categoria"] == "especifica"
+    assert segunda["categoria"] == "complementaria"
+    # las dos listas son de la unidad
+    assert {c["alcance_nodo"]["tipo"] for c in r["citas"]} == {"unidad"}
+    assert r["unidades"][0]["bibliografia_unidad"] == [primera["id"], segunda["id"]]
+
+
+def test_especifica_y_complementaria_en_la_misma_unidad_van_a_la_unidad():
+    """El defecto medido: ambas listas colgaban del último punto (1.d)."""
+    r = _p(
+        "UNIDAD 1. DATOS\n"
+        "CONTENIDOS\n"
+        "a) Tema alfa.\n"
+        "b) Tema beta.\n"
+        "Bibliografía especifica\n"
+        "- Carballeda, Alfredo (2002). La intervención en lo social. Paidós.\n"
+        "Bibliografía Complementaria\n"
+        "- Netto, José Paulo (1992). Capitalismo y trabajo social. Cortez.\n"
+    )
+    unidad = r["unidades"][0]
+    especifica, complementaria = r["citas"]
+    assert especifica["categoria"] == "especifica"
+    assert complementaria["categoria"] == "complementaria"
+    assert especifica["alcance_nodo"] == complementaria["alcance_nodo"] == {
+        "tipo": "unidad",
+        "codigo": "1",
+    }
+    assert unidad["bibliografia_unidad"] == [especifica["id"], complementaria["id"]]
+    assert all(p["bibliografia"] == [] for p in unidad["puntos"])
+
+
+def test_rotulo_con_codigo_explicito_manda_sobre_el_calificador():
+    r = _p(
+        "UNIDAD 1. DATOS\n"
+        "CONTENIDOS\n"
+        "1.1. Tema uno.\n"
+        "1.2. Tema dos.\n"
+        "Bibliografía específica\n"
+        "Punto 1.2\n"
+        "- Carballeda, Alfredo (2002). La intervención en lo social. Paidós.\n"
+    )
+    cita = r["citas"][0]
+    assert cita["alcance_mapeo"] == "punto"
+    assert cita["puntos"] == ["1.2"]
+    assert r["unidades"][0]["puntos"][1]["bibliografia"] == [cita["id"]]

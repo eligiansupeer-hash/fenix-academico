@@ -73,6 +73,10 @@
           },
           "punto": { "type": ["string", "null"] },
           "puntos": { "type": "array", "items": { "type": "string" } },
+          "categoria": {
+            "enum": ["especifica", "complementaria", "general", null],
+            "description": "Categoría declarada por el rótulo de la bibliografía."
+          },
           "punto_sugerido": { "type": ["string", "null"] },
           "afinidad": { "type": "number", "minimum": 0 }
         }

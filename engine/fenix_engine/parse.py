@@ -224,6 +224,32 @@ _BIB_GENERAL_TITULOS = {
     "del programa",
     "general de la catedra",
 }
+# Rótulo CALIFICADO: nombra el alcance (unidad / bolilla / módulo) o la
+# categoría de la lista (específica, obligatoria, complementaria...). El
+# calificador decide el alcance: la lista es de la UNIDAD, no del último punto.
+_CALIFICADOR_BIB = (
+    r"(?:ESPEC[IÍ]FICAS?|OBLIGATORIAS?|B[AÁ]SICAS?|DE\s+LA\s+C[AÁ]TEDRA"
+    r"|COMPLEMENTARIAS?|DE\s+CONSULTA|AMPLIATORIAS?"
+    r"|DE\s+LA\s+UNIDAD|DE\s+LA\s+BOLILLA|DEL\s+M[OÓ]DULO|DEL\s+BLOQUE|DEL\s+TEMA)"
+)
+_BIB_CALIFICADA = re.compile(
+    r"^\s*(?:[-–—•*]\s*)?(?:BIBLIOGRAF[IÍ]A|REFERENCIAS(?:\s+BIBLIOGR[AÁ]FICAS)?"
+    r"|LECTURAS(?:\s+RECOMENDADAS|\s+OBLIGATORIAS)?|MATERIAL(?:ES)?\s+DE\s+LECTURA)"
+    r"\s+" + _CALIFICADOR_BIB + r"\s*:?\s*$",
+    re.IGNORECASE,
+)
+
+
+def categoria_de_rotulo(linea: str) -> str | None:
+    """Categoría declarada por el rótulo de bibliografía (None si no declara)."""
+    plano = normalizar(linea)
+    if any(k in plano for k in ("especific", "obligator", "basica", "de la catedra")):
+        return "especifica"
+    if any(k in plano for k in ("complementar", "de consulta", "ampliator")):
+        return "complementaria"
+    return None
+
+
 _BIB_UNIDAD = re.compile(
     r"^\s*(?:•|\-|\*|\d+[\.\)])?\s*(?:BIBLIOGRAF[IÍ]A(?:\s+DE\s+LA\s+UNIDAD|\s+ESPEC[IÍ]FICA"
     r"|\s+DEL\s+M[OÓ]DULO|\s+DE\s+LA\s+BOLILLA|\s+ADICIONAL|\s+COMPLEMENTARIA|\s+OBLIGATORIA"
@@ -357,6 +383,8 @@ class Cita:
     puntos: list[str] = field(default_factory=list)
     # Nodo exacto al que pertenece la cita (punto, subpunto, bolilla, eje...).
     alcance_nodo: dict = field(default_factory=lambda: {"tipo": "general", "codigo": None})
+    # Categoría declarada por el rótulo: "especifica" | "complementaria" | "general".
+    categoria: str | None = None
     # Señal informativa del reconciliador. NO es asignación: el punto real sale
     # de los marcadores explícitos de la bibliografía.
     punto_sugerido: str | None = None
@@ -912,6 +940,8 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     bib_puntos: list[str] = []
     # Nodo exacto al que se ancla la bibliografía en curso.
     bib_nodo: dict = {"tipo": "general", "codigo": None}
+    # Categoría que declara el rótulo de la lista en curso.
+    bib_categoria: str | None = None
 
     def volcar_bib() -> None:
         nonlocal bib_buffer
@@ -929,9 +959,11 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         if bib_alcance == "GENERAL" or bib_nodo.get("tipo") == "general":
             alcance_mapeo, puntos = "general", []
             nodo = {"tipo": "general", "codigo": None}
+            categoria = "general"
         elif bib_puntos:
             alcance_mapeo, puntos = "punto", list(bib_puntos)
             nodo = {"tipo": "punto", "codigo": puntos[0] if puntos else None}
+            categoria = bib_categoria
         else:
             tipo_nodo = bib_nodo.get("tipo", "general")
             codigo_nodo = bib_nodo.get("codigo")
@@ -940,6 +972,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             else:
                 alcance_mapeo, puntos = "unidad", []
             nodo = {"tipo": tipo_nodo, "codigo": codigo_nodo}
+            categoria = bib_categoria
         cita = _leer_cita(
             bloque,
             bib_alcance,
@@ -953,6 +986,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             return
         cita.fuente_id, cita.pagina = fuente_id, bib_pagina
         cita.alcance_nodo = nodo
+        cita.categoria = categoria
         cita.confianza = "alta" if tiene_anio else "baja"
         citas.append(cita)
 
@@ -970,9 +1004,25 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             subpunto = None
             bib_puntos = []
             bib_nodo = {"tipo": "general", "codigo": None}
+            bib_categoria = None
             continue
 
-        # 1.5 Rótulo suelto (posible rótulo partido por la extracción del PDF).
+        # 1.5 Rótulo CALIFICADO ("Bibliografía específica", "de la unidad",
+        # "complementaria"...): el calificador manda. La lista pertenece a la
+        # unidad (o al contenedor en curso), nunca al último punto abierto.
+        if _BIB_CALIFICADA.fullmatch(linea) and estado != "BIB_GENERAL":
+            cerrar_item()
+            if bib_buffer:
+                volcar_bib()
+            estado = "BIB_UNIDAD"
+            punto = None
+            subpunto = None
+            bib_puntos = []
+            bib_nodo = nodo_unidad_de(unidad)
+            bib_categoria = categoria_de_rotulo(linea)
+            continue
+
+        # 1.6 Rótulo suelto (posible rótulo partido por la extracción del PDF).
         # En mayúsculas es el rótulo de la unidad (o de la bibliografía general);
         # si ya estamos leyendo bibliografía, es un subtítulo y no cambia alcance.
         if _BIB_SOLA.fullmatch(linea):
@@ -990,6 +1040,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             bib_nodo = (
                 {"tipo": "general", "codigo": None} if es_general else nodo_unidad_de(unidad)
             )
+            bib_categoria = None
             continue
 
         # 2. Macro-contenedor (tabla CONTENEDORES)
@@ -1017,6 +1068,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             subpunto = None
             bib_puntos = []
             bib_nodo = nodo_unidad_de(unidad)
+            bib_categoria = None
             estado = "CABECERA_UNIDAD"
             abrir_item("unidad", unidad, titulo)
             continue
@@ -1037,6 +1089,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 subpunto = None
                 bib_puntos = []
                 bib_nodo = nodo_unidad_de(unidad)
+                bib_categoria = None
                 estado = "CONTENIDOS"
                 estilo = "SECCIONES_LETRADAS"
                 abrir_item("unidad", unidad, titulo)
@@ -1050,6 +1103,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 volcar_bib()
             if estado != "BIB_UNIDAD":
                 bib_nodo = nodo_actual()
+                bib_categoria = None
             estado = "BIB_UNIDAD"
             bib_puntos = []
             punto = None
@@ -1076,6 +1130,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             estado = "POST_BIB"
             punto = None
             subpunto = None
+            bib_categoria = None
             continue
 
         if estado == "POST_BIB":
@@ -1489,6 +1544,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 "puntos": c.puntos,
                 "alcance_mapeo": c.alcance_mapeo,
                 "alcance_nodo": c.alcance_nodo,
+                "categoria": c.categoria,
                 "punto_sugerido": c.punto_sugerido,
                 "cruda": c.cruda,
                 "autores": c.autores,
