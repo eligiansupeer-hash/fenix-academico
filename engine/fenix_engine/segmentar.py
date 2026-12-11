@@ -16,19 +16,22 @@ _CARGA = re.compile(r"^\s*Carga\s+Horaria\s*[:.]", re.IGNORECASE)
 # Palabras que nunca son nombre de asignatura.
 _NO_ASIGNATURA = re.compile(
     r"^(UNIDAD|BOLILLA|CONTENIDOS?|BIBLIOGRAF|PROGRAMA|PRIMER|SEGUNDO|TERCER|CUARTO|QUINTO|ANEXO"
-    r"|TOTAL|CAMPO|ÁREA|AREA|OBJETIVOS?|FUNDAMENTACIÓN|EVALUACIÓN|BIBLIOGRAFIA|CURRICULAR)",
+    r"|TOTAL|CAMPO|ÁREA|AREA|OBJETIVOS?|FUNDAMENTACIÓN|EVALUACIÓN|BIBLIOGRAFIA)",
     re.IGNORECASE,
 )
+# Palabras que descalifican aunque estén en el medio del nombre.
+_EXCLUIR = re.compile(r"\b(CURRICULAR|CORRELATIVIDADES|R[EÉ]GIMEN|ANEXO|TOTAL)\b", re.IGNORECASE)
 
 
 def _es_asignatura(linea: str) -> bool:
     if not _MAYUSCULAS.match(linea):
         return False
-    if _NO_ASIGNATURA.match(linea):
+    if _NO_ASIGNATURA.match(linea) or _EXCLUIR.search(linea):
         return False
     if sum(1 for c in linea if c.isalpha()) < 6:
         return False
-    return len(linea.split()) >= 2
+    # Una sola palabra larga también es asignatura ("FARMACOLOGÍA").
+    return len(linea.split()) >= 2 or len(linea) >= 8
 
 
 def segmentar(paginas: list[dict]) -> list[dict]:
