@@ -159,6 +159,11 @@ ACCENT = "#55657d"
 SEL_BG = "#d9e2ef"
 SEP_FG = "#8a8a94"
 
+COINCIDENCIA_BG = "#f5edc9"
+ACTIVA_BG = "#e6ce8d"
+HISTORIAL_BG = "#d9e8f5"
+MAX_HISTORIAL = 50
+
 
 # --------------------------------------------------------------------- datos
 def categoria_json(valor: str | None) -> str | None:
@@ -274,6 +279,28 @@ def metadatos_para_panel(metadatos: dict | None, nombre_archivo: str) -> dict:
             continue
         datos[clave] = valor
     return datos
+
+
+def texto_busqueda_encabezado(
+    datos: dict, valor_texto: str | None = None
+) -> str:
+    """Texto que debe buscar el botón de una fila del encabezado.
+
+    Devuelve ``""`` cuando el valor del parser está vacío: en ese caso la fila
+    no muestra botón ``buscar``.
+    """
+    tipo = datos.get("tipo")
+    if tipo == "equipo":
+        valor = (datos.get("valor") or {}).get("nombre")
+    elif tipo == "rechazada":
+        valor = (datos.get("valor") or {}).get("cruda")
+    else:
+        valor = datos.get("valor")
+        if isinstance(valor, (dict, list)):
+            valor = valor_texto
+    if valor is None:
+        return ""
+    return str(valor).strip()
 
 
 def nombre_titulo_coinciden(nombre_archivo: str | None, titulo_interno: str | None) -> bool:
@@ -463,6 +490,16 @@ def normalizar_consulta(texto: str) -> str:
     return re.sub(r"\s+", " ", normalizar_busqueda(texto)).strip()
 
 
+def linea_con_margen(linea: int, atras: int = 3) -> int:
+    """Línea que debe quedar arriba para ver la coincidencia 3 líneas abajo.
+
+    En el panel ``wrap="none"``, una línea lógica es una línea de display.
+    Si no hay suficientes líneas arriba, se usa la primera (no se inventa
+    contenido).
+    """
+    return max(1, linea - atras)
+
+
 def indice_busqueda_flexible(texto: str) -> tuple[str, list[int], set[int]]:
     """Normaliza y colapsa espacios, marcando los que vienen de un salto.
 
@@ -568,6 +605,39 @@ def coincidencias_documento(
         (mapa[inicio], mapa[fin - 1] + 1)
         for inicio, fin in _buscar_flexible(normal, normalizada, saltos)
     ]
+
+
+class HistorialMarcas:
+    """Marcas de búsquedas anteriores, con FIFO, sin tocar el texto.
+
+    Cada marca es un tag propio con el color de historial. Se guardan en orden
+    de creación para poder descartar las más viejas cuando se supera el tope.
+    """
+
+    def __init__(self, doc: object, maximo: int = MAX_HISTORIAL) -> None:
+        self.doc = doc
+        self.maximo = maximo
+        self.tags: list[str] = []
+        self._secuencia = 0
+
+    def archivar(self, rangos: list[tuple[str, str]]) -> None:
+        for inicio, fin in rangos:
+            tag = f"historial_{self._secuencia}"
+            self._secuencia += 1
+            self.doc.tag_configure(tag, background=HISTORIAL_BG)
+            self.doc.tag_add(tag, inicio, fin)
+            self.doc.tag_lower(tag)
+            self.tags.append(tag)
+        self.recortar()
+
+    def recortar(self) -> None:
+        while len(self.tags) > self.maximo:
+            self.doc.tag_delete(self.tags.pop(0))
+
+    def limpiar(self) -> None:
+        for tag in self.tags:
+            self.doc.tag_delete(tag)
+        self.tags.clear()
 
 
 def pagina_en(offset: int, separadores: list[tuple[int, int]]) -> int | None:
@@ -699,6 +769,7 @@ class Verificador(tk.Tk):
         self._boton_encabezado: tk.Button | None = None
 
         self.coincidencias: list[tuple[str, str, int]] = []
+        self.historial: HistorialMarcas | None = None
         self.indice_activo = -1
         self._consulta_actual = ""
         self._texto_panel = ""
@@ -972,12 +1043,13 @@ class Verificador(tk.Tk):
         hsb.grid(row=1, column=0, sticky="ew")
         self.doc.tag_configure("sep", foreground=SEP_FG)
         self.doc.tag_configure("texto", foreground=FG)
-        self.doc.tag_configure("coincidencia", background="#f5edc9")
-        self.doc.tag_configure("busqueda_activa", background="#e6ce8d")
+        self.doc.tag_configure("coincidencia", background=COINCIDENCIA_BG)
+        self.doc.tag_configure("busqueda_activa", background=ACTIVA_BG)
         # Relleno inferior de layout (no de contenido): permite que una
         # coincidencia cerca del final también quede en el borde superior.
         self.doc.tag_configure("relleno_final", spacing3=900)
         self.doc.configure(state="disabled")
+        self.historial = HistorialMarcas(self.doc)
 
     def _construir_buscador(self, padre: ttk.Frame) -> None:
         fila = ttk.Frame(padre)
@@ -992,6 +1064,9 @@ class Verificador(tk.Tk):
         )
         ttk.Button(fila, text="▶", width=3, command=self.siguiente).pack(
             side="left", padx=(2, 0)
+        )
+        ttk.Button(fila, text="limpiar marcas", command=self.limpiar_marcas).pack(
+            side="left", padx=(6, 0)
         )
         self.lbl_contador_busqueda = ttk.Label(fila, text="", style="Muted.TLabel")
         self.lbl_contador_busqueda.pack(side="left", padx=(8, 0))
@@ -1384,7 +1459,9 @@ class Verificador(tk.Tk):
         self._mapa_busqueda = []
         self._saltos_busqueda = set()
         self._separadores = []
-        self._limpiar_busqueda(resetear_entrada=True)
+        self._limpiar_busqueda(
+            resetear_entrada=True, limpiar_historial=True
+        )
 
     def _cargar(
         self,
@@ -2294,6 +2371,20 @@ class Verificador(tk.Tk):
             cab, text="", bg=BG_ROW, fg=MUTED, font=("DejaVu Sans", 8)
         )
         estado_label.pack(side="right")
+        texto_busqueda = texto_busqueda_encabezado(datos, valor_texto)
+        if texto_busqueda:
+            tk.Button(
+                cab,
+                text="buscar",
+                font=("DejaVu Sans", 8),
+                relief="flat",
+                bg=BG_ROW,
+                fg=MUTED,
+                activebackground=BG_HUE,
+                bd=0,
+                cursor="hand2",
+                command=lambda: self.buscar_texto(texto_busqueda),
+            ).pack(side="right", padx=(6, 0))
         texto = (
             valor_texto
             if valor_texto is not None
@@ -2627,12 +2718,18 @@ class Verificador(tk.Tk):
             (coincidencia.start(), int(coincidencia.group(1)))
             for coincidencia in PATRON_PAGINA.finditer(self._texto_panel)
         ]
-        self._limpiar_busqueda(resetear_entrada=True)
+        self._limpiar_busqueda(
+            resetear_entrada=True, limpiar_historial=True
+        )
 
     # ------------------------------------------------------------- buscador
-    def _limpiar_busqueda(self, resetear_entrada: bool = False) -> None:
+    def _limpiar_busqueda(
+        self, resetear_entrada: bool = False, limpiar_historial: bool = False
+    ) -> None:
         self.doc.tag_remove("coincidencia", "1.0", "end")
         self.doc.tag_remove("busqueda_activa", "1.0", "end")
+        if limpiar_historial and self.historial is not None:
+            self.historial.limpiar()
         self.coincidencias = []
         self.indice_activo = -1
         self._consulta_actual = ""
@@ -2642,11 +2739,27 @@ class Verificador(tk.Tk):
         if resetear_entrada:
             self.var_busqueda.set("")
 
+    def _archivar_busqueda_actual(self) -> None:
+        """La búsqueda vigente pasa a historial antes de la siguiente."""
+        if self.coincidencias and self.historial is not None:
+            self.historial.archivar(
+                [(inicio, fin) for inicio, fin, _offset in self.coincidencias]
+            )
+        self.doc.tag_remove("coincidencia", "1.0", "end")
+        self.doc.tag_remove("busqueda_activa", "1.0", "end")
+
+    def limpiar_marcas(self) -> None:
+        """Borra el historial de resaltados; no toca el texto del documento."""
+        if self.historial is not None:
+            self.historial.limpiar()
+
     def buscar(self) -> None:
         consulta = normalizar_consulta(self.var_busqueda.get())
-        self._limpiar_busqueda()
         if not consulta or not self._texto_busqueda:
+            self._limpiar_busqueda()
             return
+        self._archivar_busqueda_actual()
+        self._limpiar_busqueda()
         self._consulta_actual = consulta
         encontrados: list[tuple[str, str, int]] = []
         for posicion, fin_normal in _buscar_flexible(
@@ -2674,7 +2787,10 @@ class Verificador(tk.Tk):
         self.doc.tag_add("busqueda_activa", inicio, fin)
         self.doc.tag_raise("busqueda_activa")
         # Solo se mueve el scroll; el contenido del documento no se toca.
-        self.doc.yview(inicio)
+        # La línea de la coincidencia queda 3 líneas de display más abajo
+        # del borde superior (si hay 3 líneas arriba; si no, lo máximo posible).
+        linea = int(self.doc.index(inicio).split(".")[0])
+        self.doc.yview(f"{linea_con_margen(linea)}.0")
         total = len(self.coincidencias)
         self.lbl_contador_busqueda.configure(text=f"{self.indice_activo + 1} de {total}")
         pagina = pagina_en(offset, self._separadores)

@@ -5,7 +5,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "console"))
 
 from verificador import (  # noqa: E402
+    ACTIVA_BG,
+    COINCIDENCIA_BG,
+    HISTORIAL_BG,
+    MAX_HISTORIAL,
     PARSER_VERSION,
+    HistorialMarcas,
     bloques_documento,
     cache_parser_vigente,
     categoria_json,
@@ -17,12 +22,14 @@ from verificador import (  # noqa: E402
     etiqueta_encabezado,
     indice_busqueda,
     indice_documento,
+    linea_con_margen,
     metadatos_para_panel,
     nombre_titulo_coinciden,
     normalizar_busqueda,
     normalizar_consulta,
     normalizar_panel,
     pagina_en,
+    texto_busqueda_encabezado,
     tipo_por_etiqueta,
 )
 
@@ -530,4 +537,96 @@ def test_busqueda_sigue_encontrando_frases_con_espacios():
     panel = normalizar_panel("El Código Civil y Comercial de la Nación.\n")
     assert len(coincidencias_documento(panel, "Código Civil")) == 1
     assert coincidencias_documento(panel, "Código\nCivil") == [(3, 15)]
+
+
+def test_linea_con_margen_deja_la_coincidencia_tres_lineas_abajo():
+    assert linea_con_margen(1) == 1
+    assert linea_con_margen(2) == 1
+    assert linea_con_margen(3) == 1
+    assert linea_con_margen(4) == 1
+    assert linea_con_margen(5) == 2
+    assert linea_con_margen(10) == 7
+
+
+def test_texto_busqueda_encabezado_solo_con_valor():
+    assert texto_busqueda_encabezado({"tipo": "campo", "valor": None}) == ""
+    assert texto_busqueda_encabezado({"tipo": "campo", "valor": ""}) == ""
+    assert texto_busqueda_encabezado({"tipo": "campo", "valor": "UNLP"}) == "UNLP"
+    assert (
+        texto_busqueda_encabezado(
+            {"tipo": "equipo", "valor": {"rol": "titular", "nombre": "A"}}
+        )
+        == "A"
+    )
+    assert (
+        texto_busqueda_encabezado(
+            {"tipo": "rechazada", "valor": {"cruda": "texto", "motivo": "m"}}
+        )
+        == "texto"
+    )
+    assert (
+        texto_busqueda_encabezado(
+            {"tipo": "campo", "valor": {"nivel": "ok", "motivos": []}},
+            "nivel: ok · motivos: (sin motivos)",
+        )
+        == "nivel: ok · motivos: (sin motivos)"
+    )
+
+
+class _DocFalso:
+    """Texto mínimo con tags: alcanza para probar el historial sin Tk."""
+
+    def __init__(self) -> None:
+        self.texto = "contenido que no debe cambiar"
+        self.tags: dict[str, list[tuple[str, str]]] = {}
+        self.config: dict[str, dict] = {}
+
+    def tag_configure(self, tag: str, **opciones) -> None:
+        self.config[tag] = opciones
+
+    def tag_add(self, tag: str, inicio: str, fin: str) -> None:
+        self.tags.setdefault(tag, []).append((inicio, fin))
+
+    def tag_lower(self, tag: str) -> None:
+        pass
+
+    def tag_delete(self, tag: str) -> None:
+        self.tags.pop(tag, None)
+
+    def get(self, *_args) -> str:
+        return self.texto
+
+    def insert(self, *_args) -> None:
+        raise AssertionError("el historial no debe insertar texto")
+
+    def delete(self, *_args) -> None:
+        raise AssertionError("el historial no debe borrar texto")
+
+
+def test_historial_marcas_acumula_persiste_y_es_fifo():
+    doc = _DocFalso()
+    historial = HistorialMarcas(doc)
+    historial.archivar([("1.0", "1.5"), ("2.0", "2.5")])
+    assert len(historial.tags) == 2
+    primeros = list(historial.tags)
+    historial.archivar([("3.0", "3.5")])
+    assert all(tag in doc.tags for tag in primeros)
+    assert len(historial.tags) == 3
+    for indice in range(60):
+        historial.archivar(
+            [(f"{indice + 4}.0", f"{indice + 4}.5")]
+        )
+    assert MAX_HISTORIAL == 50
+    assert len(historial.tags) == MAX_HISTORIAL
+    assert len(doc.tags) == MAX_HISTORIAL
+    assert primeros[0] not in doc.tags
+    texto = doc.texto
+    historial.limpiar()
+    assert historial.tags == []
+    assert doc.tags == {}
+    assert doc.texto == texto
+
+
+def test_colores_de_resaltado_son_distintos():
+    assert len({COINCIDENCIA_BG, ACTIVA_BG, HISTORIAL_BG}) == 3
 
