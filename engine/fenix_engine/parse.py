@@ -18,7 +18,7 @@ from .segmentar import segmentar
 
 # Versión del parser. Cambiarla invalida todo caché: el verificador reprocesa
 # cuando ``work/parsed.json`` no tiene exactamente esta versión.
-PARSER_VERSION = "2026-12-12.4"
+PARSER_VERSION = "2026-12-12.5"
 
 # Huella del código de este archivo, calculada al importar. El verificador la
 # compara con la guardada en parsed.json para no auditar un código distinto.
@@ -176,7 +176,25 @@ _ITEM_LETRADO = re.compile(r"^\s*([a-zA-Z])\s*[\)\.\-—–]+\s*(.+)$")
 # precedido de espacio y de una letra distinta de la primera (no confunde
 # "a) único ítem" con una lista).
 _ENUMERACION_INLINE = re.compile(r"\s+[b-zA-Z]\)\s+\S")
-_CONTENIDOS = re.compile(r"^\s*CONTENIDOS?(?:\s+M[IÍ]NIMOS)?\s*:?\s*$", re.IGNORECASE)
+# "CONTENIDOS" (plural) es un rótulo del programa. "CONTENIDO" en singular es
+# la columna de un cronograma y no abre un bloque de contenidos.
+_CONTENIDOS = re.compile(r"^\s*CONTENIDOS(?:\s+M[IÍ]NIMOS)?\s*:?\s*$", re.IGNORECASE)
+# Algunos programas rotulan la lista como "Contenidos Temáticos:" (con dos
+# puntos). No se acepta la variante sin dos puntos: en un cronograma la columna
+# "CONTENIDO" no abre un bloque de contenidos.
+_CONTENIDOS_TEMATICOS = re.compile(
+    r"^\s*CONTENIDOS?\s+TEM[AÁ]TICOS\s*:\s*$", re.IGNORECASE
+)
+# Bloque de objetivos: es una sección que el motor NO extrae (no abre punto ni
+# produce citas). El documento la usa como encabezado de sección ("2.1.
+# OBJETIVOS ESPECÍFICOS DE LA ASIGNATURA") o como rótulo seguido de viñetas.
+_OBJETIVOS = re.compile(
+    # Encabezado corto que empieza con OBJETIVOS ("Objetivos específicos de la
+    # unidad:", "2.1. OBJETIVOS ESPECÍFICOS DE LA ASIGNATURA"). El tope de
+    # caracteres evita tomar una oración ("Objetivos: Se evalúa la capacidad…").
+    r"^\s*OBJETIVOS?\b[^.]{0,48}:?\s*$",
+    re.IGNORECASE,
+)
 
 # Encabezados que CIERRAN la bibliografía (cronograma, actas, firmas...).
 _CIERRE_BIB = re.compile(
@@ -209,6 +227,8 @@ _PIE_PAGINA = re.compile(
 _VINETA_LINEA = re.compile(r"^\s*[✔✓⮚►•·◦*\-–—■□▪▫➢➤➔→]\s+")
 # Invariante de cita: año de 4 cifras, "s/f" o "s.d.".
 _ANIO_VALIDO = re.compile(r"\b(1[89]\d{2}|20[0-3]\d)\b|\bs\s*/\s*f\b|\bs\.\s?d\.?", re.IGNORECASE)
+# Año entre paréntesis/corchetes: "Samaja, J. (2004)", "Muro, A. (1999)".
+_ANIO_PARENTESIS = re.compile(r"[\(\[]\s*(?:1[89]\d{2}|20[0-3]\d)")
 # ¿La línea arranca una entrada bibliográfica nueva? ("APELLIDO, Nombre" o viñeta)
 _PARECE_ENTRADA = re.compile(
     r"^[A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü'’\-]{1,30}"
@@ -398,6 +418,10 @@ def inicia_entrada_bibliografia(linea: str, previo: str = "") -> bool:
     """
     t = linea.strip()
     if not t:
+        return False
+    # Continuación de la entrada abierta: editorial, páginas, lugar de
+    # edición o un rango. Empieza con mayúscula, pero NO es un autor nuevo.
+    if es_continuacion_bibliografia(t):
         return False
     if _inicia_por_rotulo_obra(t) or _inicia_por_apellido_mayusculas(t):
         return True
@@ -708,7 +732,7 @@ _SUB_COMPLEMENTARIA = re.compile(
 )
 _DETECTOR_CITA = re.compile(
     r"^\s*(?:[\-•\*]\s*|\[\d+\]\s*|\d+\.\s*)?"
-    r"([A-ZÁÉÍÓÚÑÜ][a-záéíóúñüA-ZÁÉÍÓÚÑÜ\-\s]{1,35}),\s*"
+    r"([A-ZÁÉÍÓÚÑÜ][a-záéíóúñüA-ZÁÉÍÓÚÑÜ\-\s'’´]{1,35}),\s*"
     r"([A-ZÁÉÍÓÚÑÜ][a-záéíóúñü\.\s]{0,25}?)(?:\s*[\(\[]\s*(\d{4}[a-z]?)\s*[\)\]]"
     r"|\s*[\.,;]\s*(\d{4}[a-z]?)\b|\s*[\:\.\-—]\s*[\"«“]?[A-ZÁÉÍÓÚÑÜ])",
     re.IGNORECASE,
@@ -716,6 +740,149 @@ _DETECTOR_CITA = re.compile(
 _RANGO_PAGINAS = re.compile(
     r"\b(?:pp?\.|p[aá]gs?\.|p[aá]ginas?)\s*(\d{1,4})\s*(?:[\-–—a]\s*(\d{1,4}))?\b", re.IGNORECASE
 )
+# Prefijo de referencia al comienzo de una ENTRADA de bibliografía ("2.1.",
+# "6.2. y 6.3.", "4.1."): es el número del punto al que pertenece la cita, no
+# parte de la cita. Se descarta antes de leerla.
+_PREFIJO_REF_BIB = re.compile(
+    r"^\s*(?P<codes>\d{1,2}(?:\.\d{1,2}){0,3}\.?"
+    r"(?:\s*(?:,|;|y|e|/|&|–|—|-)\s*\d{1,2}(?:\.\d{1,2}){0,3}\.?)*)"
+    r"\s+(?P<resto>\S.*)$"
+)
+# Línea de continuación de una entrada de bibliografía. Aunque empiece con
+# mayúscula, pertenece a la entrada abierta: editorial, páginas, colección,
+# lugar de edición o un número (rango de páginas partido por el ancho).
+_CONTINUACION_BIB = re.compile(
+    r"^\s*(?:Editorial\b|Ed\.|Eds?\.|Pp?\.|P[áa]g\.|P[áa]gs?\.|Cap\.|Vol\."
+    r"|Madrid\b|Buenos\s+Aires\b|Bs\.\s*As\.|M[ée]xico\b|Barcelona\b|C\.A\.B\.A\b"
+    r"|Argentina\b|En\s+[A-ZÁÉÍÓÚÑ]|[-–—]|\d)"
+)
+# Un título de sección en MAYÚSCULAS no abre punto. El documento numera sus
+# secciones con el mismo esquema que los puntos, así que la forma de la línea
+# (todo mayúsculas) es la única señal disponible.
+_SECCION_NOMBRADA = re.compile(
+    r"^\s*(?:OBJETIVOS?|CONTENIDOS?|BIBLIOGRAF[IÍ]A|REFERENCIAS|FUNDAMENTACI[OÓ]N"
+    r"|ORGANIZACI[OÓ]N|SECUENCIA|INSERCI[OÓ]N|ARTICULACI[OÓ]N|ESTRATEGIA|SISTEMA"
+    r"|CRONOGRAMA|METODOLOG[IÍ]A|EVALUACI[OÓ]N|R[EÉ]GIMEN|PROP[OÓ]SITOS|MODALIDAD"
+    r"|INTRODUCCI[OÓ]N|PRESENTACI[OÓ]N|CONCLUSIONES?|ANEXOS?|AP[EÉ]NDICE)\b",
+    re.IGNORECASE,
+)
+
+
+def es_encabezado_seccion(texto: str) -> bool:
+    """¿El texto (ya sin código) es un encabezado de sección, no un punto?
+
+    Un encabezado en MAYÚSCULAS que nombra una sección del documento (no un
+    título temático en mayúsculas como "NORMAS CONTABLES") no abre punto.
+    """
+    t = texto.strip().rstrip(".:; ")
+    if not t:
+        return False
+    letras = [c for c in t if c.isalpha()]
+    mayusculas = len(letras) >= 3 and all(c.isupper() for c in letras)
+    if mayusculas:
+        return bool(_SECCION_NOMBRADA.match(t))
+    # En minúsculas solo un rótulo explícito ("Contenidos:") es encabezado.
+    return t.endswith(":") and bool(_SECCION_NOMBRADA.match(t))
+
+
+def es_bloque_objetivos(texto: str) -> bool:
+    """¿La línea (con o sin código) abre el bloque de objetivos?"""
+    t = texto.strip()
+    m = _PREFIJO_REF_BIB.match(t)
+    if m:
+        t = m.group("resto")
+    return bool(_OBJETIVOS.fullmatch(t))
+
+
+def _partes_entrada_numerada(linea: str) -> tuple[list[str], str] | None:
+    """Separa el número con que el documento enumera una entrada de bibliografía.
+
+    Devuelve ``(codigos, resto)`` solo cuando el resto es una cita
+    (``APELLIDO, N. (año)``): así "2.1. Samaja, J. (2004)…" es una cita
+    numerada y "2.1. El proceso de la investigación…" es un punto.
+    """
+    m = _PREFIJO_REF_BIB.match(linea)
+    if not m:
+        return None
+    resto = m.group("resto").strip()
+    # Una entrada enumerada por el documento lleva el año entre paréntesis:
+    # "2.1. Samaja, J. (2004)…". Un "2007." suelto (año de edición sin
+    # paréntesis) es otra convención de cita y no se parte por el número.
+    if not es_entrada_numerada(linea):
+        return None
+    codigos = re.findall(r"\d{1,2}(?:\.\d{1,2}){0,3}", m.group("codes"))
+    if not codigos:
+        return None
+    return codigos, resto
+
+
+def separar_prefijo_bibliografia(linea: str) -> tuple[list[str], str] | None:
+    """Compatibilidad: misma detección que ``_partes_entrada_numerada``."""
+    return _partes_entrada_numerada(linea)
+
+
+def numero_de_entrada(linea: str) -> tuple[str | None, str]:
+    """Número con el que el documento enumera la entrada, y su texto."""
+    referencia = separar_prefijo_bibliografia(linea)
+    if referencia is None:
+        return None, linea
+    codigos, resto = referencia
+    return " y ".join(codigos), resto
+
+
+def es_continuacion_bibliografia(linea: str) -> bool:
+    """¿La línea continúa la entrada abierta aunque empiece en mayúscula?"""
+    return bool(linea.strip()) and bool(_CONTINUACION_BIB.match(linea))
+
+
+def es_entrada_numerada(linea: str) -> bool:
+    """¿La línea es una cita enumerada por el documento ("3.5. Batthyanyk…")?"""
+    m = _PREFIJO_REF_BIB.match(linea)
+    if not m or "." not in m.group("codes"):
+        return False
+    return bool(_ANIO_PARENTESIS.search(m.group("resto")[:160]))
+
+
+def es_rotulo_administrativo(linea: str) -> bool:
+    """Encabezado de sección en mayúsculas: no es cita ni entrada."""
+    t = linea.strip().rstrip(".:; ")
+    if not t:
+        return False
+    letras = [c for c in t if c.isalpha()]
+    mayusculas = len(letras) >= 3 and all(c.isupper() for c in letras)
+    if not mayusculas:
+        return False
+    return linea.rstrip().endswith(":") or bool(_SECCION_NOMBRADA.match(t))
+
+
+def _texto_sin_codigo(linea: str) -> str:
+    """Texto de la línea sin un código numérico inicial, aunque no haya espacio
+    ("1.2OBJETIVOS…" o "1-3- OBJETIVOS…" son líneas partidas por el PDF)."""
+    return re.sub(
+        r"^\s*(?:\d{1,2}(?:\.\d{1,2}){0,3}\s*[\.\)\-–—:]*\s*)+", "", linea
+    )
+
+
+def _codigo_y_resto(linea: str) -> tuple[str, str] | None:
+    """Código numérico al comienzo de una línea y el texto que sigue."""
+    decimal = _DECIMAL.fullmatch(linea)
+    if decimal:
+        return decimal.group(1), decimal.group(2)
+    ordinal = _ORDINAL.fullmatch(linea)
+    if ordinal:
+        token = ordinal.group(1) or ordinal.group(2) or ""
+        return token, ordinal.group(3)
+    return None
+
+
+def _es_seccion_fuera_de_unidad(codigo: str, unidad) -> bool:
+    """¿El código pertenece a otra unidad (o al documento), no a la unidad en curso?"""
+    if unidad is None:
+        return False
+    mayor = codigo.split(".")[0]
+    return mayor.isdigit() and int(mayor) != unidad.numero
+
+
 _ANIO = re.compile(r"\b(18\d{2}|19\d{2}|20[0-3]\d)[a-z]?\b")
 _SEPARADOR_TEMAS = re.compile(r"(?:\.\s+\-\s+|(?<=[\.\!\?;])\s+)")
 _ESPACIOS = re.compile(r"\s+")
@@ -828,6 +995,9 @@ class Cita:
     afinidad: float = 0.0
     global_ref: bool = False
     confianza: str = "alta"
+    # Número con el que el documento enumera la entrada ("2.1", "6.2 y 6.3").
+    # Es información del documento: se conserva, no se descarta.
+    numero_entrada: str | None = None
     # Contexto interno para calcular el alcance después de parsear. No se
     # serializa: solo viaja con la cita durante el armado.
     _linea: int = 0
@@ -1912,29 +2082,32 @@ def _leer_cita(
     limpia = linea.strip().lstrip("-•*").strip()
     if len(limpia) < 10:
         return None
-    m = _DETECTOR_CITA.search(limpia)
+    # El número con que el documento enumera la entrada ("2.1.") se conserva en
+    # la cita y en ``numero_entrada``; solo se saltea para leer autor y año.
+    numero_entrada, trabajo = numero_de_entrada(limpia)
+    m = _DETECTOR_CITA.search(trabajo)
     if m:
         apellido_bruto = m.group(1).strip()
         nombre = m.group(2).strip()
         anio_txt = m.group(3) or m.group(4) or ""
         anio = int(anio_txt[:4]) if anio_txt[:4].isdigit() else None
         if anio is None:
-            hallado = _ANIO.search(limpia)
+            hallado = _ANIO.search(trabajo)
             anio = int(hallado.group(1)) if hallado else None
     else:
         if alcance == "INLINE":
             return None
-        partes = re.split(r"[,:.]", limpia, maxsplit=2)
+        partes = re.split(r"[,:.]", trabajo, maxsplit=2)
         if len(partes) < 2:
             return None
         apellido_bruto = partes[0].strip()
         nombre = partes[1].strip()
-        hallado = _ANIO.search(limpia)
+        hallado = _ANIO.search(trabajo)
         anio = int(hallado.group(1)) if hallado else None
 
     apellido = apellido_canonico(apellido_bruto)
-    titulo = _titulo_de_cita(limpia, apellido_bruto, anio)
-    rango = _RANGO_PAGINAS.search(limpia)
+    titulo = _titulo_de_cita(trabajo, apellido_bruto, anio)
+    rango = _RANGO_PAGINAS.search(trabajo)
     desde = int(rango.group(1)) if rango else None
     hasta = (int(rango.group(2)) if rango and rango.group(2) else desde) if rango else None
     if puntos is None:
@@ -1959,6 +2132,7 @@ def _leer_cita(
         alcance=alcance,
         alcance_mapeo=alcance_mapeo,
         puntos=list(puntos),
+        numero_entrada=numero_entrada,
     )
 
 
@@ -2310,6 +2484,10 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     unidades: list[Unidad] = []
     citas: list[Cita] = []
     rechazadas: list[dict] = []
+    # Última cita inline, para unir líneas de continuación (una editorial o
+    # el rango de páginas partido por el ancho del PDF).
+    ultima_inline: Cita | None = None
+    ultima_inline_idx = -10
     estado = "PREAMBULO"
     unidad: Unidad | None = None
     punto: Punto | None = None
@@ -2367,6 +2545,33 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         abrir_item("libre", punto, texto)
         return punto
 
+    # Puntos cuyo número pertenece a una unidad que todavía no apareció: el PDF
+    # pone el encabezado de la unidad después de su lista de contenidos.
+    pendientes: dict[int, list[Punto]] = {}
+
+    def unidad_por_numero(numero: int) -> Unidad | None:
+        for u in unidades:
+            if u.numero == numero:
+                return u
+        return None
+
+    def abrir_punto_cruzado(codigo: str, texto: str, linea: int = 0) -> Punto:
+        """Abre un punto en la unidad que declara su código, no en la actual."""
+        nonlocal punto, nodo_abierto
+        mayor = int(codigo.split(".")[0])
+        destino = unidad_por_numero(mayor)
+        cerrar_item()
+        p = Punto(codigo, "", pagina_actual, "")
+        if destino is not None:
+            destino.puntos.append(p)
+        else:
+            pendientes.setdefault(mayor, []).append(p)
+        punto = p
+        nodo_abierto = {"tipo": "punto", "codigo": codigo}
+        registrar_nodo("punto", codigo, linea, mayor)
+        abrir_item("punto", p, texto)
+        return p
+
     def nuevo_subpunto(codigo: str, texto: str, linea: int = 0) -> dict:
         nonlocal subpunto, nodo_abierto
         subpunto = {
@@ -2396,6 +2601,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     ) -> Unidad:
         nonlocal unidad, nodo_abierto
         u = Unidad(numero, titulo or etiqueta, etiqueta, pagina, implicita, tipo_contenedor=tipo)
+        u.puntos.extend(pendientes.pop(numero, []))
         unidades.append(u)
         nodo_abierto = nodo_unidad_de(u)
         registrar_nodo("unidad", str(numero), linea, numero)
@@ -2421,6 +2627,9 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     bib_bloque_texto = ""
     bib_bloque_general = False
     bib_marcador: list[str] = []
+    # Puntos que declara la entrada en curso (prefijo "2.1." delante de la
+    # cita). Manda sobre el marcador de bloque: la entrada dice a qué punto va.
+    bib_entrada_puntos: list[str] = []
     bib_inicio_idx = 0
     # Cantidad de entradas ya volcadas: distingue la prosa de apertura de la de
     # cierre (el párrafo final del programa no es parte de ninguna cita).
@@ -2439,11 +2648,14 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         bib_marcador = list(puntos)
 
     def volcar_bib() -> None:
-        nonlocal bib_buffer, bib_vistas
+        nonlocal bib_buffer, bib_vistas, bib_entrada_puntos
         if not bib_buffer:
+            bib_entrada_puntos = []
             return
         bloque = unir_lineas_bibliografia(bib_buffer)
         bib_buffer = []
+        entrada_puntos = bib_entrada_puntos
+        bib_entrada_puntos = []
         if len(bloque) < 12:
             return
         tiene_anio = bool(_ANIO_VALIDO.search(bloque))
@@ -2451,7 +2663,11 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         if not tiene_anio and not parece:
             rechazadas.append({"pagina": bib_pagina, "cruda": bloque, "motivo": "no_es_cita"})
             return
-        if bib_alcance == "GENERAL" or bib_nodo.get("tipo") == "general":
+        if entrada_puntos:
+            alcance_mapeo, puntos = "punto", list(entrada_puntos)
+            nodo = {"tipo": "punto", "codigo": puntos[0] if puntos else None}
+            categoria = bib_categoria
+        elif bib_alcance == "GENERAL" or bib_nodo.get("tipo") == "general":
             alcance_mapeo, puntos = "general", []
             nodo = {"tipo": "general", "codigo": None}
             categoria = bib_categoria
@@ -2491,7 +2707,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         cita._bloque_linea = bib_bloque_linea
         cita._bloque_texto = bib_bloque_texto
         cita._bloque_general = bib_bloque_general
-        cita._marcador = list(bib_marcador)
+        cita._marcador = list(entrada_puntos or bib_marcador)
         citas.append(cita)
         bib_vistas += 1
 
@@ -2630,12 +2846,59 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             subpunto = None
             continue
 
-        # 3.5 Bloque CONTENIDOS (nunca después de cerrar la bibliografía: la
+        # 3.5 Bloque de objetivos: sección que el motor NO extrae. No abre
+        # punto, no produce citas y no contamina el cuerpo de la unidad. Se
+        # saltea hasta el próximo "Contenidos Temáticos:", bibliografía o
+        # unidad (esos pasos ya se resolvieron arriba). Va antes de CONTENIDOS
+        # y del cierre de bibliografía porque "OBJETIVOS" es también un rótulo
+        # de cierre y porque una columna "CONTENIDO" no debe reabrir contenido.
+        if es_bloque_objetivos(linea):
+            cerrar_item()
+            if bib_buffer:
+                volcar_bib()
+            estado = "OBJETIVOS"
+            punto = None
+            subpunto = None
+            continue
+
+        if estado == "OBJETIVOS":
+            etiqueta_contenidos = normalizar(linea).strip(" .:")
+            if _CONTENIDOS_TEMATICOS.fullmatch(linea) or (
+                unidad is not None
+                and _CONTENIDOS.fullmatch(linea)
+                and (
+                    linea.strip().endswith(":")
+                    or etiqueta_contenidos.startswith("contenidos")
+                )
+            ):
+                cerrar_item()
+                estado = "CONTENIDOS"
+                punto = None
+                subpunto = None
+                continue
+            texto_objetivos = _texto_sin_codigo(linea)
+            if re.match(r"^\s*OBJETIVOS?\b", texto_objetivos, re.IGNORECASE):
+                # Subencabezados del propio bloque ("OBJETIVOS GENERALES",
+                # "OBJETIVOS ESPECÍFICOS DE LA UNIDAD"): se saltean.
+                continue
+            if es_encabezado_seccion(texto_objetivos):
+                # Otra sección del documento cierra el bloque de objetivos.
+                estado = "CABECERA_UNIDAD" if unidad is not None else "PREAMBULO"
+                continue
+            if _codigo_y_resto(linea) is None:
+                # Viñetas y prosa del bloque: se saltean.
+                continue
+            # Un ítem temático numerado cierra el bloque: el documento volvió a
+            # una lista de contenidos. Antes de la primera unidad se vuelve al
+            # preámbulo (no se inventa una unidad para un subtítulo suelto).
+            estado = "CABECERA_UNIDAD" if unidad is not None else "PREAMBULO"
+
+        # 3.6 Bloque CONTENIDOS (nunca después de cerrar la bibliografía: la
         # columna "CONTENIDO" de un cronograma no reabre contenidos).
         if (
             unidad is not None
             and estado != "POST_BIB"
-            and _CONTENIDOS.fullmatch(linea)
+            and (_CONTENIDOS.fullmatch(linea) or _CONTENIDOS_TEMATICOS.fullmatch(linea))
         ):
             cerrar_item()
             estado = "CONTENIDOS"
@@ -2657,9 +2920,44 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         if estado == "POST_BIB":
             continue
 
-        # 4.4 Un código decimal del mismo contenedor cierra la bibliografía:
-        # debajo de "Bibliografía:" puede empezar el punto siguiente.
+        # 3.9 Encabezado de sección: el documento numera sus secciones con el
+        # mismo esquema que los puntos ("3. ORGANIZACIÓN…", "2.1. OBJETIVOS…").
+        # Un encabezado en MAYÚSCULAS no abre punto; el código tampoco es el de
+        # la unidad en curso, así que no puede ser un punto suyo.
+        seccion = _codigo_y_resto(linea)
+        if seccion is not None and _es_seccion_fuera_de_unidad(seccion[0], unidad):
+            if es_encabezado_seccion(seccion[1]):
+                cerrar_item()
+                if bib_buffer:
+                    volcar_bib()
+                if estado in ("BIB_UNIDAD", "BIB_GENERAL"):
+                    # La sección administrativa cierra la bibliografía: la
+                    # prosa que sigue no es una cita.
+                    estado = "POST_BIB"
+                punto = None
+                subpunto = None
+                continue
+
+        # 4.4 Un código al comienzo de una línea de bibliografía. Si detrás del
+        # código viene una entrada ("APELLIDO, N. (año)"), el número es una
+        # referencia al punto y se descarta: la línea es la entrada, nunca un
+        # punto. Si viene un título temático, el código abre el punto siguiente
+        # y cierra la lista.
         if estado in ("BIB_UNIDAD", "BIB_GENERAL") and unidad is not None:
+            referencia = _partes_entrada_numerada(linea)
+            if referencia is not None:
+                codigos, _ = referencia
+                volcar_bib()
+                bib_entrada_puntos = list(codigos)
+                bib_nodo = {"tipo": "punto", "codigo": codigos[0]}
+                bib_unidad = int(codigos[0].split(".")[0])
+                bib_alcance = "GENERAL" if estado == "BIB_GENERAL" else "UNIDAD"
+                bib_pagina = pagina
+                # El número se conserva en el texto: es información del
+                # documento. La entrada se abre acá y sigue en las líneas
+                # siguientes hasta el próximo autor o rótulo.
+                bib_buffer = [linea]
+                continue
             corte = _DECIMAL.fullmatch(linea)
             if corte:
                 if (
@@ -2732,6 +3030,11 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             numero = unidad.numero if (alcance == "UNIDAD" and unidad) else 0
             texto_entrada = linea
             previo = unir_lineas_bibliografia(bib_buffer) if bib_buffer else ""
+            if not bib_buffer and es_rotulo_administrativo(linea):
+                # Rótulo de la sección administrativa: cierra la bibliografía
+                # y la prosa que sigue no se cita.
+                estado = "POST_BIB"
+                continue
             if (
                 _PROSA_FIN_BIB.match(linea)
                 and bib_vistas > 0
@@ -2755,9 +3058,36 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 volcar_bib()
             if not bib_buffer:
                 bib_pagina = pagina
-            bib_alcance, bib_unidad = alcance, numero
+                bib_alcance, bib_unidad = alcance, numero
+                codigo_nodo = str(bib_nodo.get("codigo") or "")
+                if bib_nodo.get("tipo") in ("punto", "subpunto") and codigo_nodo[:1].isdigit():
+                    # La lista cuelga de un punto de otra unidad (el encabezado
+                    # de esa unidad puede venir después).
+                    bib_unidad = int(codigo_nodo.split(".")[0])
+                bib_entrada_puntos = []
             bib_buffer.append(texto_entrada)
             continue
+
+        # 5.4 Entrada de bibliografía enumerada fuera de un bloque de
+        # bibliografía ("3.5. Batthyanyk…"). Se abre el mismo acumulador para
+        # que las líneas siguientes se unan y la entrada no se corte.
+        if estado not in ("BIB_UNIDAD", "BIB_GENERAL"):
+            referencia = separar_prefijo_bibliografia(linea)
+            if referencia is not None:
+                codigos, _ = referencia
+                cerrar_item()
+                if bib_buffer:
+                    volcar_bib()
+                bib_alcance = "UNIDAD"
+                bib_unidad = int(codigos[0].split(".")[0])
+                bib_nodo = {"tipo": "punto", "codigo": codigos[0]}
+                bib_entrada_puntos = list(codigos)
+                bib_pagina = pagina
+                bib_buffer = [linea]
+                bib_categoria = None
+                bib_rotulo = None
+                estado = "BIB_UNIDAD"
+                continue
 
         # 5.5 Límites de ítem: etiquetas administrativas o de sección.
         # Cortan cualquier párrafo-título abierto (no solo la bibliografía).
@@ -2795,6 +3125,10 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     nodo_abierto = {"tipo": "punto", "codigo": punto.codigo}
                     registrar_nodo("punto", punto.codigo, idx, unidad.numero)
                     abrir_item("punto", punto, cuerpo)
+            elif decimal and unidad_decimal != unidad.numero:
+                # El código numérico manda: el punto pertenece a la unidad que
+                # declara su número, aunque su encabezado venga después.
+                abrir_punto_cruzado(codigo_decimal, decimal.group(2).strip(), idx)
             elif decimal and unidad_decimal == unidad.numero:
                 if codigo_decimal and codigo_decimal.count(".") >= 2 and punto is not None and (
                     codigo_decimal.startswith(punto.codigo + ".")
@@ -2822,12 +3156,40 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     )
                 ):
                     acumulador.partes.append(linea)
+                elif linea[:1].islower():
+                    # Continuación de la línea anterior: no abre un punto.
+                    anotar_cuerpo(linea)
                 else:
                     nuevo_punto_libre(linea, idx)
             continue
 
-        # 7. Cita inline
-        if _DETECTOR_CITA.search(linea) and unidad is not None:
+        # 7. Cita inline. Una línea de continuación ("Editorial…", "Pp.…")
+        # pertenece a la cita de la línea anterior, no abre una cita nueva.
+        if (
+            es_continuacion_bibliografia(linea)
+            and separar_prefijo_bibliografia(linea) is None
+            and not es_entrada_numerada(linea)
+            and ultima_inline is not None
+            and ultima_inline_idx == idx - 1
+        ):
+            cita = ultima_inline
+            cita.cruda = colapsar(f"{cita.cruda} {linea}")
+            apellido = apellido_canonico(cita.autores[0] if cita.autores else "")
+            cita.titulo = _titulo_de_cita(cita.cruda, apellido, cita.anio)
+            rango = _RANGO_PAGINAS.search(cita.cruda)
+            desde = int(rango.group(1)) if rango else None
+            hasta = (
+                int(rango.group(2)) if rango and rango.group(2) else desde
+            ) if rango else None
+            cita.paginas = (desde, hasta)
+            cita.id = _cita_id(apellido, cita.anio, cita.titulo)
+            ultima_inline_idx = idx
+            continue
+        if (
+            _DETECTOR_CITA.search(linea)
+            and unidad is not None
+            and not es_rotulo_administrativo(linea)
+        ):
             cita = _leer_cita(linea, "INLINE", unidad.numero, punto.codigo if punto else None)
             if cita:
                 cita.fuente_id, cita.pagina = fuente_id, pagina
@@ -2846,6 +3208,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     continue
                 cita.confianza = "alta" if tiene_anio else "baja"
                 citas.append(cita)
+                ultima_inline, ultima_inline_idx = cita, idx
                 continue
 
         # 7b. Punto decimal
@@ -2880,8 +3243,11 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             estado = "CUERPO_PUNTO"
             continue
 
-        # 8. Punto ordinal
+        # 8. Punto ordinal. Un párrafo que empieza en minúscula es continuación
+        # de la línea anterior, no un punto ("punto i…" se leía como "PUNTO i").
         ordinal = _ORDINAL.fullmatch(linea)
+        if ordinal and linea[:1].islower():
+            ordinal = None
         if ordinal and unidad is not None:
             token_a, token_b = ordinal.group(1) or "", ordinal.group(2) or ""
             # En un documento con contenedores, un "4." suelto en el preámbulo es una
@@ -2986,6 +3352,14 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
 
     cerrar_item()
     volcar_bib()
+
+    # Un número de punto sin encabezado de unidad propio: se crea la unidad
+    # implícita para no perder el contenido.
+    for mayor in list(pendientes):
+        primera = pendientes[mayor][0]
+        nueva_unidad(
+            mayor, f"UNIDAD {mayor}", "", primera.pagina, implicita=True
+        )
 
     if not unidades:
         unidad = nueva_unidad(1, "UNIDAD 1", "Contenidos Analíticos", pagina_actual, True)
@@ -3142,6 +3516,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 "rotulo": c.rotulo,
                 "punto_sugerido": c.punto_sugerido,
                 "cruda": c.cruda,
+                "numero_entrada": c.numero_entrada,
                 "autores": c.autores,
                 "titulo": c.titulo,
                 "anio": c.anio,
