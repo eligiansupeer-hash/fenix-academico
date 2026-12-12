@@ -130,6 +130,210 @@ def test_resolver_documento_ignora_mayusculas_y_prefiere_pdf(tmp_path):
     assert elegido.suffix.lower() == ".pdf"
 
 
+def _revision_con_punto(*, estado, correcto, parser="Texto del parser"):
+    return {
+        "documento": "doc.pdf",
+        "unidades": [],
+        "puntos": [
+            {
+                "codigo": "1.1",
+                "parser": parser,
+                "estado": estado,
+                "correcto": correcto,
+            }
+        ],
+        "bibliografia": [],
+    }
+
+
+def _preparar_corpus(tmp_path, revision, monkeypatch, parsed):
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    (corpus / "doc.pdf").write_bytes(b"")
+    revisiones = tmp_path / "revisiones"
+    revisiones.mkdir()
+    (revisiones / "verificacion-x.json").write_text(
+        json.dumps(revision), encoding="utf-8"
+    )
+    monkeypatch.setattr(aceptacion, "parsear_archivo", lambda archivo: parsed)
+    return revisiones, corpus
+
+
+def test_correcto_vacio_es_snapshot_en_regresion_y_sin_verdad_en_aceptacion():
+    fila = {"estado": "correcto", "parser": "TEXTO GUARDADO", "correcto": ""}
+
+    texto, tipo, _ = aceptacion._verdad_item(fila, "parser", aceptacion.MODO_REGRESION)
+    assert (texto, tipo) == ("TEXTO GUARDADO", aceptacion.SNAPSHOT)
+
+    texto, tipo, causa = aceptacion._verdad_item(
+        fila, "parser", aceptacion.MODO_ACEPTACION
+    )
+    assert texto is None
+    assert tipo == aceptacion.SIN_VERDAD
+    assert "correcto" in causa
+
+
+def test_correcto_lleno_es_verdad_humana_en_los_dos_modos():
+    fila = {"estado": "sin_revisar", "parser": "VIEJO", "correcto": "TEXTO HUMANO"}
+    for modo in (aceptacion.MODO_REGRESION, aceptacion.MODO_ACEPTACION):
+        texto, tipo, _ = aceptacion._verdad_item(fila, "parser", modo)
+        assert (texto, tipo) == ("TEXTO HUMANO", aceptacion.VERDAD_HUMANA)
+
+
+def test_nunca_usa_parser_o_cruda_como_verdad_si_estado_es_falso_o_sin_revisar():
+    for estado in ("falso", "sin_revisar"):
+        fila = {"estado": estado, "parser": "VIEJO", "correcto": ""}
+        texto, tipo, _ = aceptacion._verdad_item(fila, "parser", aceptacion.MODO_REGRESION)
+        assert texto is None
+        assert tipo == aceptacion.SIN_VERDAD
+
+        cita = {"estado": estado, "cruda": "BORDA", "correcto": ""}
+        texto, tipo, _ = aceptacion._verdad_cita(cita, aceptacion.MODO_REGRESION)
+        assert texto is None
+        assert tipo == aceptacion.SIN_VERDAD
+
+
+def test_aceptacion_exit_0_si_la_verdad_humana_coincide(tmp_path, monkeypatch):
+    revision = _revision_con_punto(estado="sin_revisar", correcto="Texto del parser")
+    parsed = {"unidades": [{"numero": 1, "titulo": "x", "puntos": [
+        {"codigo": "1.1", "titulo": "Texto del parser"}]}], "citas": []}
+    revisiones, corpus = _preparar_corpus(tmp_path, revision, monkeypatch, parsed)
+
+    resultado = aceptacion.ejecutar(
+        revisiones, corpus, aceptacion.MODO_ACEPTACION
+    )
+    assert resultado.exit_code == 0
+    assert resultado.documentos[0].puntos.verdad_humana == 1
+    assert resultado.documentos[0].puntos.ok == 1
+
+
+def test_aceptacion_exit_1_si_la_verdad_humana_difiere(tmp_path, monkeypatch):
+    revision = _revision_con_punto(
+        estado="sin_revisar", correcto="Texto humano completo"
+    )
+    parsed = {"unidades": [{"numero": 1, "titulo": "x", "puntos": [
+        {"codigo": "1.1", "titulo": "Texto"}]}], "citas": []}
+    revisiones, corpus = _preparar_corpus(tmp_path, revision, monkeypatch, parsed)
+
+    resultado = aceptacion.ejecutar(
+        revisiones, corpus, aceptacion.MODO_ACEPTACION
+    )
+    assert resultado.exit_code == 1
+    assert resultado.documentos[0].puntos.cortos == 1
+
+
+def test_aceptacion_exit_2_si_una_verdad_humana_no_se_puede_comparar(tmp_path, monkeypatch):
+    revision = _revision_con_punto(estado="sin_revisar", correcto="Texto humano")
+    revisiones = tmp_path / "revisiones"
+    revisiones.mkdir()
+    (revisiones / "verificacion-x.json").write_text(
+        json.dumps(revision), encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        aceptacion, "parsear_archivo", lambda archivo: {"unidades": [], "citas": []}
+    )
+
+    resultado = aceptacion.ejecutar(
+        revisiones, tmp_path / "corpus", aceptacion.MODO_ACEPTACION
+    )
+    assert resultado.documentos[0].estado == "faltante"
+    assert resultado.exit_code == 2
+    humanas = [
+        fila
+        for fila in resultado.documentos[0].filas
+        if fila.verdad == aceptacion.VERDAD_HUMANA
+    ]
+    assert humanas and humanas[0].clasificacion == "sin_comparar"
+
+
+def test_aceptacion_no_cuenta_snapshots_como_aprobados(tmp_path, monkeypatch):
+    revision = _revision_con_punto(estado="correcto", correcto="", parser="BASE")
+    parsed = {"unidades": [{"numero": 1, "titulo": "x", "puntos": [
+        {"codigo": "1.1", "titulo": "OTRO"}]}], "citas": []}
+    revisiones, corpus = _preparar_corpus(tmp_path, revision, monkeypatch, parsed)
+
+    regresion = aceptacion.ejecutar(revisiones, corpus, aceptacion.MODO_REGRESION)
+    aceptacion_modo = aceptacion.ejecutar(
+        revisiones, corpus, aceptacion.MODO_ACEPTACION
+    )
+    assert regresion.exit_code == 1
+    assert aceptacion_modo.exit_code == 0
+    assert aceptacion_modo.documentos[0].puntos.verdad_humana == 0
+    assert aceptacion_modo.documentos[0].puntos.sin_verdad == 1
+
+
+def test_pasada1_aporta_la_verdad_humana_cuando_el_json_no_la_tiene(tmp_path):
+    base = {
+        "documento": "doc.pdf",
+        "unidades": [],
+        "puntos": [
+            {"codigo": "1.1", "parser": "P", "estado": "correcto", "correcto": ""}
+        ],
+        "bibliografia": [],
+    }
+    pasada = {
+        "documento": "doc.pdf",
+        "unidades": [],
+        "puntos": [
+            {
+                "codigo": "1.1",
+                "parser": "P",
+                "estado": "sin_revisar",
+                "correcto": "CORRECCIÓN HUMANA",
+            }
+        ],
+        "bibliografia": [],
+    }
+    revisiones = tmp_path / "revisiones"
+    revisiones.mkdir()
+    (revisiones / "verificacion-x.json").write_text(
+        json.dumps(base), encoding="utf-8"
+    )
+    (revisiones / "verificacion-x.json.pasada1").write_text(
+        json.dumps(pasada), encoding="utf-8"
+    )
+
+    [(_, datos)] = aceptacion.cargar_revisiones(revisiones)
+    fila = datos["puntos"][0]
+    assert fila["correcto"] == "CORRECCIÓN HUMANA"
+    assert fila["estado"] == "sin_revisar"
+    assert any(".pasada1" in nota for nota in datos["_merge_notas"])
+
+
+def test_pasada1_no_convierte_en_snapshot_una_fila_que_marco_falso(tmp_path):
+    base = {
+        "documento": "doc.pdf",
+        "unidades": [],
+        "puntos": [],
+        "bibliografia": [
+            {"indice": 0, "cruda": "BORDA", "estado": "correcto", "correcto": ""}
+        ],
+    }
+    pasada = {
+        "documento": "doc.pdf",
+        "unidades": [],
+        "puntos": [],
+        "bibliografia": [
+            {"indice": 0, "cruda": "BORDA", "estado": "falso", "correcto": ""}
+        ],
+    }
+    revisiones = tmp_path / "revisiones"
+    revisiones.mkdir()
+    (revisiones / "verificacion-x.json").write_text(
+        json.dumps(base), encoding="utf-8"
+    )
+    (revisiones / "verificacion-x.json.pasada1").write_text(
+        json.dumps(pasada), encoding="utf-8"
+    )
+
+    [(_, datos)] = aceptacion.cargar_revisiones(revisiones)
+    fila = datos["bibliografia"][0]
+    assert fila["estado"] == "falso"
+    texto, tipo, _ = aceptacion._verdad_cita(fila, aceptacion.MODO_REGRESION)
+    assert texto is None
+    assert tipo == aceptacion.SIN_VERDAD
+
+
 def test_comparar_revision_clasifica_los_casos_conocidos(tmp_path, monkeypatch):
     corpus = tmp_path / "corpus"
     corpus.mkdir()
