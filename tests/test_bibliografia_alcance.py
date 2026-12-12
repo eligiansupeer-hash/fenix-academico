@@ -294,8 +294,9 @@ def test_categoria_segun_el_rotulo():
     )
     primera, segunda = r["citas"]
     assert primera["categoria"] == "obligatoria"
-    # "de consulta" no es una palabra de categoría del documento: no se traduce.
-    assert segunda["categoria"] is None
+    # "de consulta" se guarda literal: la palabra del documento manda.
+    assert segunda["categoria"] == "de consulta"
+    assert segunda["rotulo"] == "Bibliografía de consulta"
     # las dos listas son de la unidad
     assert {c["alcance_nodo"]["tipo"] for c in r["citas"]} == {"unidad"}
     assert r["unidades"][0]["bibliografia_unidad"] == [primera["id"], segunda["id"]]

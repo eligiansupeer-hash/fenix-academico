@@ -81,12 +81,9 @@
           "punto": { "type": ["string", "null"] },
           "puntos": { "type": "array", "items": { "type": "string" } },
           "categoria": {
-            "enum": [
-              "general", "especial", "especifica", "especificas",
-              "complementaria", "complementarias", "obligatoria",
-              "obligatorias", "basica", "basicas", null
-            ],
-            "description": "Palabra de categoría escrita por el profesor, tal cual; no se traduce a sinónimos. null si el rótulo no declara una categoría."
+            "type": ["string", "null"],
+            "minLength": 1,
+            "description": "Palabra de categoría escrita por el profesor, tal cual (normalizada), aunque no esté en el vocabulario conocido (general, especial, especifica, especificas, complementaria, complementarias, obligatoria, obligatorias, basica, basicas); no se traduce a sinónimos. null si el rótulo no declara una categoría."
           },
           "categoria_origen": {
             "enum": ["literal", null],

@@ -157,9 +157,15 @@ def test_schema_del_contrato_declara_rotulo_y_categorias():
     rotulo = schema["properties"]["citas"]["items"]["properties"]["rotulo"]
     assert rotulo["type"] == ["string", "null"]
     categoria = schema["properties"]["citas"]["items"]["properties"]["categoria"]
-    assert "especial" in categoria["enum"]
-    assert "obligatoria" in categoria["enum"]
-    assert "basica" in categoria["enum"]
-    assert "especifica" in categoria["enum"]
-    assert "complementaria" in categoria["enum"]
-    assert None in categoria["enum"]
+    # La categoría es libre: una palabra nueva del documento no rompe el contrato.
+    assert categoria["type"] == ["string", "null"]
+    assert categoria["minLength"] == 1
+    descripcion = categoria["description"]
+    for conocida in (
+        "especial",
+        "obligatoria",
+        "basica",
+        "especifica",
+        "complementaria",
+    ):
+        assert conocida in descripcion

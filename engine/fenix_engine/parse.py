@@ -18,7 +18,7 @@ from .segmentar import segmentar
 
 # Versión del parser. Cambiarla invalida todo caché: el verificador reprocesa
 # cuando ``work/parsed.json`` no tiene exactamente esta versión.
-PARSER_VERSION = "2026-12-12.3"
+PARSER_VERSION = "2026-12-12.4"
 
 # Huella del código de este archivo, calculada al importar. El verificador la
 # compara con la guardada en parsed.json para no auditar un código distinto.
@@ -198,6 +198,13 @@ _CIERRE_ITEM = re.compile(
 )
 # Viñeta genérica: límite de ítem, no parte del título.
 _VINETA = re.compile(r"^\s*[-–—•*]\s+(.+)$")
+# Pie de página repetido por el PDF ("Firma Profesor/a", "Titular y/
+# responsable", separadores). No es contenido: si queda entre dos líneas de una
+# cita, el parser la corta en dos. Se descarta al armar la lista de líneas.
+_PIE_PAGINA = re.compile(
+    r"^\s*(?:[-–—_=]{3,}|Firma\s+Profesor/?a|Titular\s+y/?\s*responsable)\s*$",
+    re.IGNORECASE,
+)
 # Conteo de viñetas del documento (incluye las que el FSM no usa como límite).
 _VINETA_LINEA = re.compile(r"^\s*[✔✓⮚►•·◦*\-–—■□▪▫➢➤➔→]\s+")
 # Invariante de cita: año de 4 cifras, "s/f" o "s.d.".
@@ -238,8 +245,28 @@ _CATEGORIAS_LITERALES = {
 _PREFIJO_ROTULO_BIB = re.compile(
     r"^(?:bibliografia|referencias(?:\s+bibliograficas)?|lecturas)\s+"
 )
+# Prefijo que convierte lo que sigue en categoría: "Bibliografía Adicional".
+# No se incluyen "Lecturas"/"Material de lectura": esos encabezados pueden
+# calificar la lista sin nombrar una categoría.
+_PREFIJO_CATEGORIA_BIB = re.compile(
+    r"^(?:bibliografia|referencias(?:\s+bibliograficas)?)\s+"
+)
 # Bordes que no son parte del rótulo: viñeta, dos puntos, punto final.
 _BORDE_ROTULO = " \t-–—•*·.:;"
+
+# Marcadores de ALCANCE que pueden ocupar el lugar de una categoría. No son
+# categorías: nombran el nivel al que aplica la lista.
+_ALCANCE_BIB = re.compile(
+    r"(?:"
+    r"unidad(?:es)?(?:\s+tem[aá]tica(?:s)?)?|m[oó]dulo(?:s)?|bolilla(?:s)?"
+    r"|punto(?:s)?|c[aá]tedra(?:s)?|tema(?:s)?"
+    r"|de\s+la\s+unidad(?:\s+tem[aá]tica)?|del\s+m[oó]dulo|de\s+la\s+bolilla"
+    r"|de\s+la\s+c[aá]tedra|del\s+programa|de\s+la\s+asignatura|del\s+tema"
+    r"|del\s+bloque|del\s+eje|del\s+n[uú]cleo|de\s+la\s+secci[oó]n|de\s+la\s+gu[ií]a"
+    r")(?:\s+\d+(?:\.\d+)*)?"
+)
+# El alcance puede ir al final de una categoría ("obligatoria de la unidad").
+_ALCANCE_BIB_SUFIJO = re.compile(r"\s+" + _ALCANCE_BIB.pattern + r"$")
 
 # Pistas de ALCANCE que puede declarar un rótulo. No se deduce del significado
 # de la categoría: solo cuentan las palabras que nombran el nivel.
@@ -454,12 +481,69 @@ def _categoria_exacta(texto: str) -> str | None:
     return plano if plano in _CATEGORIAS_LITERALES else None
 
 
+def _alcance_de_palabra(texto: str) -> str | None:
+    """Alcance que declara una palabra que podría confundirse con categoría."""
+    plano = normalizar(texto).strip(_BORDE_ROTULO).strip()
+    if not _ALCANCE_BIB.fullmatch(plano):
+        return None
+    palabras = plano.split()
+    if "punto" in palabras or "puntos" in palabras:
+        return "punto"
+    if {"catedra", "catedras", "programa", "asignatura"} & set(palabras):
+        return "catedra"
+    return "unidad"
+
+
+def _categoria_generica(rotulo: str) -> str | None:
+    """Categoría literal de un rótulo corto, aunque la palabra sea desconocida.
+
+    ``Bibliografía Adicional`` declara ``adicional``; ``AMPLIATORIA`` sola,
+    dentro de un bloque, declara ``ampliatoria``. No se traduce ni se interpreta:
+    la palabra del documento se conserva tal cual (normalizada). Un marcador de
+    alcance (``de la unidad``, ``punto``, ``de la cátedra``) no es categoría.
+    """
+    limpio = rotulo.strip()
+    plano = normalizar(limpio)
+    if not plano or _ANIO.search(limpio) or "http" in plano:
+        return None
+    resto = _PREFIJO_CATEGORIA_BIB.sub("", plano).strip()
+    prefijado = resto != plano
+    if not prefijado:
+        # Sin prefijo, solo un rótulo corto en MAYÚSCULAS puede ser categoría:
+        # una cita corta en Altas mixtas ("Estructuras de Datos") no lo es.
+        if limpio != limpio.upper() or not any(c.isalpha() for c in limpio):
+            return None
+        if re.fullmatch(r"[IVXLCDM]{1,8}\.?", limpio):
+            return None  # numeral romano ("XXIV"): parte de una cita
+        if _BIB_SOLA.fullmatch(limpio) or inicia_entrada_bibliografia(limpio):
+            return None
+        if _ROTULO_SECCION_BIB.fullmatch(limpio):
+            return None
+        resto = plano
+    if not resto:
+        return None
+    if any(token.upper() in _NO_APELLIDOS for token in resto.split()):
+        return None  # "PROGRAMA DE CÁTEDRA" es un encabezado, no una categoría
+    if not prefijado:
+        letras = [c for c in resto if c.isalpha()]
+        if len(letras) < 5 or sum(c in "aeiou" for c in resto) < 2:
+            return None  # siglas de editorial ("GG", "VVAA", "CRICYT")
+    if _alcance_de_palabra(resto) is not None:
+        return None
+    resto = _ALCANCE_BIB_SUFIJO.sub("", resto).strip()
+    if not resto or _alcance_de_palabra(resto) is not None:
+        return None
+    if _ROTULO_SECCION_BIB.fullmatch(resto):
+        return None
+    return resto
+
+
 def _categoria_literal(texto: str) -> str | None:
     """Palabra de categoría tal como está escrita (normalizada), o None.
 
     No hay sinónimos: ``ESPECIAL`` no es ``COMPLEMENTARIA``; ``OBLIGATORIA`` no
-    es ``ESPECÍFICA``. Si el rótulo no contiene una palabra de categoría, la
-    categoría es None y se conserva el texto en ``rotulo``.
+    es ``ESPECÍFICA``. Si el rótulo no contiene una palabra conocida, se
+    conserva igual como categoría literal si la línea tiene forma de rótulo.
     """
     exacta = _categoria_exacta(texto)
     if exacta is not None:
@@ -467,7 +551,7 @@ def _categoria_literal(texto: str) -> str | None:
     for token in re.findall(r"[a-z]+", normalizar(texto)):
         if token in _CATEGORIAS_LITERALES:
             return token
-    return None
+    return _categoria_generica(texto)
 
 
 def categoria_de_rotulo(linea: str) -> str | None:
@@ -480,21 +564,94 @@ def texto_de_rotulo(linea: str) -> str:
     return colapsar(linea).strip(_BORDE_ROTULO)
 
 
-def rotulo_de_categoria(linea: str) -> tuple[str, str] | None:
+def _es_prefijo_de_categoria(rotulo: str) -> bool:
+    """¿El rótulo tiene la forma inequívoca ``Bibliografía <X>``?"""
+    return bool(_PREFIJO_CATEGORIA_BIB.match(normalizar(rotulo)))
+
+
+def _siguiente_parece_continuacion(linea: str) -> bool:
+    """¿La línea siguiente es un año / número de página dentro de una cita?"""
+    return bool(re.fullmatch(r"\d{1,4}(?:[.,]\d+)*\.?", linea.strip()))
+
+
+def _contexto_permite_rotulo(previo: str) -> bool:
+    """¿La línea anterior deja cerrar una cita antes de un rótulo suelto?
+
+    Una palabra suelta en mayúsculas puede ser un rótulo de categoría o una
+    abreviatura de editorial dentro de una cita ("GG", "UNT", "CRICYT"). Solo
+    es rótulo si la entrada anterior está cerrada (o si lo anterior es otro
+    rótulo de la bibliografía).
+    """
+    if not previo:
+        return True
+    if (
+        _BIB_SOLA.fullmatch(previo)
+        or _BIB_GENERAL.fullmatch(previo)
+        or _BIB_CALIFICADA.fullmatch(previo)
+        or _BIB_UNIDAD.fullmatch(previo)
+        or _ROTULO_SECCION_BIB.fullmatch(previo)
+    ):
+        return True
+    rotulo = texto_de_rotulo(previo)
+    if rotulo and len(rotulo.split()) <= 4 and (
+        _categoria_exacta(rotulo)
+        or _categoria_generica(rotulo)
+        or _alcance_de_palabra(rotulo)
+    ):
+        return True
+    return _entrada_cerrada(previo)
+
+
+def rotulo_de_categoria(
+    linea: str, previo: str = "", siguiente: str = ""
+) -> tuple[str, str] | None:
     """(categoría literal, rótulo original) si la línea es un sub-rótulo.
 
     Solo dentro del bloque de bibliografía y solo si la línea ENTERA es corta
-    (≤ 4 palabras) y contiene una palabra de categoría. Así ``ESPECIAL`` como
-    línea suelta cambia la categoría, pero una cita que empieza con esa palabra
-    no.
+    (≤ 4 palabras). Una palabra desconocida se guarda igual: ``ADICIONAL`` y
+    ``AMPLIATORIA`` son categorías aunque no estén en el vocabulario conocido.
+    Una palabra suelta en mayúsculas solo cuenta si la cita anterior está
+    cerrada y la siguiente no es un año: así la abreviatura de una editorial no
+    se confunde con categoría.
     """
     rotulo = texto_de_rotulo(linea)
     if not rotulo or len(rotulo.split()) > 4:
         return None
     categoria = _categoria_exacta(rotulo)
     if categoria is None:
-        return None
+        categoria = _categoria_generica(rotulo)
+        if categoria is None:
+            return None
+        if not _es_prefijo_de_categoria(rotulo):
+            if not _contexto_permite_rotulo(previo):
+                return None
+            if _siguiente_parece_continuacion(siguiente):
+                return None
     return categoria, rotulo
+
+
+def es_rotulo_alcance_bibliografia(
+    linea: str, previo: str = "", siguiente: str = ""
+) -> bool:
+    """¿La línea es un rótulo de ALCANCE (no de categoría) dentro de la biblio?
+
+    ``DE LA UNIDAD TEMÁTICA`` o ``Punto 3`` nombran el nivel de la lista. Se
+    registran para calcular el alcance, pero no se guardan como categoría. Una
+    palabra que aparece dentro de una cita (``Cátedra`` como editorial) no es
+    rótulo: la entrada anterior tiene que estar cerrada.
+    """
+    rotulo = texto_de_rotulo(linea)
+    if not rotulo or len(rotulo.split()) > 4:
+        return False
+    if _ANIO.search(rotulo) or "http" in normalizar(rotulo):
+        return False
+    if _MARCADOR_PUNTOS.fullmatch(linea) or _DECIMAL.fullmatch(linea):
+        return False
+    if _alcance_de_palabra(rotulo) is None:
+        return False
+    if not _contexto_permite_rotulo(previo):
+        return False
+    return not _siguiente_parece_continuacion(siguiente)
 
 
 _BIB_UNIDAD = re.compile(
@@ -2107,7 +2264,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     lineas: list[tuple[int, str]] = []
     for bloque in paginas:
         for linea in sanear_ocr(bloque.get("texto", "")):
-            if linea.strip():
+            if linea.strip() and not _PIE_PAGINA.fullmatch(linea):
                 lineas.append((bloque["pagina"], linea))
 
     tiene_contenedores = any(_MACRO.fullmatch(linea.strip()) for _, linea in lineas)
@@ -2341,6 +2498,8 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     for idx, (pagina, cruda) in enumerate(lineas):
         linea = cruda.strip()
         pagina_actual = pagina
+        linea_previa = lineas[idx - 1][1].strip() if idx else ""
+        linea_siguiente = lineas[idx + 1][1].strip() if idx + 1 < len(lineas) else ""
 
         # 1. Bibliografía general
         if _BIB_GENERAL.fullmatch(linea):
@@ -2523,15 +2682,25 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     bib_puntos = []
 
         # 4. Sub-rótulos de categoría dentro del bloque ("GENERAL", "ESPECIAL",
-        # "Bibliografía específica"...). Cambian la categoría de las citas
-        # siguientes hasta el próximo sub-rótulo o el fin del bloque.
+        # "Bibliografía específica", "Bibliografía Adicional"...). Cambian la
+        # categoría de las citas siguientes hasta el próximo sub-rótulo o el fin
+        # del bloque. La palabra del documento manda, aunque sea desconocida.
         if estado in ("BIB_UNIDAD", "BIB_GENERAL"):
-            subrotulo = rotulo_de_categoria(linea)
+            subrotulo = rotulo_de_categoria(linea, linea_previa, linea_siguiente)
             if subrotulo is not None:
                 volcar_bib()
                 # Un rótulo seguido de prosa es una mención: no declara nada.
-                if _siguiente_es_cita(lineas, idx):
+                # Un rótulo "Bibliografía <X>" ya tiene forma inequívoca.
+                prefijado = bool(
+                    _PREFIJO_CATEGORIA_BIB.match(normalizar(texto_de_rotulo(linea)))
+                )
+                if prefijado or _siguiente_es_cita(lineas, idx):
                     bib_categoria, bib_rotulo = subrotulo
+                continue
+            # Rótulo de ALCANCE ("DE LA UNIDAD TEMÁTICA", "Punto 3"): no toca la
+            # categoría; se suma al texto del bloque para calcular el alcance.
+            if es_rotulo_alcance_bibliografia(linea, linea_previa, linea_siguiente):
+                bib_bloque_texto = colapsar(f"{bib_bloque_texto} {texto_de_rotulo(linea)}")
                 continue
             if estado == "BIB_GENERAL" and es_titulo_general(linea):
                 continue
@@ -2665,7 +2834,12 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 cita.alcance_nodo = nodo_actual()
                 cita._linea = idx
                 tiene_anio = bool(_ANIO_VALIDO.search(cita.cruda))
-                if not tiene_anio and not _PARECE_ENTRADA.match(cita.cruda):
+                # Una comilla abierta sin cerrar y sin año es un fragmento de
+                # tabla ("Freud, S. “Sobre el"), no una cita completa.
+                comilla_abierta = cita.cruda.count("“") > cita.cruda.count("”")
+                if not tiene_anio and (
+                    not _PARECE_ENTRADA.match(cita.cruda) or comilla_abierta
+                ):
                     rechazadas.append(
                         {"pagina": pagina, "cruda": cita.cruda, "motivo": "no_es_cita_inline"}
                     )
