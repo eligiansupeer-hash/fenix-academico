@@ -16,6 +16,10 @@ from pathlib import Path
 from .paths import escribir_json, leer_json
 from .segmentar import segmentar
 
+# Versión del parser. Cambiarla invalida todo caché: el verificador reprocesa
+# cuando ``work/parsed.json`` no tiene exactamente esta versión.
+PARSER_VERSION = "2026-12-11.1"
+
 # --------------------------------------------------------------------------- #
 # Normalización
 # --------------------------------------------------------------------------- #
@@ -2276,6 +2280,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         return "general" if tiene_general else "ninguna"
 
     return {
+        "parser_version": PARSER_VERSION,
         "tipo_documento": tipo_doc,
         "calidad": calidad,
         "metadatos": extraer_metadatos(paginas),

@@ -1,4 +1,4 @@
-from fenix_engine.parse import a_entero, parsear
+from fenix_engine.parse import PARSER_VERSION, a_entero, parsear
 
 PROGRAMA = [
     {
@@ -45,6 +45,12 @@ PROGRAMA = [
 
 def _parseado():
     return parsear(PROGRAMA, "F01")
+
+
+def test_resultado_lleva_version_del_parser():
+    r = _parseado()
+    assert r["parser_version"] == PARSER_VERSION
+    assert PARSER_VERSION == "2026-12-11.1"
 
 
 def test_dos_unidades():

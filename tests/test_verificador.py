@@ -1,15 +1,22 @@
+import json
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "console"))
 
 from verificador import (  # noqa: E402
+    PARSER_VERSION,
     bloques_documento,
+    cache_parser_vigente,
     categoria_json,
+    categoria_ui,
     construir_salida,
     contadores,
+    estado_verificacion,
     indice_busqueda,
+    indice_documento,
     normalizar_busqueda,
+    normalizar_consulta,
     normalizar_panel,
     pagina_en,
     tipo_por_etiqueta,
@@ -139,20 +146,23 @@ def test_contadores_cuentan_estados_y_citas_sin_categoria():
     resumen = contadores(unidades, puntos, bibliografia)
     assert resumen["unidades"] == 3
     assert resumen["unidades_correctas"] == 1
+    assert resumen["unidades_incompletas"] == 0
     assert resumen["unidades_falsas"] == 1
     assert resumen["unidades_sin_revisar"] == 1
     assert resumen["puntos"] == 4
     assert resumen["puntos_correctos"] == 2
+    assert resumen["puntos_incompletos"] == 1
     assert resumen["puntos_falsos"] == 1
-    assert resumen["puntos_sin_revisar"] == 1
-    assert resumen["puntos_corregidos"] == 2
+    assert resumen["puntos_sin_revisar"] == 0
+    assert resumen["puntos_corregidos"] == 1
     assert resumen["citas"] == 2
     assert resumen["citas_correctas"] == 1
+    assert resumen["citas_incompletas"] == 1
     assert resumen["citas_falsas"] == 0
-    assert resumen["citas_sin_revisar"] == 1
+    assert resumen["citas_sin_revisar"] == 0
     assert resumen["citas_corregidas"] == 1
     assert resumen["citas_sin_categoria"] == 1
-    assert resumen["revisado_pct"] == 67
+    assert resumen["revisado_pct"] == 89
 
 
 def test_contadores_compatibles_con_json_sin_estado():
@@ -165,6 +175,7 @@ def test_contadores_compatibles_con_json_sin_estado():
 def test_busqueda_ignora_mayusculas_y_tildes():
     assert normalizar_busqueda("Fundamentos TEÓRICOS") == "fundamentos teoricos"
     assert normalizar_busqueda("Metodológicos") == "metodologicos"
+    assert normalizar_busqueda("“derecho” — civil…") == '"derecho" - civil...'
 
 
 def test_indice_busqueda_mapea_acentos_y_expansiones():
@@ -235,3 +246,156 @@ def test_bloques_documento_respeta_espacios_y_paginas():
     assert bloques[0] == ("──────── pág. 1/2 ────────\n", "sep")
     assert bloques[1] == ("  sangría\nlinea\n", "texto")
     assert bloques[2][0] == "──────── pág. 2/2 ────────\n"
+
+
+def test_estado_verificacion_migra_a_incompleto_si_hay_texto():
+    assert estado_verificacion("sin_revisar", "", "") == "sin_revisar"
+    assert estado_verificacion("sin_revisar", "texto corregido", "") == "incompleto"
+    assert estado_verificacion("sin_revisar", "", "una nota") == "incompleto"
+    assert estado_verificacion(None, "solo texto", "") == "incompleto"
+    assert estado_verificacion("incompleto", "", "") == "incompleto"
+    assert estado_verificacion("correcto", "texto", "") == "correcto"
+    assert estado_verificacion("falso", "", "nota") == "falso"
+
+
+def test_contadores_del_json_de_derecho_dan_99_por_ciento():
+    # 74 puntos: 51 correctos, 22 "sin revisar" con corrección escrita y uno
+    # realmente vacío (10.4). El contador honesto da 73/74, no 84 %.
+    puntos = [
+        {"codigo": str(i), "estado": "correcto", "es_punto": True}
+        for i in range(51)
+    ]
+    puntos += [
+        {
+            "codigo": f"c{i}",
+            "estado": "sin_revisar",
+            "es_punto": True,
+            "correcto": f"texto corregido {i}",
+            "nota": "",
+        }
+        for i in range(22)
+    ]
+    puntos.append(
+        {
+            "codigo": "10.4",
+            "estado": "sin_revisar",
+            "es_punto": True,
+            "correcto": "",
+            "nota": "",
+        }
+    )
+    resumen = contadores([], puntos, [])
+    assert resumen["puntos"] == 74
+    assert resumen["puntos_correctos"] == 51
+    assert resumen["puntos_incompletos"] == 22
+    assert resumen["puntos_falsos"] == 0
+    assert resumen["puntos_sin_revisar"] == 1
+    assert resumen["puntos_corregidos"] == 22
+    assert resumen["revisado_pct"] == 99
+
+
+def test_construir_salida_cuenta_incompletos_en_los_tres_bloques():
+    datos = construir_salida(
+        "programa.pdf",
+        "demo",
+        [{"codigo": "1", "estado": "incompleto", "es_unidad": True}],
+        [
+            {
+                "codigo": "1.1",
+                "estado": "incompleto",
+                "es_punto": True,
+                "correcto": "texto\ncon salto",
+                "unidad_correcta": "",
+                "nota": "falta el final",
+            }
+        ],
+        [
+            {
+                "indice": 0,
+                "estado": "incompleto",
+                "revision": "individual",
+                "categoria": "general",
+                "pertenece_a": "1",
+                "correcto": "cita\ncompleta",
+                "nota": "",
+            }
+        ],
+        "",
+        generado="2026-12-11T12:00:00-03:00",
+    )
+    assert datos["contadores"]["unidades_incompletas"] == 1
+    assert datos["contadores"]["puntos_incompletos"] == 1
+    assert datos["contadores"]["citas_incompletas"] == 1
+    assert datos["contadores"]["puntos_corregidos"] == 1
+    assert datos["contadores"]["citas_corregidas"] == 1
+    assert datos["contadores"]["revisado_pct"] == 100
+    assert datos["puntos"][0]["correcto"] == "texto\ncon salto"
+    assert datos["bibliografia"][0]["correcto"] == "cita\ncompleta"
+
+
+def test_categoria_ui_revierte_el_vocabulario_del_json():
+    assert categoria_ui("especifica") == "específica"
+    assert categoria_ui("complementaria") == "complementaria"
+    assert categoria_ui("general") == "general"
+    assert categoria_ui(None) == ""
+    assert categoria_ui("no es cita") == ""
+
+
+def test_indice_busqueda_colapsa_espacios_y_saltos_de_linea():
+    normal, mapa = indice_busqueda("La cita\n  completa", colapsar_espacios=True)
+    assert normal == "la cita completa"
+    assert mapa[0] == 0
+    assert mapa[-1] == len("La cita\n  completa") - 1
+    assert normalizar_consulta("  La   cita\ncompleta ") == "la cita completa"
+
+
+def test_busqueda_encuentra_la_cita_completa_aunque_el_panel_la_corte():
+    panel = normalizar_panel(
+        "Texto previo\nCorbetta, P. (2007). Metodología\nde investigación social.\n"
+    )
+    texto, _mapa = indice_busqueda(panel, colapsar_espacios=True)
+    cita = "Corbetta, P. (2007). Metodología de investigación social."
+    assert normalizar_consulta(cita) in texto
+
+
+def test_indice_busqueda_resalta_el_tramo_completo_incluido_el_salto():
+    panel = "previo\nLa cita completa\ncon salto final.\n"
+    texto, mapa = indice_busqueda(panel, colapsar_espacios=True)
+    consulta = normalizar_consulta("La cita completa con salto final.")
+    posicion = texto.find(consulta)
+    assert posicion >= 0
+    inicio = mapa[posicion]
+    fin = mapa[posicion + len(consulta) - 1] + 1
+    assert panel[inicio:fin] == "La cita completa\ncon salto final."
+
+
+def test_indice_documento_por_nombre_tallo_slug_y_ruta(tmp_path):
+    documentos = [
+        tmp_path / "01-contabilidad.pdf",
+        tmp_path / "02-derecho-civil-i-unlp.pdf",
+    ]
+    for documento in documentos:
+        documento.write_bytes(b"pdf")
+    assert indice_documento(documentos, "02-derecho-civil-i-unlp.pdf") == 1
+    assert indice_documento(documentos, "02-derecho-civil-i-unlp") == 1
+    assert indice_documento(documentos, str(documentos[1])) == 1
+    assert indice_documento(documentos, "02-derecho-civil-i-unlp.pdf".upper()) == 1
+    assert indice_documento(documentos, "no-existe") is None
+    assert indice_documento(documentos, "") is None
+
+
+def test_cache_parser_vigente_exige_la_version_exacta(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    parsed = work / "parsed.json"
+    parsed.write_text(json.dumps({"parser_version": PARSER_VERSION}), encoding="utf-8")
+    assert cache_parser_vigente(tmp_path) is True
+    parsed.write_text(json.dumps({"unidades": []}), encoding="utf-8")
+    assert cache_parser_vigente(tmp_path) is False
+    parsed.write_text(json.dumps({"parser_version": "vieja"}), encoding="utf-8")
+    assert cache_parser_vigente(tmp_path) is False
+    parsed.write_text("{roto", encoding="utf-8")
+    assert cache_parser_vigente(tmp_path) is False
+    parsed.unlink()
+    assert cache_parser_vigente(tmp_path) is False
+
