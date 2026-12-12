@@ -14,6 +14,8 @@ from verificador import (  # noqa: E402
     analizar_codigo,
     bloques_documento,
     cache_parser_vigente,
+    categoria_efectiva,
+    categoria_es_conocida,
     categoria_json,
     categoria_ui,
     coincidencias_documento,
@@ -24,15 +26,20 @@ from verificador import (  # noqa: E402
     estado_banda_codigo,
     estado_verificacion,
     etiqueta_encabezado,
+    formatear_pertenece_a,
+    guardar_decision_nomenclatura,
     indice_busqueda,
     indice_documento,
+    leer_decisiones_nomenclaturas,
     linea_con_margen,
     metadatos_para_panel,
     modulos_engine,
     nombre_titulo_coinciden,
+    nomenclatura_clave,
     normalizar_busqueda,
     normalizar_consulta,
     normalizar_panel,
+    normalizar_pertenece_a,
     pagina_en,
     parece_regex,
     resumen_lente,
@@ -48,6 +55,62 @@ def test_categoria_json_normaliza_al_vocabulario_del_json():
     assert categoria_json("general") == "general"
     assert categoria_json("no es cita") is None
     assert categoria_json("") is None
+
+
+def test_normalizar_pertenece_a_acepta_string_lista_y_vacios():
+    assert normalizar_pertenece_a("3.1, 4.2") == ["3.1", "4.2"]
+    assert normalizar_pertenece_a(" 3.1 , 3.1,4.2 ") == ["3.1", "4.2"]
+    assert normalizar_pertenece_a(["3.1", "4.2"]) == ["3.1", "4.2"]
+    assert normalizar_pertenece_a("") == []
+    assert normalizar_pertenece_a(None) == []
+    assert formatear_pertenece_a(["3.1", "4.2"]) == "3.1, 4.2"
+
+
+def test_nomenclatura_clave_y_categoria_efectiva():
+    assert nomenclatura_clave("especial") == "ESPECIAL"
+    assert nomenclatura_clave("Básica") == "BASICA"
+    assert categoria_es_conocida("general")
+    assert categoria_es_conocida("no es cita")
+    assert not categoria_es_conocida("especial")
+    assert categoria_efectiva("especial", "complementaria") == "complementaria"
+    assert categoria_efectiva("especial", "") == "especial"
+    assert categoria_efectiva("especifica", "") == "específica"
+
+
+def test_decisiones_nomenclatura_no_pisan_otras_claves(tmp_path):
+    ruta = tmp_path / "nomenclaturas_decisiones.json"
+    assert leer_decisiones_nomenclaturas(ruta) == {}
+
+    guardar_decision_nomenclatura(
+        ruta,
+        "especial",
+        "complementaria",
+        fecha="2026-12-12T05:00:00",
+    )
+    guardar_decision_nomenclatura(
+        ruta,
+        "adicional",
+        "general",
+        fecha="2026-12-12T05:01:00",
+    )
+    decisiones = leer_decisiones_nomenclaturas(ruta)
+    assert set(decisiones) == {"ESPECIAL", "ADICIONAL"}
+    assert decisiones["ESPECIAL"]["grupo"] == "complementaria"
+    assert decisiones["ESPECIAL"]["autor"] == "auditora"
+    assert decisiones["ESPECIAL"]["fecha"] == "2026-12-12T05:00:00"
+
+    guardar_decision_nomenclatura(ruta, "especial", "ninguna")
+    decisiones = leer_decisiones_nomenclaturas(ruta)
+    assert "ESPECIAL" not in decisiones
+    assert decisiones["ADICIONAL"]["grupo"] == "general"
+
+
+def test_decision_ninguna_crea_el_archivo_sin_grupo(tmp_path):
+    ruta = tmp_path / "nomenclaturas_decisiones.json"
+    guardar_decision_nomenclatura(ruta, "especial", "ninguna")
+    assert ruta.exists()
+    assert json.loads(ruta.read_text(encoding="utf-8")) == {}
+
 
 
 def test_construir_salida_cita_con_correccion_y_revision():

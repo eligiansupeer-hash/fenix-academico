@@ -105,6 +105,20 @@ TIPOS_UNIDAD = [
     "ninguno",
 ]
 CATEGORIAS = ["específica", "complementaria", "general", "no es cita"]
+CATEGORIAS_CONOCIDAS = {
+    "especifica",
+    "complementaria",
+    "general",
+    "no es cita",
+}
+OPCIONES_AGRUPACION = [
+    "ninguna",
+    "específica",
+    "complementaria",
+    "general",
+    "obligatoria",
+]
+NOMBRE_ARCHIVO_NOMENCLATURAS = "nomenclaturas_decisiones.json"
 
 # Tabla explícita para el panel derecho. Solo caracteres decorativos o sin
 # glifo en DejaVu Sans Mono: nunca se tocan letras, números ni acentos.
@@ -189,6 +203,106 @@ def categoria_ui(valor: str | None) -> str:
     if limpio in ("complementaria", "general"):
         return limpio
     return ""
+
+
+def nomenclatura_clave(valor: str | None) -> str:
+    """Clave estable de una categoría no declarada: ``AMPLIATORIA``."""
+    return normalizar_busqueda(valor or "").strip().upper()
+
+
+def categoria_es_conocida(valor: str | None) -> bool:
+    """True para las categorías que ofrece el combo de la tarjeta."""
+    return normalizar_busqueda(valor or "").strip() in CATEGORIAS_CONOCIDAS
+
+
+def categoria_efectiva(original: str | None, grupo: str | None) -> str:
+    """Categoría visible: la agrupada si hay decisión; si no, la literal."""
+    if categoria_es_conocida(original):
+        return categoria_ui(original) or (original or "").strip()
+    grupo = (grupo or "").strip()
+    if grupo and grupo != "ninguna":
+        return grupo
+    return (original or "").strip()
+
+
+def normalizar_pertenece_a(valor: object) -> list[str]:
+    """Normaliza un string o lista de códigos a una lista sin repetidos."""
+    if valor is None:
+        return []
+    if isinstance(valor, str):
+        partes: list[object] = valor.split(",")
+    elif isinstance(valor, (list, tuple, set)):
+        partes = []
+        for item in valor:
+            if isinstance(item, str):
+                partes.extend(item.split(","))
+            else:
+                partes.append(item)
+    else:
+        partes = [valor]
+    codigos: list[str] = []
+    for parte in partes:
+        codigo = " ".join(str(parte).split()).strip()
+        if codigo and codigo not in codigos:
+            codigos.append(codigo)
+    return codigos
+
+
+def formatear_pertenece_a(codigos: list[str]) -> str:
+    """Texto visible del Entry: ``3.1, 4.2``."""
+    return ", ".join(codigos)
+
+
+def leer_decisiones_nomenclaturas(ruta: Path) -> dict:
+    """Decisiones firmadas por la auditora; vacío si no existe el archivo."""
+    try:
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(datos, dict):
+        return {}
+    decisiones: dict = {}
+    for clave, valor in datos.items():
+        if not isinstance(valor, dict):
+            continue
+        grupo = str(valor.get("grupo") or "").strip()
+        if not grupo or grupo == "ninguna":
+            continue
+        decisiones[nomenclatura_clave(str(clave))] = valor
+    return decisiones
+
+
+def guardar_decision_nomenclatura(
+    ruta: Path,
+    clave: str,
+    grupo: str,
+    autor: str = "auditora",
+    nota: str = "",
+    fecha: str | None = None,
+) -> dict:
+    """Guarda una decisión por nomenclatura sin tocar las demás claves."""
+    decisiones = leer_decisiones_nomenclaturas(ruta)
+    clave = nomenclatura_clave(clave)
+    if not clave:
+        return decisiones
+    if grupo in ("", "ninguna"):
+        decisiones.pop(clave, None)
+    else:
+        decisiones[clave] = {
+            "grupo": grupo,
+            "autor": autor,
+            "fecha": fecha or dt.datetime.now().isoformat(timespec="seconds"),
+            "nota": nota,
+        }
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    temporal = ruta.with_name(ruta.name + ".tmp")
+    temporal.write_text(
+        json.dumps(decisiones, ensure_ascii=False, indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+    temporal.replace(ruta)
+    return decisiones
+
 
 
 # ``incompleto``: el ítem existe y corresponde, pero el texto que entregó el
@@ -1025,6 +1139,11 @@ class Verificador(tk.Tk):
         self._ocurrencias: dict[tuple[str, str | None], int] = {}
         self._por_id: dict[str, list[int]] = {}
         self._ids_referenciados: set[int] = set()
+        self._codigos_validos: set[str] = set()
+        self._ruta_nomenclaturas = (
+            Path.home() / ".fenix-academico" / NOMBRE_ARCHIVO_NOMENCLATURAS
+        )
+        self.nomenclaturas: dict = {}
         self.activo: dict | None = None
         self.observaciones: tk.Text | None = None
         self._encabezado_abierto = True
@@ -1683,6 +1802,8 @@ class Verificador(tk.Tk):
         self._ocurrencias = {}
         self._por_id = {}
         self._ids_referenciados.clear()
+        self._codigos_validos = set()
+        self.nomenclaturas = {}
         self.activo = None
         self._encabezado_abierto = True
         self._caja_encabezado = None
@@ -1957,6 +2078,17 @@ class Verificador(tk.Tk):
         fila["incompleto_auto"] = False
 
     def _estado_cita(self, indice: int, cita: dict) -> dict:
+        original = (cita.get("categoria") or "").strip()
+        clave = nomenclatura_clave(original)
+        decision = self.nomenclaturas.get(clave) or {}
+        grupo = str(decision.get("grupo") or "").strip()
+        if grupo == "ninguna":
+            grupo = ""
+        pertenece = normalizar_pertenece_a(cita.get("pertenece_a"))
+        if not pertenece:
+            pertenece = normalizar_pertenece_a(
+                (cita.get("alcance_nodo") or {}).get("codigo")
+            )
         estado = {
             "indice": indice,
             "cita": cita,
@@ -1964,19 +2096,29 @@ class Verificador(tk.Tk):
             "var_correcto": tk.BooleanVar(value=False),
             "var_incompleto": tk.BooleanVar(value=False),
             "var_falso": tk.BooleanVar(value=False),
-            "categoria": "",
-            "pertenece": (cita.get("alcance_nodo") or {}).get("codigo") or "",
+            "categoria": categoria_efectiva(original, grupo),
+            "categoria_original": original,
+            "categoria_agrupada": grupo,
+            "clave_nomenclatura": clave,
+            "pertenece": pertenece,
+            "pertenece_invalidos": [],
             "asociacion_incorrecta": False,
             "correcto": "",
             "nota": "",
             "revision": "individual",
             "filas": [],
             "incompleto_auto": False,
+            "sugerencia_oculta": False,
             "widget_editor": None,
             "widget_nota": None,
             "widget_categoria": None,
             "widget_pertenece": None,
+            "widget_pertenece_entry": None,
+            "widget_error_pertenece": None,
             "widget_asociacion": None,
+            "widget_grupo": None,
+            "widget_badge": None,
+            "widget_sugerencia": None,
         }
         self.estados_citas[indice] = estado
         self.filas_citas.append(estado)
@@ -2284,8 +2426,18 @@ class Verificador(tk.Tk):
         combo.set(estado["categoria"])
         combo.pack(side="left", padx=(6, 14))
         tk.Label(meta, text="pertenece a", bg=BG_ROW, fg=MUTED).pack(side="left")
-        var_pertenece = tk.StringVar(value=estado["pertenece"])
-        entrada = ttk.Entry(meta, textvariable=var_pertenece, width=10)
+        var_pertenece = tk.StringVar(
+            value=formatear_pertenece_a(estado["pertenece"])
+        )
+        entrada = tk.Entry(
+            meta,
+            textvariable=var_pertenece,
+            width=16,
+            bg="#ffffff",
+            fg=FG,
+            relief="solid",
+            bd=1,
+        )
         entrada.pack(side="left", padx=(6, 14))
         var_asociacion = tk.BooleanVar(value=estado["asociacion_incorrecta"])
         check_asociacion = tk.Checkbutton(
@@ -2295,6 +2447,113 @@ class Verificador(tk.Tk):
             bg=BG_ROW,
         )
         check_asociacion.pack(side="left")
+
+        error_pertenece = tk.Label(
+            cuerpo,
+            text="",
+            bg=BG_ROW,
+            fg="#a34a4a",
+            anchor="w",
+            font=("DejaVu Sans", 8),
+        )
+        error_pertenece.pack(fill="x", pady=(1, 0))
+
+        fila_sugerencia = tk.Frame(cuerpo, bg=BG_ROW)
+        fila_sugerencia.pack(fill="x", pady=(2, 0))
+        sugerido = cita.get("punto_sugerido")
+        if sugerido:
+            try:
+                afinidad = float(cita.get("afinidad") or 0)
+            except (TypeError, ValueError):
+                afinidad = 0.0
+            tk.Label(
+                fila_sugerencia,
+                text=(
+                    f"propuesta del parser: {sugerido} "
+                    f"(afinidad {afinidad:.2f}) · propuesta, no asignada"
+                ),
+                bg=BG_ROW,
+                fg="#4a6b8a",
+                anchor="w",
+                font=("DejaVu Sans", 8),
+            ).pack(side="left")
+            tk.Button(
+                fila_sugerencia,
+                text="usar",
+                font=("DejaVu Sans", 8),
+                relief="flat",
+                bg=BG_HUE,
+                fg=FG,
+                bd=0,
+                cursor="hand2",
+                command=lambda s=estado: self._usar_sugerencia(s),
+            ).pack(side="left", padx=(8, 4))
+            tk.Button(
+                fila_sugerencia,
+                text="descartar",
+                font=("DejaVu Sans", 8),
+                relief="flat",
+                bg=BG_ROW,
+                fg=MUTED,
+                bd=0,
+                cursor="hand2",
+                command=lambda s=estado: self._descartar_sugerencia(s),
+            ).pack(side="left")
+        else:
+            tk.Label(
+                fila_sugerencia,
+                text="sin propuesta de punto",
+                bg=BG_ROW,
+                fg=MUTED,
+                anchor="w",
+                font=("DejaVu Sans", 8),
+            ).pack(side="left")
+
+        fila_nomenclatura = None
+        combo_grupo = None
+        badge = None
+        if estado["categoria_original"] and not categoria_es_conocida(
+            estado["categoria_original"]
+        ):
+            fila_nomenclatura = tk.Frame(cuerpo, bg=BG_ROW)
+            fila_nomenclatura.pack(fill="x", pady=(2, 0))
+            tk.Label(
+                fila_nomenclatura,
+                text=f"categoría del parser: {estado['categoria_original']}",
+                bg=BG_ROW,
+                fg=MUTED,
+                anchor="w",
+                font=("DejaVu Sans", 8),
+            ).pack(side="left")
+            tk.Label(
+                fila_nomenclatura,
+                text=f"agrupar «{estado['clave_nomenclatura']}» con:",
+                bg=BG_ROW,
+                fg=MUTED,
+                anchor="w",
+                font=("DejaVu Sans", 8),
+            ).pack(side="left", padx=(10, 4))
+            combo_grupo = ttk.Combobox(
+                fila_nomenclatura,
+                values=OPCIONES_AGRUPACION,
+                state="readonly",
+                width=14,
+            )
+            combo_grupo.set(estado["categoria_agrupada"] or "ninguna")
+            combo_grupo.pack(side="left")
+            combo_grupo.bind(
+                "<<ComboboxSelected>>",
+                lambda _e, s=estado: self._cita_agrupacion_cambiada(s),
+            )
+            badge = tk.Label(
+                fila_nomenclatura,
+                text=self._texto_badge_nomenclatura(estado),
+                bg=BG_ROW,
+                fg="#4a6b8a",
+                anchor="w",
+                font=("DejaVu Sans", 8, "bold"),
+            )
+            badge.pack(side="left", padx=(10, 0))
 
         tk.Label(cuerpo, text="debería decir", bg=BG_ROW, fg=MUTED, anchor="w").pack(
             fill="x", pady=(4, 0)
@@ -2323,17 +2582,27 @@ class Verificador(tk.Tk):
         estado["widget_nota"] = nota
         estado["widget_categoria"] = combo
         estado["widget_pertenece"] = var_pertenece
+        estado["widget_pertenece_entry"] = entrada
+        estado["widget_error_pertenece"] = error_pertenece
         estado["widget_asociacion"] = var_asociacion
+        estado["widget_sugerencia"] = fila_sugerencia
+        estado["widget_grupo"] = combo_grupo
+        estado["widget_badge"] = badge
 
         combo.bind(
             "<<ComboboxSelected>>",
             lambda _e, s=estado: self._cita_categoria_cambiada(s),
         )
-        for evento in ("<KeyRelease>", "<<Paste>>", "<<Cut>>", "<FocusOut>"):
+        for evento in ("<KeyRelease>", "<<Paste>>", "<<Cut>>"):
             entrada.bind(
                 evento, lambda _e, s=estado: self._cita_pertenece_cambiada(s)
             )
             nota.bind(evento, lambda _e, s=estado: self._cita_nota_cambiada(s))
+        entrada.bind(
+            "<FocusOut>",
+            lambda _e, s=estado: self._cita_pertenece_normalizada(s),
+        )
+        nota.bind("<FocusOut>", lambda _e, s=estado: self._cita_nota_cambiada(s))
         check_asociacion.configure(
             command=lambda s=estado: self._cita_asociacion_cambiada(s)
         )
@@ -2345,6 +2614,7 @@ class Verificador(tk.Tk):
         for widget in (fila["frame"], cuerpo, cabecera_frame, cabecera_label):
             widget.bind("<Button-1>", lambda _e, f=fila: self._activar(f))
         self._enlazar_rueda(cuerpo)
+        self._marcar_pertenece(estado)
         self._aplicar_estado(fila)
 
     def _cita_editor_modificado(self, estado: dict) -> None:
@@ -2369,11 +2639,113 @@ class Verificador(tk.Tk):
         estado["categoria"] = combo.get()
         self.contar()
 
+    def _texto_badge_nomenclatura(self, estado: dict) -> str:
+        grupo = (estado.get("categoria_agrupada") or "").strip()
+        if grupo and grupo != "ninguna":
+            return f"{estado['clave_nomenclatura']} → {grupo}"
+        return ""
+
+    def _cita_agrupacion_cambiada(self, estado: dict) -> None:
+        combo = estado.get("widget_grupo")
+        if combo is None:
+            return
+        valor = combo.get()
+        grupo = "" if valor == "ninguna" else valor
+        clave = estado.get("clave_nomenclatura") or ""
+        if not clave:
+            return
+        self.nomenclaturas = guardar_decision_nomenclatura(
+            self._ruta_nomenclaturas, clave, grupo
+        )
+        for otro in self.estados_citas.values():
+            if otro.get("clave_nomenclatura") != clave:
+                continue
+            otro["categoria_agrupada"] = grupo
+            otro["categoria"] = categoria_efectiva(
+                otro.get("categoria_original"), grupo
+            )
+            if otro.get("widget_categoria") is not None:
+                otro["widget_categoria"].set(otro["categoria"])
+            if otro.get("widget_grupo") is not None:
+                otro["widget_grupo"].set(grupo or "ninguna")
+            if otro.get("widget_badge") is not None:
+                otro["widget_badge"].configure(
+                    text=self._texto_badge_nomenclatura(otro)
+                )
+        self.contar()
+        self.var_guardado.set(
+            f"agrupación guardada: {clave} → {grupo or 'ninguna'}"
+        )
+
+    def _usar_sugerencia(self, estado: dict) -> None:
+        codigo = str((estado.get("cita") or {}).get("punto_sugerido") or "").strip()
+        if not codigo:
+            return
+        codigos = list(estado["pertenece"])
+        if codigo not in codigos:
+            codigos.append(codigo)
+        estado["pertenece"] = codigos
+        variable = estado.get("widget_pertenece")
+        if variable is not None:
+            variable.set(formatear_pertenece_a(codigos))
+        self._marcar_pertenece(estado)
+        self.var_guardado.set(
+            f"propuesta copiada a pertenece a: {codigo} (revisá antes de guardar)"
+        )
+
+    def _descartar_sugerencia(self, estado: dict) -> None:
+        estado["sugerencia_oculta"] = True
+        widget = estado.get("widget_sugerencia")
+        if widget is not None:
+            widget.pack_forget()
+
     def _cita_pertenece_cambiada(self, estado: dict) -> None:
         variable = estado["widget_pertenece"]
         if variable is None:
             return
-        estado["pertenece"] = variable.get().strip()
+        estado["pertenece"] = normalizar_pertenece_a(variable.get())
+        self._marcar_pertenece(estado)
+
+    def _cita_pertenece_normalizada(self, estado: dict) -> None:
+        variable = estado.get("widget_pertenece")
+        if variable is None:
+            return
+        estado["pertenece"] = normalizar_pertenece_a(variable.get())
+        variable.set(formatear_pertenece_a(estado["pertenece"]))
+        self._marcar_pertenece(estado)
+
+    def _marcar_pertenece(self, estado: dict) -> list[str]:
+        invalidos = [
+            codigo
+            for codigo in estado.get("pertenece") or []
+            if codigo not in self._codigos_validos
+        ]
+        estado["pertenece_invalidos"] = invalidos
+        entrada = estado.get("widget_pertenece_entry")
+        if entrada is not None:
+            entrada.configure(
+                bg="#fdecea" if invalidos else "#ffffff",
+                fg="#8a1f1f" if invalidos else FG,
+            )
+        error = estado.get("widget_error_pertenece")
+        if error is not None:
+            error.configure(
+                text=(
+                    "código(s) inexistente(s): " + ", ".join(invalidos)
+                    if invalidos
+                    else ""
+                )
+            )
+        return invalidos
+
+    def _citas_con_pertenece_invalido(self) -> list[tuple[dict, list[str]]]:
+        malas: list[tuple[dict, list[str]]] = []
+        for estado in self.filas_citas:
+            self._sincronizar_cita(estado)
+            invalidos = self._marcar_pertenece(estado)
+            if invalidos:
+                malas.append((estado, invalidos))
+        return malas
 
     def _cita_asociacion_cambiada(self, estado: dict) -> None:
         variable = estado["widget_asociacion"]
@@ -2395,7 +2767,7 @@ class Verificador(tk.Tk):
         if combo is not None:
             estado["categoria"] = combo.get()
         if pertenece is not None:
-            estado["pertenece"] = pertenece.get().strip()
+            estado["pertenece"] = normalizar_pertenece_a(pertenece.get())
         if asociacion is not None:
             estado["asociacion_incorrecta"] = bool(asociacion.get())
 
@@ -2866,6 +3238,17 @@ class Verificador(tk.Tk):
         unidades = parsed.get("unidades") or []
         citas = parsed.get("citas") or []
         numeros = [str(i) for i in range(1, len(unidades) + 1)]
+        self.nomenclaturas = leer_decisiones_nomenclaturas(
+            self._ruta_nomenclaturas
+        )
+        self._codigos_validos = set()
+        for unidad in unidades:
+            self._codigos_validos.add(str(unidad.get("numero", "")))
+            for punto in unidad.get("puntos") or []:
+                self._codigos_validos.add(str(punto.get("codigo", "")))
+                for subpunto in punto.get("subpuntos") or []:
+                    self._codigos_validos.add(str(subpunto.get("codigo", "")))
+        self._codigos_validos.discard("")
         self._ocurrencias = {}
         self._por_id = {}
         for indice, cita in enumerate(citas):
@@ -3293,13 +3676,16 @@ class Verificador(tk.Tk):
         bibliografia = []
         for f in self.filas_citas:
             self._sincronizar_cita(f)
+            categoria = categoria_json(f["categoria"])
+            if categoria is None and f["categoria"] not in ("", "no es cita"):
+                categoria = f["categoria"].strip() or None
             item = {
                 "indice": f["indice"],
                 "cruda": f["cruda"],
                 "estado": self._estado_para_json(f),
                 "revision": f["revision"],
-                "categoria": categoria_json(f["categoria"]),
-                "pertenece_a": f["pertenece"],
+                "categoria": categoria,
+                "pertenece_a": list(f["pertenece"]),
                 "asociacion_incorrecta": bool(f["asociacion_incorrecta"]),
                 "correcto": f["correcto"],
                 "nota": f["nota"],
@@ -3326,6 +3712,25 @@ class Verificador(tk.Tk):
             self.var_guardado.set("No hay documento cargado para guardar.")
             return
         self._cancelar_avance()
+        malas = self._citas_con_pertenece_invalido()
+        if malas:
+            estado, invalidos = malas[0]
+            detalle = ", ".join(invalidos)
+            self.var_guardado.set(
+                f"No se guardó: código(s) inexistente(s) en pertenece a: {detalle}"
+            )
+            messagebox.showwarning(
+                "Fénix",
+                "Hay códigos que no existen en el documento: "
+                f"{detalle}.\n\nCorregí «pertenece a» antes de guardar.",
+            )
+            if estado["filas"]:
+                self._activar(estado["filas"][0])
+            entrada = estado.get("widget_pertenece_entry")
+            if entrada is not None:
+                entrada.focus_set()
+                entrada.selection_range(0, "end")
+            return
         destino = self._json_verificacion(self.documento) if self.documento else (
             Path.home() / "Desktop" / f"verificacion-{self.proyecto}.json"
         )
