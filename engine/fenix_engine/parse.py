@@ -18,7 +18,7 @@ from .segmentar import segmentar
 
 # Versión del parser. Cambiarla invalida todo caché: el verificador reprocesa
 # cuando ``work/parsed.json`` no tiene exactamente esta versión.
-PARSER_VERSION = "2026-12-11.1"
+PARSER_VERSION = "2026-12-12.1"
 
 # --------------------------------------------------------------------------- #
 # Normalización
@@ -744,6 +744,43 @@ def _separar_temas(texto: str) -> list[str]:
 
 PAGINAS_METADATOS = 3
 
+_TITULO_INTERNO = re.compile(
+    r"^\s*(?:programa\s+(?:de\s+estudio|de\s+examen|anal[ií]tico"
+    r"|de\s+la\s+asignatura|de\s+la\s+materia)"
+    r"|planificaci[oó]n\s+de\s+la\s+(?:asignatura|materia))\b",
+    re.IGNORECASE,
+)
+_CORTE_TITULO = re.compile(
+    r"^\s*(?:profesor(?:es)?|auxiliar(?:es)?|adscript(?:o|a|os|as)?"
+    r"|jefe\s+de|introducci[oó]n|objetivos?"
+    r"|contenidos?|bibliograf|fundamentaci|metodolog|evaluaci|r[eé]gimen"
+    r"|carga\s+horaria|horario|equipo|a[nñ]o)\b",
+    re.IGNORECASE,
+)
+
+
+def _extraer_titulo_interno(
+    lineas: list[str], portada: list[str], texto: str
+) -> str | None:
+    """Título tal como está escrito en la portada, sin inventar ni corregir."""
+    del portada, texto  # la búsqueda se hace sobre las líneas de portada
+    for indice, linea in enumerate(lineas):
+        if not _TITULO_INTERNO.match(linea):
+            continue
+        partes = [linea.strip()]
+        for siguiente in lineas[indice + 1 : indice + 4]:
+            if _CORTE_TITULO.match(siguiente):
+                break
+            partes.append(siguiente.strip())
+        titulo = partes[0]
+        for parte in partes[1:]:
+            if titulo.endswith("-"):
+                titulo = titulo.rstrip("-").rstrip() + " - " + parte
+            else:
+                titulo = titulo + " " + parte
+        return colapsar(titulo)
+    return None
+
 ROLES_EQUIPO = (
     "titular",
     "adjunto",
@@ -772,14 +809,27 @@ _STOP_ENTIDAD = {
     "los", "las", "esta", "este", "para", "por", "con", "se", "si", "asi", "todo",
     "todos", "sus", "que", "area", "nivel", "tipo", "dr", "dra", "lic", "ing",
     "mg", "ab", "prof", "profesor", "profesora", "esp", "arq",
+    # Rótulos que siguen al nombre en una portada: no son parte de la entidad.
+    "titular", "titulares", "adjunto", "adjunta", "adjuntos", "adjuntas",
+    "jefe", "jefa", "auxiliar", "auxiliares", "adscripto", "adscripta",
+    "adscriptos", "adscriptas", "catedra", "escuela", "instituto", "colegio",
 }
 _CONECTORES_ENTIDAD = {"de", "del", "la", "las", "los", "y", "e", "el"}
 
 _UNIVERSIDAD = re.compile(
-    r"(?i)\b(universidad\s+(?:nacional|cat[óo]lica|tecnol[óo]gica)\s+de\s+"
+    r"(?i)\b(universidad\s+(?:nacional|cat[óo]lica|tecnol[óo]gica)\s+de(?:l)?\s+"
     r"[^\n,;.:()–—|]{2,80})"
 )
 _FACULTAD = re.compile(r"(?i)\b(facultad\s+de\s+[^\n,;.:()–—|]{2,80})")
+
+# Acrónimo institucional escrito en la portada: se devuelve tal cual, nunca se
+# expande.  Solo se usa cuando no figura el nombre completo.
+_ACRONIMO = re.compile(r"(?<![\wÁÉÍÓÚÑ])([A-ZÁÉÍÓÚÑ]{3,10})(?![\wÁÉÍÓÚÑ])")
+_VOCALES = set("AEIOUÁÉÍÓÚ")
+_CONTEXTO_INSTITUCIONAL = re.compile(
+    r"(?i)universidad|facultad|instituto|escuela|departamento|consejo"
+    r"|institucional|secretar|rectorado|decano"
+)
 
 _DEPARTAMENTO = re.compile(r"(?i)^departamento\s*:?\s*(?:de\s+)?(.+)$")
 _CARRERA = re.compile(r"(?i)^carreras?(?:\s*/\s*plan)?\s*:\s*(.*)$")
@@ -808,6 +858,34 @@ _PROGRAMA_ASIGNATURA = re.compile(
 _PROGRAMA_DE = re.compile(r"(?i)^programa\s+de\s+(?!estudio)(.+)$")
 _PROGRAMA_SOLO = re.compile(r"(?i)^programa\s+de\s*:?\s*$")
 _DE_LA_ASIGNATURA = re.compile(r"(?i)^de\s+la\s+asignatura\s*:?\s*$")
+
+# Un rótulo solo no es el nombre de la materia ("CÁTEDRA", "PROGRAMA"...).
+_ETIQUETAS_ASIGNATURA = {
+    "catedra", "materia", "asignatura", "programa", "area", "orientacion",
+    "departamento", "carrera", "plan",
+}
+# Rótulos que, después del nombre, abren el bloque administrativo de la portada.
+_ROTULO_ASIGNATURA = re.compile(
+    r"(?i)\s+(?=(?:profesor(?:a|es)?|titular(?:es)?|adjunt[oa]s?"
+    r"|jefe|jefa|auxiliar(?:es)?|adscript[oa]s?|a[ñn]o|plan|c[áa]tedra"
+    r"|materia|asignatura)\b)"
+)
+_ORDINAL_CUATRIMESTRE = re.compile(
+    r"(?i)\s+-\s+(?=(?:\d|[ivx]{1,4}\b|primer|segundo|tercer|cuarto|quinto"
+    r"|sexto|s[ée]ptimo|octavo|noveno|d[ée]cimo)\b)"
+)
+
+# Fallback del título: una línea corta de portada que no es encabezado ni rótulo.
+_ENCABEZADO_INSTITUCIONAL = re.compile(
+    r"(?i)\b(?:universidad|facultad|escuela|instituto|departamento|colegio"
+    r"|rectorado|decano|consejo|secretar[íi]a)\b"
+)
+_SECCION_PORTADA = re.compile(
+    r"(?i)^(?:fundamentaci[óo]n|objetiv|contenid|bibliograf|metodolog|evaluaci"
+    r"|programa|planificaci|r[ée]gimen|carga|horario|equipo|a[ñn]o|plan\b"
+    r"|modalidad|orientaci[óo]n|[áa]rea|correlativ|presentaci[óo]n"
+    r"|introducci[óo]n|unidad)"
+)
 
 _CATEDRA = re.compile(
     r"(?i)\bc[áa]tedra\s*(?:n[º°o]\.?\s*)?:?\s*(\d{1,3}|[ivx]{1,4})\b"
@@ -904,15 +982,51 @@ def _nombre_entidad(candidato: str, maximo: int = 8) -> str | None:
     for token in tokens[:maximo]:
         if nombre and normalizar(token) in _STOP_ENTIDAD:
             break
+        # "P1-" pierde el dígito al tokenizar y queda una "P" suelta: es un
+        # código de página, no la inicial de un nombre.  Los conectores de una
+        # letra ("y", "e") sí siguen siendo parte del nombre.
+        if nombre and len(token) == 1 and normalizar(token) not in _CONECTORES_ENTIDAD:
+            break
         nombre.append(token)
     while nombre and normalizar(nombre[-1]) in _CONECTORES_ENTIDAD:
         nombre.pop()
     return _limpiar_valor(" ".join(nombre))
 
 
-def _buscar_entidad(texto: str, patron: re.Pattern[str], maximo: int = 8) -> str | None:
+def _buscar_entidad(
+    texto: str,
+    patron: re.Pattern[str],
+    maximo: int = 8,
+    lineas: list[str] | None = None,
+) -> str | None:
+    """Entidad de la portada, con la grafía más frecuente para ese mismo nombre.
+
+    No elige otra entidad: fija la primera y, entre sus variantes de
+    mayúsculas/minúsculas, prefiere la que más aparece.  Si hay empate, la
+    primera, para no alterar lo ya escrito.
+    """
     encontrado = patron.search(texto)
-    return _nombre_entidad(encontrado.group(1), maximo) if encontrado else None
+    if not encontrado:
+        return None
+    base = _nombre_entidad(encontrado.group(1), maximo)
+    if not base or not lineas:
+        return base
+    objetivo = normalizar(base)
+    variantes: list[str] = []
+    conteo: dict[str, int] = {}
+    # Se cuenta línea por línea: el grupo del regex es amplio y, si se corre
+    # sobre el texto unido, puede tragarse la aparición de la línea siguiente.
+    for linea in lineas:
+        for aparicion in patron.finditer(linea):
+            nombre = _nombre_entidad(aparicion.group(1), maximo)
+            if not nombre or normalizar(nombre) != objetivo:
+                continue
+            if nombre not in variantes:
+                variantes.append(nombre)
+            conteo[nombre] = conteo.get(nombre, 0) + 1
+    if not variantes:
+        return base
+    return max(variantes, key=lambda v: (conteo[v], -variantes.index(v)))
 
 
 def _extraer_departamento(lineas: list[str]) -> str | None:
@@ -982,8 +1096,16 @@ def _extraer_plan(lineas: list[str], texto: str) -> str | None:
 def _limpiar_asignatura(valor: str) -> str | None:
     valor = re.sub(r"(?i)^de\s+la\s+asignatura\s+", "", valor)
     valor = re.sub(r"(?i)\s+plan\s+\d{4}\b.*$", "", valor)
+    # "Alimentos y Alimentación / 5to año (1er cuatrimestre)": el año y el
+    # cuatrimestre no son parte del nombre de la materia.
+    valor = re.split(r"\s*/\s*|\s*\(\s*", valor)[0]
+    valor = _ORDINAL_CUATRIMESTRE.split(valor)[0]
+    valor = _ROTULO_ASIGNATURA.split(valor, maxsplit=1)[0]
     valor = re.split(r",|\s+[–—]\s+|\s+-\s+", valor)[0]
-    return _limpiar_valor(valor)
+    limpio = _limpiar_valor(valor)
+    if limpio and normalizar(limpio) in _ETIQUETAS_ASIGNATURA:
+        return None
+    return limpio
 
 
 def _es_etiqueta_metadato(linea: str) -> bool:
@@ -996,6 +1118,7 @@ def _es_etiqueta_metadato(linea: str) -> bool:
         or _ANIO_LABEL.match(linea)
         or _FECHA_LABEL.match(linea)
         or _DEPARTAMENTO.match(linea)
+        or _CORTE_TITULO.match(linea)
     ):
         return True
     return bool(
@@ -1008,14 +1131,68 @@ def _es_etiqueta_metadato(linea: str) -> bool:
     )
 
 
-def _extraer_asignatura(lineas: list[str], texto: str) -> str | None:
+_ROMANO = re.compile(r"^[IVXLCDM]+$")
+
+
+def _capitalizar_titulo(texto: str) -> str:
+    """Un título de portada todo en mayúsculas pasa a tipo título.
+
+    Solo cambia la caja: no agrega, quita ni corrige palabras.
+    """
+    if not texto.isupper():
+        return texto
+    partes: list[str] = []
+    for indice, palabra in enumerate(texto.split()):
+        if len(palabra) > 1 and _ROMANO.fullmatch(palabra):
+            partes.append(palabra)
+        elif indice > 0 and normalizar(palabra) in _CONECTORES_ENTIDAD:
+            partes.append(palabra.lower())
+        else:
+            partes.append(palabra[:1].upper() + palabra[1:].lower())
+    return " ".join(partes)
+
+
+def _titulo_asignatura_portada(portada: list[str]) -> str | None:
+    """Título de la materia cuando la portada no trae rótulo.
+
+    Sirve para documentos que solo escriben el nombre arriba (p. ej. una línea
+    en mayúsculas), sin "Asignatura:" ni "Programa de:".  Se descartan los
+    encabezados institucionales, los rótulos y las secciones.
+    """
+    for linea in portada[:12]:
+        limpio = linea.strip()
+        palabras = limpio.split()
+        if not (1 <= len(palabras) <= 8) or len(limpio) > 80:
+            continue
+        if ":" in limpio or re.search(r"\d", limpio) or limpio.endswith("."):
+            continue
+        if limpio.startswith(("-", "–", "—", "•", "*", "·")):
+            continue
+        if _es_etiqueta_metadato(limpio):
+            continue
+        if _ENCABEZADO_INSTITUCIONAL.search(limpio):
+            continue
+        if _SECCION_PORTADA.match(limpio):
+            continue
+        if not re.match(r"[A-ZÁÉÍÓÚÑ]", limpio):
+            continue
+        limpio = _limpiar_valor(limpio)
+        return _capitalizar_titulo(limpio) if limpio else None
+    return None
+
+
+def _extraer_asignatura(
+    lineas: list[str], texto: str, portada: list[str] | None = None
+) -> str | None:
     for indice, linea in enumerate(lineas):
         m = _ASIGNATURA.match(linea) or _MATERIA.match(linea)
         if not m:
             continue
         valor = m.group(1).strip()
         if valor:
-            return _limpiar_asignatura(valor)
+            limpio = _limpiar_asignatura(valor)
+            if limpio:
+                return limpio
         partes: list[str] = []
         for siguiente in lineas[indice + 1 : indice + 3]:
             if _es_etiqueta_metadato(siguiente):
@@ -1026,11 +1203,15 @@ def _extraer_asignatura(lineas: list[str], texto: str) -> str | None:
             if siguiente.endswith("."):
                 break
         if partes:
-            return _limpiar_asignatura(" ".join(partes))
+            limpio = _limpiar_asignatura(" ".join(partes))
+            if limpio:
+                return limpio
     for indice, linea in enumerate(lineas):
         m = _PROGRAMA_ASIGNATURA.match(linea)
         if m:
-            return _limpiar_asignatura(m.group(1))
+            limpio = _limpiar_asignatura(m.group(1))
+            if limpio:
+                return limpio
         if _PROGRAMA_SOLO.match(linea) or _DE_LA_ASIGNATURA.match(linea):
             partes = []
             for siguiente in lineas[indice + 1 : indice + 3]:
@@ -1040,17 +1221,26 @@ def _extraer_asignatura(lineas: list[str], texto: str) -> str | None:
                 if siguiente.endswith("."):
                     break
             if partes:
-                return _limpiar_asignatura(" ".join(partes))
+                limpio = _limpiar_asignatura(" ".join(partes))
+                if limpio:
+                    return limpio
         m = _PROGRAMA_DE.match(linea)
         if m:
-            return _limpiar_asignatura(m.group(1))
+            # "PROGRAMA DE CÁTEDRA" es el título del documento, no la materia.
+            limpio = _limpiar_asignatura(m.group(1))
+            if limpio:
+                return limpio
     m = _ASIGNATURA_ENTRE_COMILLAS.search(texto)
     if m:
-        return _limpiar_valor(m.group(1))
+        limpio = _limpiar_valor(m.group(1))
+        if limpio:
+            return limpio
     m = _ASIGNATURA_PROSA.search(texto)
     if m:
-        return _limpiar_asignatura(m.group(1))
-    return None
+        limpio = _limpiar_asignatura(m.group(1))
+        if limpio:
+            return limpio
+    return _titulo_asignatura_portada(portada or lineas)
 
 
 def _extraer_catedra(texto: str) -> str | None:
@@ -1248,6 +1438,78 @@ def _extraer_equipo(lineas: list[str]) -> list[dict]:
     return equipo
 
 
+def _solo_mayusculas(token: str, texto: str) -> bool:
+    """El token aparece siempre en mayúsculas: es sigla, no una palabra."""
+    apariciones = re.findall(
+        rf"(?i)(?<![\wÁÉÍÓÚÑ]){re.escape(token)}(?![\wÁÉÍÓÚÑ])", texto
+    )
+    return bool(apariciones) and all(a == token for a in apariciones)
+
+
+def _acronimo_institucional(paginas: list[dict]) -> str | None:
+    """Sigla institucional de la portada, tal como está escrita.
+
+    Solo cuando no hay nombre completo.  Se exige contexto institucional en la
+    línea, que la sigla no esté entre paréntesis (las siglas de programas viven
+    ahí), que no sea una palabra (pocas vocales y siempre en mayúsculas) y que
+    no esté pegada a un código.  Si hay más de una candidata, no se elige.
+    """
+    completo = " ".join(str(pagina.get("texto") or "") for pagina in paginas)
+    candidatos: list[str] = []
+    for linea in _lineas_metadatos(paginas, 1):
+        if not _CONTEXTO_INSTITUCIONAL.search(linea):
+            continue
+        for encontrado in _ACRONIMO.finditer(linea):
+            token = encontrado.group(1)
+            if sum(caracter in _VOCALES for caracter in token) > 2:
+                continue
+            antes = linea[: encontrado.start()].rstrip()[-1:]
+            despues = linea[encontrado.end() :].lstrip()[:1]
+            if antes == "(" and despues == ")":
+                continue
+            if antes.isdigit() or despues.isdigit():
+                continue
+            if (antes and antes in "-/") or (despues and despues in "-/"):
+                continue
+            if not _solo_mayusculas(token, completo):
+                continue
+            if token not in candidatos:
+                candidatos.append(token)
+    return candidatos[0] if len(candidatos) == 1 else None
+
+
+def _extraer_universidad(
+    paginas: list[dict], texto: str, lineas: list[str]
+) -> str | None:
+    nombre = _buscar_entidad(texto, _UNIVERSIDAD, lineas=lineas)
+    return nombre or _acronimo_institucional(paginas)
+
+
+def _extraer_facultad(
+    paginas: list[dict],
+    texto: str,
+    universidad: str | None,
+    lineas: list[str],
+) -> str | None:
+    """Facultad de la portada; si solo hay sigla, busca una mención única.
+
+    Cuando la portada no nombra la institución (solo la sigla), puede que el
+    encabezado de facultad tampoco esté en las primeras páginas.  En ese caso
+    se acepta una única mención en todo el documento: si hay varias, es
+    ambiguo y se deja en None (no se elige por conveniencia).
+    """
+    encontrada = _buscar_entidad(texto, _FACULTAD, lineas=lineas)
+    if encontrada:
+        return encontrada
+    if not universidad or _buscar_entidad(texto, _UNIVERSIDAD, lineas=lineas):
+        return None
+    completo = colapsar(" ".join(str(pagina.get("texto") or "") for pagina in paginas))
+    menciones = list(_FACULTAD.finditer(completo))
+    if len(menciones) != 1:
+        return None
+    return _nombre_entidad(menciones[0].group(1))
+
+
 def extraer_metadatos(
     paginas: list[dict], limite: int = PAGINAS_METADATOS
 ) -> dict:
@@ -1256,13 +1518,15 @@ def extraer_metadatos(
     portada = _lineas_metadatos(paginas, 1)
     texto = " ".join(lineas)
     vigencia, vigencia_origen = _extraer_vigencia(lineas, portada)
+    universidad = _extraer_universidad(paginas, texto, lineas)
     return {
-        "universidad": _buscar_entidad(texto, _UNIVERSIDAD),
-        "facultad": _buscar_entidad(texto, _FACULTAD),
+        "universidad": universidad,
+        "facultad": _extraer_facultad(paginas, texto, universidad, lineas),
         "departamento": _extraer_departamento(lineas),
         "carrera": _extraer_carrera(lineas, texto),
         "plan_estudios": _extraer_plan(lineas, texto),
-        "asignatura": _extraer_asignatura(lineas, texto),
+        "asignatura": _extraer_asignatura(lineas, texto, portada),
+        "titulo_interno": _extraer_titulo_interno(lineas, portada, texto),
         "catedra": _extraer_catedra(texto),
         "anio_documento": _extraer_anio(lineas, texto),
         "regimen": _extraer_regimen(lineas, texto),

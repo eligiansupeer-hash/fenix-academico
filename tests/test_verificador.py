@@ -10,11 +10,15 @@ from verificador import (  # noqa: E402
     cache_parser_vigente,
     categoria_json,
     categoria_ui,
+    coincidencias_documento,
     construir_salida,
     contadores,
     estado_verificacion,
+    etiqueta_encabezado,
     indice_busqueda,
     indice_documento,
+    metadatos_para_panel,
+    nombre_titulo_coinciden,
     normalizar_busqueda,
     normalizar_consulta,
     normalizar_panel,
@@ -398,4 +402,132 @@ def test_cache_parser_vigente_exige_la_version_exacta(tmp_path):
     assert cache_parser_vigente(tmp_path) is False
     parsed.unlink()
     assert cache_parser_vigente(tmp_path) is False
+
+
+def test_metadatos_para_panel_conserva_nombre_y_titulo_sin_reconciliar():
+    datos = metadatos_para_panel(
+        {"universidad": None, "titulo_interno": "PROGRAMA DE DERECHO CIVIL I"},
+        "foto-renombrada-2020.pdf",
+    )
+    assert datos["nombre_archivo"] == "foto-renombrada-2020.pdf"
+    assert datos["titulo_interno"] == "PROGRAMA DE DERECHO CIVIL I"
+    assert datos["universidad"] is None
+    assert not nombre_titulo_coinciden(
+        datos["nombre_archivo"], datos["titulo_interno"]
+    )
+    assert nombre_titulo_coinciden(
+        "derecho-civil-i.pdf", "PROGRAMA DE DERECHO CIVIL I"
+    )
+
+
+def test_encabezado_no_hardcodea_claves_nuevas():
+    datos = metadatos_para_panel(
+        {"modalidad": "presencial", "equipo": []}, "archivo.pdf"
+    )
+    assert datos["modalidad"] == "presencial"
+    assert etiqueta_encabezado("modalidad") == "modalidad"
+    assert etiqueta_encabezado("carga_horaria") == "carga horaria"
+
+
+def test_contadores_incluyen_el_encabezado_en_el_porcentaje_global():
+    encabezado = {
+        "universidad": {
+            "valor": "UNLP",
+            "estado": "correcto",
+            "correcto": "",
+            "nota": "",
+        },
+        "carrera": {
+            "valor": None,
+            "estado": "incompleto",
+            "correcto": "Abogacía",
+            "nota": "",
+        },
+        "equipo": {
+            "0": {
+                "valor": {"rol": "titular", "nombre": "A"},
+                "estado": "falso",
+                "correcto": "",
+                "nota": "",
+            },
+            "1": {
+                "valor": {"rol": "adjunto", "nombre": "B"},
+                "estado": "sin_revisar",
+                "correcto": "",
+                "nota": "",
+            },
+        },
+        "citas_rechazadas": {
+            "0": {
+                "valor": {"cruda": "x", "motivo": "no_es_cita"},
+                "estado": "correcto",
+                "correcto": "",
+                "nota": "",
+            }
+        },
+        "calidad": {
+            "valor": {"nivel": "ok", "motivos": []},
+            "estado": "sin_revisar",
+            "correcto": "",
+            "nota": "",
+        },
+    }
+    resumen = contadores([], [], [], encabezado)
+    assert resumen["metadatos"] == 6
+    assert resumen["metadatos_correctos"] == 2
+    assert resumen["metadatos_incompletos"] == 1
+    assert resumen["metadatos_falsos"] == 1
+    assert resumen["metadatos_sin_revisar"] == 2
+    assert resumen["revisado_pct"] == 67
+
+
+def test_construir_salida_incluye_el_bloque_encabezado():
+    encabezado = {
+        "nombre_archivo": {
+            "valor": "archivo-raro.pdf",
+            "estado": "correcto",
+            "correcto": "",
+            "nota": "",
+        }
+    }
+    datos = construir_salida(
+        "archivo-raro.pdf",
+        "demo",
+        [],
+        [],
+        [],
+        "",
+        generado="2026-12-12T00:00:00-03:00",
+        encabezado=encabezado,
+    )
+    assert datos["encabezado"] == encabezado
+    assert datos["contadores"]["metadatos"] == 1
+    assert datos["contadores"]["revisado_pct"] == 100
+
+
+def test_busqueda_encuentra_url_cortada_por_salto_de_linea():
+    panel = normalizar_panel(
+        "VILLAVERDE María Silvia, pagina web.-\n"
+        " http://www.villaverde.com.ar/es/novedades/procesos-de-capacidad-en-"
+        "sustituci-n-de-la-insania-cur\n"
+        "atela/\n"
+    )
+    cita = (
+        "VILLAVERDE María Silvia, pagina web.- "
+        "http://www.villaverde.com.ar/es/novedades/procesos-de-capacidad-en-"
+        "sustituci-n-de-la-insania-curatela/"
+    )
+    tramos = coincidencias_documento(panel, cita)
+    assert len(tramos) == 1
+    inicio, fin = tramos[0]
+    tramo = panel[inicio:fin]
+    assert tramo.startswith("VILLAVERDE")
+    assert tramo.endswith("cur\natela/")
+    assert tramo.count("\n") == 2
+
+
+def test_busqueda_sigue_encontrando_frases_con_espacios():
+    panel = normalizar_panel("El Código Civil y Comercial de la Nación.\n")
+    assert len(coincidencias_documento(panel, "Código Civil")) == 1
+    assert coincidencias_documento(panel, "Código\nCivil") == [(3, 15)]
 

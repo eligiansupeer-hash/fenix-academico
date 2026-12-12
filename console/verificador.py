@@ -226,14 +226,135 @@ def _resumen_estados(filas: list[dict], booleano: str) -> tuple[int, int, int, i
     return total, correctos, incompletos, falsos, sin_revisar
 
 
-def contadores(unidades: list[dict], puntos: list[dict], bibliografia: list[dict]) -> dict:
+# Etiquetas legibles del encabezado. Las claves son las del contrato del
+# parser; si mañana aparece una clave nueva, se muestra con su nombre y esta
+# tabla no hay que tocarla.
+ETIQUETAS_ENCABEZADO = {
+    "tipo_documento": "tipo",
+    "estilo_jerarquia": "contenedor",
+    "fuente_rectora": "fuente rectora",
+    "parser_version": "versión del parser",
+    "nombre_archivo": "nombre del archivo",
+    "titulo_interno": "título interno",
+    "universidad": "universidad",
+    "facultad": "facultad",
+    "departamento": "departamento",
+    "carrera": "carrera",
+    "plan_estudios": "plan de estudios",
+    "asignatura": "asignatura",
+    "catedra": "cátedra",
+    "anio_documento": "año del documento",
+    "regimen": "régimen",
+    "carga_horaria": "carga horaria",
+    "equipo": "equipo",
+    "vigencia_declarada": "vigencia declarada",
+    "vigencia_origen": "origen de la vigencia",
+    "calidad": "calidad",
+    "citas_rechazadas": "citas rechazadas",
+    "faltan_integrantes": "faltan integrantes",
+}
+
+
+def etiqueta_encabezado(clave: str) -> str:
+    """Etiqueta legible; una clave nueva cae a su nombre con espacios."""
+    return ETIQUETAS_ENCABEZADO.get(clave, clave.replace("_", " "))
+
+
+def metadatos_para_panel(metadatos: dict | None, nombre_archivo: str) -> dict:
+    """El nombre del archivo lo pone la consola, tal cual; el resto el parser.
+
+    ``titulo_interno`` viene del texto. Nunca se deriva uno del otro.
+    """
+    datos: dict = {
+        "nombre_archivo": nombre_archivo,
+        "titulo_interno": (metadatos or {}).get("titulo_interno"),
+    }
+    for clave, valor in (metadatos or {}).items():
+        if clave in ("nombre_archivo", "titulo_interno"):
+            continue
+        datos[clave] = valor
+    return datos
+
+
+def nombre_titulo_coinciden(nombre_archivo: str | None, titulo_interno: str | None) -> bool:
+    """Comparación laxa para el aviso ``externo ≠ interno``.
+
+    No reconcilia nada: solo decide si vale la pena avisar que el archivo
+    externo y el título interno no comparten las palabras significativas.
+    """
+    if not (nombre_archivo or "").strip() or not (titulo_interno or "").strip():
+        return True
+    ignorar = {
+        "pdf", "docx", "odt", "programa", "de", "del", "la", "el", "los", "las",
+        "y", "para", "con",
+    }
+    tokens_nombre = {
+        token
+        for token in re.findall(
+            r"[a-z0-9]+", normalizar_busqueda(Path(nombre_archivo).stem)
+        )
+        if len(token) >= 2 and token not in ignorar
+    }
+    if not tokens_nombre:
+        return True
+    tokens_titulo = set(re.findall(r"[a-z0-9]+", normalizar_busqueda(titulo_interno)))
+    return tokens_nombre <= tokens_titulo
+
+
+def _entradas_encabezado(encabezado: dict | None) -> list[dict]:
+    """Entradas firmables de un bloque ``encabezado`` del JSON."""
+    if not isinstance(encabezado, dict):
+        return []
+    entradas: list[dict] = []
+    for dato in encabezado.values():
+        if not isinstance(dato, dict):
+            continue
+        if "estado" in dato:
+            entradas.append(dato)
+            continue
+        # Contenedores por índice: equipo, citas_rechazadas.
+        for sub in dato.values():
+            if isinstance(sub, dict) and "estado" in sub:
+                entradas.append(sub)
+    return entradas
+
+
+def _resumen_encabezado(encabezado: dict | None) -> tuple[int, int, int, int, int]:
+    entradas = _entradas_encabezado(encabezado)
+    estados = [
+        estado_verificacion(
+            dato.get("estado"), dato.get("correcto") or "", dato.get("nota") or ""
+        )
+        for dato in entradas
+    ]
+    return (
+        len(estados),
+        estados.count("correcto"),
+        estados.count("incompleto"),
+        estados.count("falso"),
+        estados.count("sin_revisar"),
+    )
+
+
+def contadores(
+    unidades: list[dict],
+    puntos: list[dict],
+    bibliografia: list[dict],
+    encabezado: dict | None = None,
+) -> dict:
     """Cuenta el estado actual. Función pura: la usa la UI y los tests."""
     tu, cu, iu, fu, su = _resumen_estados(unidades, "es_unidad")
     tp, cp, ip, fp, sp = _resumen_estados(puntos, "es_punto")
     tc, cc, ic, fc, sc = _resumen_estados(bibliografia, "es_cita")
-    revisados = cu + iu + fu + cp + ip + fp + cc + ic + fc
-    total = tu + tp + tc
+    tm, cm, im, fm, sm = _resumen_encabezado(encabezado)
+    revisados = cu + iu + fu + cp + ip + fp + cc + ic + fc + cm + im + fm
+    total = tu + tp + tc + tm
     return {
+        "metadatos": tm,
+        "metadatos_correctos": cm,
+        "metadatos_incompletos": im,
+        "metadatos_falsos": fm,
+        "metadatos_sin_revisar": sm,
         "unidades": tu,
         "unidades_correctas": cu,
         "unidades_incompletas": iu,
@@ -271,16 +392,18 @@ def construir_salida(
     bibliografia: list[dict],
     observaciones: str,
     generado: str | None = None,
+    encabezado: dict | None = None,
 ) -> dict:
     """Arma el JSON de verificación con el esquema fijo. No toca la UI."""
     return {
         "documento": documento,
         "proyecto": proyecto,
         "generado": generado or dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "encabezado": encabezado or {},
         "unidades": unidades,
         "puntos": puntos,
         "bibliografia": bibliografia,
-        "contadores": contadores(unidades, puntos, bibliografia),
+        "contadores": contadores(unidades, puntos, bibliografia, encabezado),
         "observaciones": observaciones,
     }
 
@@ -340,6 +463,32 @@ def normalizar_consulta(texto: str) -> str:
     return re.sub(r"\s+", " ", normalizar_busqueda(texto)).strip()
 
 
+def indice_busqueda_flexible(texto: str) -> tuple[str, list[int], set[int]]:
+    """Normaliza y colapsa espacios, marcando los que vienen de un salto.
+
+    El conjunto ``saltos`` contiene las posiciones del texto normalizado que
+    corresponden a un salto de línea. Un salto de línea dentro de una palabra
+    (una URL cortada por el ancho de página) se puede omitir al comparar; un
+    espacio normal, no.
+    """
+    piezas: list[str] = []
+    mapa: list[int] = []
+    saltos: set[int] = set()
+    for posicion, caracter in enumerate(texto):
+        for normal in normalizar_busqueda(caracter):
+            if normal.isspace():
+                if piezas and piezas[-1] == " ":
+                    if normal in ("\n", "\r") or caracter in ("\n", "\r"):
+                        saltos.add(len(piezas) - 1)
+                    continue
+                normal = " "
+                if normal in ("\n", "\r") or caracter in ("\n", "\r"):
+                    saltos.add(len(piezas))
+            piezas.append(normal)
+            mapa.append(posicion)
+    return "".join(piezas), mapa, saltos
+
+
 def indice_busqueda(texto: str, colapsar_espacios: bool = False) -> tuple[str, list[int]]:
     """Texto normalizado + mapa de cada posición normalizada al carácter original.
 
@@ -349,17 +498,76 @@ def indice_busqueda(texto: str, colapsar_espacios: bool = False) -> tuple[str, l
     Con ``colapsar_espacios`` cualquier racha de espacios, tabuladores o
     saltos de línea ocupa un solo espacio en el texto normalizado.
     """
+    if colapsar_espacios:
+        normal, mapa, _saltos = indice_busqueda_flexible(texto)
+        return normal, mapa
     piezas: list[str] = []
     mapa: list[int] = []
     for posicion, caracter in enumerate(texto):
         for normal in normalizar_busqueda(caracter):
-            if colapsar_espacios and normal.isspace():
-                if piezas and piezas[-1] == " ":
-                    continue
-                normal = " "
             piezas.append(normal)
             mapa.append(posicion)
     return "".join(piezas), mapa
+
+
+def _buscar_flexible(
+    texto: str, consulta: str, saltos: set[int]
+) -> list[tuple[int, int]]:
+    """Posiciones (inicio, fin) de la consulta en el texto normalizado.
+
+    Un salto de línea dentro de una palabra se puede omitir; un espacio común
+    es un separador real. La consulta ya viene normalizada y sin extremos.
+    """
+    if not consulta:
+        return []
+    resultados: list[tuple[int, int]] = []
+    posicion = 0
+    while posicion < len(texto):
+        if texto[posicion] != consulta[0]:
+            posicion += 1
+            continue
+        indice_texto = posicion
+        indice_consulta = 0
+        while indice_consulta < len(consulta) and indice_texto < len(texto):
+            if consulta[indice_consulta] == " ":
+                if texto[indice_texto] != " ":
+                    break
+                indice_consulta += 1
+                indice_texto += 1
+                continue
+            if texto[indice_texto] == " ":
+                if indice_texto in saltos:
+                    indice_texto += 1
+                    continue
+                break
+            if texto[indice_texto] != consulta[indice_consulta]:
+                break
+            indice_consulta += 1
+            indice_texto += 1
+        if indice_consulta == len(consulta):
+            resultados.append((posicion, indice_texto))
+            posicion = indice_texto
+        else:
+            posicion += 1
+    return resultados
+
+
+def coincidencias_documento(
+    texto_panel: str, consulta: str
+) -> list[tuple[int, int]]:
+    """Tramos del panel que corresponden a la consulta (caracteres originales).
+
+    ``texto_panel`` es el texto ya pasado por ``normalizar_panel``. Devuelve
+    pares de offsets del texto original, desde la primera hasta la última letra.
+    """
+    normal, mapa, saltos = indice_busqueda_flexible(texto_panel)
+    normalizada = normalizar_consulta(consulta)
+    if not normalizada:
+        return []
+    return [
+        (mapa[inicio], mapa[fin - 1] + 1)
+        for inicio, fin in _buscar_flexible(normal, normalizada, saltos)
+    ]
 
 
 def pagina_en(offset: int, separadores: list[tuple[int, int]]) -> int | None:
@@ -477,6 +685,7 @@ class Verificador(tk.Tk):
         self.filas_unidades: list[dict] = []
         self.filas_puntos: list[dict] = []
         self.filas_citas: list[dict] = []
+        self.filas_encabezado: list[dict] = []
         self.estados_citas: dict[int, dict] = {}
         self._ocurrencias: dict[tuple[str, str | None], int] = {}
         self._por_id: dict[str, list[int]] = {}
@@ -484,6 +693,10 @@ class Verificador(tk.Tk):
         self.activo: dict | None = None
         self.cita_activa: dict | None = None
         self.observaciones: tk.Text | None = None
+        self._encabezado_abierto = True
+        self._caja_encabezado: tk.Frame | None = None
+        self._cabecera_encabezado: tk.Frame | None = None
+        self._boton_encabezado: tk.Button | None = None
 
         self.coincidencias: list[tuple[str, str, int]] = []
         self.indice_activo = -1
@@ -491,11 +704,14 @@ class Verificador(tk.Tk):
         self._texto_panel = ""
         self._texto_busqueda = ""
         self._mapa_busqueda: list[int] = []
+        self._saltos_busqueda: set[int] = set()
         self._separadores: list[tuple[int, int]] = []
 
         self.var_unidades = tk.StringVar(value="")
         self.var_puntos = tk.StringVar(value="")
         self.var_citas = tk.StringVar(value="")
+        self.var_metadatos = tk.StringVar(value="")
+        self.var_encabezado_resumen = tk.StringVar(value="")
         self.var_revisado = tk.StringVar(value="")
         self.var_citas_sin_categoria = tk.StringVar(value="")
         self.var_guardado = tk.StringVar(value="")
@@ -548,7 +764,7 @@ class Verificador(tk.Tk):
 
         contadores = ttk.Frame(barra)
         contadores.grid(row=0, column=0, sticky="w")
-        for variable in (self.var_unidades, self.var_puntos, self.var_citas):
+        for variable in (self.var_metadatos, self.var_unidades, self.var_puntos, self.var_citas):
             ttk.Label(contadores, textvariable=variable).pack(anchor="w")
 
         derecha = ttk.Frame(barra)
@@ -758,6 +974,9 @@ class Verificador(tk.Tk):
         self.doc.tag_configure("texto", foreground=FG)
         self.doc.tag_configure("coincidencia", background="#f5edc9")
         self.doc.tag_configure("busqueda_activa", background="#e6ce8d")
+        # Relleno inferior de layout (no de contenido): permite que una
+        # coincidencia cerca del final también quede en el borde superior.
+        self.doc.tag_configure("relleno_final", spacing3=900)
         self.doc.configure(state="disabled")
 
     def _construir_buscador(self, padre: ttk.Frame) -> None:
@@ -1138,12 +1357,18 @@ class Verificador(tk.Tk):
         self.filas_unidades.clear()
         self.filas_puntos.clear()
         self.filas_citas.clear()
+        self.filas_encabezado.clear()
         self.estados_citas.clear()
         self._ocurrencias = {}
         self._por_id = {}
         self._ids_referenciados.clear()
         self.activo = None
         self.cita_activa = None
+        self._encabezado_abierto = True
+        self._caja_encabezado = None
+        self._cabecera_encabezado = None
+        self._boton_encabezado = None
+        self.var_encabezado_resumen.set("")
         if hasattr(self, "editor_cita"):
             self.editor_cita.grid_remove()
         self.observaciones = None
@@ -1157,6 +1382,7 @@ class Verificador(tk.Tk):
         self._texto_panel = ""
         self._texto_busqueda = ""
         self._mapa_busqueda = []
+        self._saltos_busqueda = set()
         self._separadores = []
         self._limpiar_busqueda(resetear_entrada=True)
 
@@ -1217,8 +1443,9 @@ class Verificador(tk.Tk):
             anchor="w",
         ).pack(fill="x", padx=6, pady=(12, 4))
 
-    def _fila_base(self, sangria: int = 4) -> dict:
-        marco = tk.Frame(self.interior, bg=BG_ROW, highlightthickness=1,
+    def _fila_base(self, sangria: int = 4, padre: tk.Misc | None = None) -> dict:
+        contenedor = padre if padre is not None else self.interior
+        marco = tk.Frame(contenedor, bg=BG_ROW, highlightthickness=1,
                          highlightbackground=BORDER)
         marco.pack(fill="x", padx=(max(4, sangria), 4), pady=(0, 6))
         barra = tk.Frame(marco, bg=BG_ROW, width=3)
@@ -2002,6 +2229,277 @@ class Verificador(tk.Tk):
         self.observaciones = self._editor(cuerpo, alto=4)
         self._enlazar_rueda(cuerpo)
 
+    # ------------------------------------------------------- encabezado
+    @staticmethod
+    def _texto_valor_encabezado(valor: object) -> str:
+        if valor is None:
+            return "(sin dato)"
+        if isinstance(valor, str):
+            return valor if valor.strip() else "(sin dato)"
+        if isinstance(valor, (dict, list)):
+            return json.dumps(valor, ensure_ascii=False)
+        return str(valor)
+
+    @staticmethod
+    def _texto_calidad(calidad: object) -> str:
+        if not isinstance(calidad, dict):
+            return "(sin dato)"
+        nivel = calidad.get("nivel")
+        motivos = calidad.get("motivos") or []
+        texto = f"nivel: {nivel if nivel is not None else '(sin dato)'}"
+        if motivos:
+            texto += " · motivos: " + "; ".join(str(motivo) for motivo in motivos)
+        else:
+            texto += " · motivos: (sin motivos)"
+        return texto
+
+    def _alternar_encabezado(self) -> None:
+        if self._caja_encabezado is None:
+            return
+        if self._encabezado_abierto:
+            self._caja_encabezado.pack_forget()
+            self._encabezado_abierto = False
+            if self._boton_encabezado is not None:
+                self._boton_encabezado.configure(text="▸ ENCABEZADO DEL DOCUMENTO")
+        else:
+            self._caja_encabezado.pack(
+                fill="x", after=self._cabecera_encabezado
+            )
+            self._encabezado_abierto = True
+            if self._boton_encabezado is not None:
+                self._boton_encabezado.configure(text="▾ ENCABEZADO DEL DOCUMENTO")
+
+    def _crear_fila_encabezado(
+        self,
+        etiqueta: str,
+        datos: dict,
+        valor_texto: str | None = None,
+        extra: str | None = None,
+        aviso: str | None = None,
+        alto: int = 2,
+    ) -> None:
+        fila = self._fila_base(4, padre=self._caja_encabezado)
+        cuerpo = fila["cuerpo"]
+        cab = tk.Frame(cuerpo, bg=BG_ROW)
+        cab.pack(fill="x")
+        tk.Label(
+            cab,
+            text=etiqueta,
+            bg=BG_ROW,
+            fg=MUTED,
+            anchor="w",
+            font=("DejaVu Sans", 9, "bold"),
+        ).pack(side="left")
+        estado_label = tk.Label(
+            cab, text="", bg=BG_ROW, fg=MUTED, font=("DejaVu Sans", 8)
+        )
+        estado_label.pack(side="right")
+        texto = (
+            valor_texto
+            if valor_texto is not None
+            else self._texto_valor_encabezado(datos.get("valor"))
+        )
+        tk.Label(
+            cuerpo,
+            text=texto,
+            bg=BG_ROW,
+            fg=FG,
+            anchor="w",
+            justify="left",
+            wraplength=560,
+            font=("DejaVu Sans", 10),
+        ).pack(fill="x", pady=(2, 0))
+        if extra:
+            tk.Label(
+                cuerpo,
+                text=extra,
+                bg=BG_ROW,
+                fg=MUTED,
+                anchor="w",
+                justify="left",
+                wraplength=560,
+                font=("DejaVu Sans", 8),
+            ).pack(fill="x", pady=(1, 0))
+        if aviso:
+            tk.Label(
+                cuerpo,
+                text=aviso,
+                bg=BG_ROW,
+                fg="#8a6d2f",
+                anchor="w",
+                font=("DejaVu Sans", 8),
+            ).pack(fill="x", pady=(1, 0))
+
+        controles = tk.Frame(cuerpo, bg=BG_ROW)
+        controles.pack(fill="x", pady=(4, 2))
+        self._checkboxes(controles, fila, "no corresponde")
+
+        tk.Label(
+            cuerpo, text="debería decir", bg=BG_ROW, fg=MUTED, anchor="w"
+        ).pack(fill="x", pady=(2, 0))
+        editor = self._editor(cuerpo, alto=alto)
+        preview = self._preview(cuerpo)
+
+        fila_nota = tk.Frame(cuerpo, bg=BG_ROW)
+        fila_nota.pack(fill="x", pady=(4, 0))
+        tk.Label(fila_nota, text="nota", bg=BG_ROW, fg=MUTED).pack(side="left")
+        nota = tk.Entry(fila_nota, bg="#ffffff", fg=FG, relief="solid", bd=1)
+        nota.pack(side="left", fill="x", expand=True, padx=(6, 0))
+
+        fila.update(
+            {
+                "editor": editor,
+                "preview": preview,
+                "nota": nota,
+                "estado_label": estado_label,
+                "campos": [editor, nota],
+                "encabezado": datos,
+            }
+        )
+        self.filas_encabezado.append(fila)
+
+        editor.bind("<<Modified>>", lambda _e, f=fila: self._modificado(f))
+        for widget in (editor, nota):
+            widget.bind("<FocusIn>", lambda _e, f=fila: self._activar(f))
+        for evento in ("<KeyRelease>", "<<Paste>>", "<<Cut>>", "<FocusOut>"):
+            nota.bind(evento, lambda _e, f=fila: self._auto_incompleto(f))
+        for widget in (fila["frame"], cuerpo, cab):
+            widget.bind("<Button-1>", lambda _e, f=fila: self._activar(f))
+        self._enlazar_rueda(cuerpo)
+        self._aplicar_estado(fila)
+
+    def _crear_encabezado(self, parsed: dict) -> None:
+        """Panel de encabezado, armado desde las claves del dict del parser."""
+        self._encabezado_abierto = True
+        cabecera = tk.Frame(self.interior, bg=BG)
+        cabecera.pack(fill="x", padx=6, pady=(10, 2))
+        self._cabecera_encabezado = cabecera
+        self._boton_encabezado = tk.Button(
+            cabecera,
+            text="▾ ENCABEZADO DEL DOCUMENTO",
+            font=("DejaVu Sans", 9, "bold"),
+            relief="flat",
+            bg=BG,
+            fg=FG,
+            activebackground=BG_HUE,
+            bd=0,
+            cursor="hand2",
+            command=self._alternar_encabezado,
+        )
+        self._boton_encabezado.pack(side="left")
+        tk.Label(
+            cabecera,
+            textvariable=self.var_encabezado_resumen,
+            bg=BG,
+            fg=MUTED,
+            font=("DejaVu Sans", 8),
+        ).pack(side="right")
+
+        self._caja_encabezado = tk.Frame(self.interior, bg=BG)
+        self._caja_encabezado.pack(fill="x")
+
+        for clave in (
+            "tipo_documento",
+            "estilo_jerarquia",
+            "fuente_rectora",
+            "parser_version",
+        ):
+            self._crear_fila_encabezado(
+                etiqueta_encabezado(clave),
+                {"tipo": "campo", "clave": clave, "valor": parsed.get(clave)},
+            )
+
+        metadatos = metadatos_para_panel(
+            parsed.get("metadatos"),
+            self.documento.name if self.documento else "",
+        )
+        nombre_archivo = metadatos.get("nombre_archivo") or ""
+        titulo_interno = metadatos.get("titulo_interno")
+        for clave, valor in metadatos.items():
+            if clave == "equipo":
+                continue
+            aviso = None
+            if clave == "titulo_interno" and not nombre_titulo_coinciden(
+                nombre_archivo, titulo_interno
+            ):
+                aviso = "externo ≠ interno"
+            self._crear_fila_encabezado(
+                etiqueta_encabezado(clave),
+                {"tipo": "campo", "clave": clave, "valor": valor},
+                aviso=aviso,
+            )
+
+        equipo = metadatos.get("equipo")
+        equipo = equipo if isinstance(equipo, list) else []
+        if not equipo:
+            self._crear_fila_encabezado(
+                etiqueta_encabezado("equipo"),
+                {"tipo": "campo", "clave": "equipo", "valor": None},
+            )
+        for indice, miembro in enumerate(equipo):
+            miembro = miembro if isinstance(miembro, dict) else {}
+            rol = miembro.get("rol")
+            nombre = miembro.get("nombre")
+            etiqueta = etiqueta_encabezado("equipo")
+            if rol:
+                etiqueta += " · " + str(rol).replace("_", " ")
+            self._crear_fila_encabezado(
+                etiqueta,
+                {
+                    "tipo": "equipo",
+                    "indice": indice,
+                    "rol": rol,
+                    "nombre": nombre,
+                    "valor": {"rol": rol, "nombre": nombre},
+                },
+                valor_texto=self._texto_valor_encabezado(nombre),
+            )
+
+        self._crear_fila_encabezado(
+            etiqueta_encabezado("faltan_integrantes"),
+            {"tipo": "campo", "clave": "faltan_integrantes", "valor": None},
+            alto=3,
+        )
+
+        calidad = parsed.get("calidad")
+        self._crear_fila_encabezado(
+            etiqueta_encabezado("calidad"),
+            {"tipo": "campo", "clave": "calidad", "valor": calidad},
+            valor_texto=self._texto_calidad(calidad),
+        )
+
+        rechazadas = parsed.get("citas_rechazadas") or []
+        if not rechazadas:
+            self._crear_fila_encabezado(
+                etiqueta_encabezado("citas_rechazadas"),
+                {"tipo": "campo", "clave": "citas_rechazadas", "valor": None},
+            )
+        for indice, cita in enumerate(rechazadas):
+            cita = cita if isinstance(cita, dict) else {}
+            cruda = cita.get("cruda")
+            motivo = cita.get("motivo")
+            pagina = cita.get("pagina")
+            etiqueta = f"cita rechazada {indice + 1}"
+            if pagina is not None:
+                etiqueta += f" · p. {pagina}"
+            self._crear_fila_encabezado(
+                etiqueta,
+                {
+                    "tipo": "rechazada",
+                    "indice": indice,
+                    "cruda": cruda,
+                    "motivo": motivo,
+                    "pagina": pagina,
+                    "valor": {
+                        "cruda": cruda,
+                        "motivo": motivo,
+                        "pagina": pagina,
+                    },
+                },
+                valor_texto=self._texto_valor_encabezado(cruda),
+                extra=f"motivo: {motivo if motivo else '(sin dato)'}",
+            )
+
     def _construir_filas(self, parsed: dict) -> None:
         unidades = parsed.get("unidades") or []
         citas = parsed.get("citas") or []
@@ -2017,6 +2515,7 @@ class Verificador(tk.Tk):
             self._estado_cita(indice, cita)
         self._ids_referenciados.clear()
 
+        self._crear_encabezado(parsed)
         self._bloque("ESTRUCTURA DEL DOCUMENTO")
         tk.Label(
             self.interior,
@@ -2108,11 +2607,22 @@ class Verificador(tk.Tk):
         for texto, tag in bloques:
             self.doc.insert("end", texto, tag)
         self.doc.configure(state="disabled")
+        linea_final = int(self.doc.index("end-1c").split(".")[0])
+        while linea_final > 1 and not self.doc.get(
+            f"{linea_final}.0", f"{linea_final}.end"
+        ).strip():
+            linea_final -= 1
+        if self.doc.get(f"{linea_final}.0", f"{linea_final}.end"):
+            self.doc.tag_add(
+                "relleno_final", f"{linea_final}.0", f"{linea_final}.end"
+            )
         self.doc.yview_moveto(0)
         self._texto_panel = self.doc.get("1.0", "end-1c")
-        self._texto_busqueda, self._mapa_busqueda = indice_busqueda(
-            self._texto_panel, colapsar_espacios=True
-        )
+        (
+            self._texto_busqueda,
+            self._mapa_busqueda,
+            self._saltos_busqueda,
+        ) = indice_busqueda_flexible(self._texto_panel)
         self._separadores = [
             (coincidencia.start(), int(coincidencia.group(1)))
             for coincidencia in PATRON_PAGINA.finditer(self._texto_panel)
@@ -2139,15 +2649,14 @@ class Verificador(tk.Tk):
             return
         self._consulta_actual = consulta
         encontrados: list[tuple[str, str, int]] = []
-        posicion = self._texto_busqueda.find(consulta)
-        while posicion >= 0:
-            fin_normal = posicion + len(consulta)
+        for posicion, fin_normal in _buscar_flexible(
+            self._texto_busqueda, consulta, self._saltos_busqueda
+        ):
             inicio_caracter = self._mapa_busqueda[posicion]
             fin_caracter = self._mapa_busqueda[fin_normal - 1] + 1
             inicio = self.doc.index(f"1.0 + {inicio_caracter} chars")
             fin = self.doc.index(f"1.0 + {fin_caracter} chars")
             encontrados.append((inicio, fin, inicio_caracter))
-            posicion = self._texto_busqueda.find(consulta, fin_normal)
         self.coincidencias = encontrados
         if not encontrados:
             self.lbl_contador_busqueda.configure(text="sin coincidencias")
@@ -2228,9 +2737,17 @@ class Verificador(tk.Tk):
         return total, correctos, incompletos, falsos, sin_revisar
 
     def contar(self) -> None:
+        tm, cm, im, fm, sm = self._resumen(self.filas_encabezado)
         tu, cu, iu, fu, su = self._resumen(self.filas_unidades)
         tp, cp, ip, fp, sp = self._resumen(self.filas_puntos)
         tc, cc, ic, fc, sc = self._resumen(self.filas_citas)
+        self.var_metadatos.set(
+            f"Metadatos {tm} total · {cm} correctos · {im} incompletos · "
+            f"{fm} falsos · {sm} sin revisar"
+        )
+        self.var_encabezado_resumen.set(
+            f"metadatos {tm} · {cm + im + fm} revisados"
+        )
         self.var_unidades.set(
             f"Unidades {tu} total · {cu} correctos · {iu} incompletos · "
             f"{fu} falsos · {su} sin revisar"
@@ -2243,8 +2760,10 @@ class Verificador(tk.Tk):
             f"Citas {tc} total · {cc} correctos · {ic} incompletos · "
             f"{fc} falsos · {sc} sin revisar"
         )
-        revisados = cu + iu + fu + cp + ip + fp + cc + ic + fc
-        total = tu + tp + tc
+        revisados = (
+            cm + im + fm + cu + iu + fu + cp + ip + fp + cc + ic + fc
+        )
+        total = tm + tu + tp + tc
         porcentaje = round(100 * revisados / total) if total else 0
         self.var_revisado.set(f"revisado: {porcentaje} %")
         sin_categoria = sum(1 for f in self.filas_citas if not f["categoria"].strip())
@@ -2264,14 +2783,18 @@ class Verificador(tk.Tk):
         inicio, fin = self.lienzo.yview()
         alto = max(1, self.interior.winfo_height())
         arriba, abajo = inicio * alto, fin * alto
+        base = self.interior.winfo_rooty()
         filas = self.filas_unidades + self.filas_puntos
+        if self._encabezado_abierto:
+            filas = self.filas_encabezado + filas
         for estado in self.estados_citas.values():
             filas.extend(estado["filas"])
         return [
             fila
             for fila in filas
-            if fila["frame"].winfo_y() < abajo
-            and fila["frame"].winfo_y() + fila["frame"].winfo_height() > arriba
+            if fila["frame"].winfo_rooty() - base < abajo
+            and fila["frame"].winfo_rooty() - base + fila["frame"].winfo_height()
+            > arriba
         ]
 
     def marcar_visibles(self) -> None:
@@ -2326,7 +2849,32 @@ class Verificador(tk.Tk):
             nota = fila.get("nota", "")
         return estado_verificacion(self._estado_fila(fila), correcto, nota)
 
+    def _armar_encabezado(self) -> dict:
+        """Bloque firmable del encabezado, con los valores crudos del parser."""
+        encabezado: dict = {}
+        for fila in self.filas_encabezado:
+            info = fila.get("encabezado") or {}
+            datos = {
+                "estado": self._estado_para_json(fila),
+                "correcto": fila["editor"].get("1.0", "end-1c"),
+                "nota": fila["nota"].get(),
+            }
+            tipo = info.get("tipo")
+            if tipo in ("equipo", "rechazada"):
+                clave = "equipo" if tipo == "equipo" else "citas_rechazadas"
+                encabezado.setdefault(clave, {})[str(info.get("indice"))] = {
+                    "valor": info.get("valor"),
+                    **datos,
+                }
+            else:
+                clave = info.get("clave")
+                if not clave:
+                    continue
+                encabezado[clave] = {"valor": info.get("valor"), **datos}
+        return encabezado
+
     def _armar(self) -> dict:
+        encabezado = self._armar_encabezado()
         unidades = [
             {
                 "codigo": f["codigo"],
@@ -2374,6 +2922,7 @@ class Verificador(tk.Tk):
             puntos,
             bibliografia,
             observaciones,
+            encabezado=encabezado,
         )
 
     def guardar(self) -> None:
@@ -2443,6 +2992,7 @@ class Verificador(tk.Tk):
 
     def _resumen_documentos(self) -> dict:
         correctos = incompletos = falsos = sin_revisar = revisados = 0
+        metadatos = 0
         detalle = []
         for documento in self.documentos:
             ruta = self._json_verificacion(documento)
@@ -2463,26 +3013,32 @@ class Verificador(tk.Tk):
                 datos.get("unidades") or [],
                 datos.get("puntos") or [],
                 datos.get("bibliografia") or [],
+                datos.get("encabezado") or {},
             )
+            metadatos += contadores_doc.get("metadatos", 0)
             correctos += (
                 contadores_doc.get("unidades_correctas", 0)
                 + contadores_doc.get("puntos_correctos", 0)
                 + contadores_doc.get("citas_correctas", 0)
+                + contadores_doc.get("metadatos_correctos", 0)
             )
             incompletos += (
                 contadores_doc.get("unidades_incompletas", 0)
                 + contadores_doc.get("puntos_incompletos", 0)
                 + contadores_doc.get("citas_incompletas", 0)
+                + contadores_doc.get("metadatos_incompletos", 0)
             )
             falsos += (
                 contadores_doc.get("unidades_falsas", 0)
                 + contadores_doc.get("puntos_falsos", 0)
                 + contadores_doc.get("citas_falsas", 0)
+                + contadores_doc.get("metadatos_falsos", 0)
             )
             sin_revisar += (
                 contadores_doc.get("unidades_sin_revisar", 0)
                 + contadores_doc.get("puntos_sin_revisar", 0)
                 + contadores_doc.get("citas_sin_revisar", 0)
+                + contadores_doc.get("metadatos_sin_revisar", 0)
             )
             detalle.append(
                 {
@@ -2494,6 +3050,7 @@ class Verificador(tk.Tk):
         return {
             "documentos": len(self.documentos),
             "revisados": revisados,
+            "metadatos": metadatos,
             "correctos": correctos,
             "incompletos": incompletos,
             "falsos": falsos,
@@ -2521,6 +3078,7 @@ class Verificador(tk.Tk):
         ttk.Label(
             self._cierre,
             text=(
+                f"{resumen['metadatos']} metadatos · "
                 f"{resumen['revisados']} revisados · {resumen['correctos']} correctos · "
                 f"{resumen['incompletos']} incompletos · "
                 f"{resumen['falsos']} falsos · {resumen['sin_revisar']} sin revisar"

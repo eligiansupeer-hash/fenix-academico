@@ -89,8 +89,8 @@
       "description": "Datos de la cátedra tal como figuran escritos en la portada. Un campo que no aparece queda en null: nunca se infiere.",
       "required": [
         "universidad", "facultad", "departamento", "carrera", "plan_estudios",
-        "asignatura", "catedra", "anio_documento", "regimen", "carga_horaria",
-        "equipo", "vigencia_declarada", "vigencia_origen"
+        "asignatura", "titulo_interno", "catedra", "anio_documento", "regimen",
+        "carga_horaria", "equipo", "vigencia_declarada", "vigencia_origen"
       ],
       "properties": {
         "universidad": { "type": ["string", "null"] },
@@ -99,6 +99,10 @@
         "carrera": { "type": ["string", "null"] },
         "plan_estudios": { "type": ["string", "null"] },
         "asignatura": { "type": ["string", "null"] },
+        "titulo_interno": {
+          "type": ["string", "null"],
+          "description": "Título tal como está escrito dentro del documento."
+        },
         "catedra": { "type": ["string", "null"] },
         "anio_documento": {
           "type": ["string", "null"],

@@ -19,6 +19,7 @@ CLAVES = {
     "carrera",
     "plan_estudios",
     "asignatura",
+    "titulo_interno",
     "catedra",
     "anio_documento",
     "regimen",

@@ -50,7 +50,29 @@ def _parseado():
 def test_resultado_lleva_version_del_parser():
     r = _parseado()
     assert r["parser_version"] == PARSER_VERSION
-    assert PARSER_VERSION == "2026-12-11.1"
+    assert PARSER_VERSION == "2026-12-12.1"
+
+
+def test_titulo_interno_se_extrae_tal_cual():
+    r = parsear(
+        [
+            {
+                "pagina": 1,
+                "texto": (
+                    "PROGRAMA DE ESTUDIO Y EXAMEN DE DERECHO CIVIL I PARTE "
+                    "GENERAL-\n"
+                    "Cátedra 2\n"
+                    "PROFESORES INTEGRANTES de la CÁTEDRA\n"
+                    "Profesor Titular: Gerardo Raúl Musotto"
+                ),
+            }
+        ],
+        "F01",
+    )
+    assert (
+        r["metadatos"]["titulo_interno"]
+        == "PROGRAMA DE ESTUDIO Y EXAMEN DE DERECHO CIVIL I PARTE GENERAL - Cátedra 2"
+    )
 
 
 def test_dos_unidades():
