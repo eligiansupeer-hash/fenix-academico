@@ -1,0 +1,201 @@
+"""Pruebas del arnés de aceptación del parser."""
+
+import json
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+import tools.aceptacion as aceptacion  # noqa: E402
+
+clasificar = aceptacion.clasificar
+normalizar = aceptacion.normalizar
+
+
+def test_clasificar_ok_ignora_numeracion_y_puntuacion_final():
+    clasificacion, _ = clasificar("5.- El derecho objetivo.", "El derecho objetivo")
+    assert clasificacion == "ok"
+
+
+def test_clasificar_parser_corto_cuando_el_parser_corta_el_item():
+    usuario = (
+        "El patrimonio como garantía de los acreedores. Medidas para asegurar "
+        "la ejecución de los bienes del deudor: a) medidas precautorias: embargo."
+    )
+    parser = (
+        "El patrimonio como garantía de los acreedores. Medidas para asegurar "
+        "la ejecución de los bienes del deudor"
+    )
+    clasificacion, causa = clasificar(usuario, parser)
+    assert clasificacion == "parser_corto"
+    assert "cortó" in causa
+
+
+def test_clasificar_parser_largo_cuando_la_revision_es_prefijo():
+    usuario = "Error como vicio de la voluntad. El principio"
+    parser = (
+        "Error como vicio de la voluntad. El principio de inexcusabilidad "
+        "de la ignorancia de las leyes (art. 8)"
+    )
+    assert clasificar(usuario, parser)[0] == "parser_largo"
+
+
+def test_clasificar_parser_largo_cuando_la_usuaria_copia_el_item_siguiente():
+    usuario = (
+        "Error como vicio de la voluntad. El principio de inexcusabilidad "
+        "(art. 8). 3.- Dolo. Acepciones de la palabra."
+    )
+    parser = (
+        "Error como vicio de la voluntad. El principio de inexcusabilidad "
+        "(art. 8)"
+    )
+    clasificacion, causa = clasificar(usuario, parser)
+    assert clasificacion == "parser_largo"
+    assert "ítem siguiente" in causa
+
+
+def test_clasificar_difiere_muestra_el_primer_caracter_distinto():
+    clasificacion, causa = clasificar(
+        "La forma del acto jurídico", "La forma del negocio jurídico"
+    )
+    assert clasificacion == "difiere"
+    assert "primer diferencia" in causa
+    assert "acto" in causa
+    assert "negocio" in causa
+
+
+def test_normalizar_guion_raya_comillas_y_espacios():
+    assert normalizar("El acto – jurídico") == normalizar("El acto - jurídico")
+    assert normalizar("“Hola”") == normalizar('"Hola"')
+    assert normalizar("uno    dos\t tres") == "uno dos tres"
+
+
+def test_normalizar_quita_separador_de_pagina_y_numeracion():
+    texto = "uno\n──────── pág. 12/22 ────────\ndos"
+    assert normalizar(texto) == "uno dos"
+    assert normalizar("5.-  Texto.") == "Texto"
+    assert normalizar("2-  Otro texto") == "Otro texto"
+
+
+def test_normalizar_y_clasificar_textos_vacios_no_explotan():
+    assert normalizar("") == ""
+    assert clasificar("", "")[0] == "ok"
+    assert clasificar("", "algo")[0] == "difiere"
+
+
+def test_sin_carpeta_de_revisiones_es_skip_limpio(tmp_path):
+    ausente = tmp_path / "no-existe"
+    assert aceptacion.cargar_revisiones(ausente) == []
+    resultado = aceptacion.ejecutar(ausente, tmp_path / "corpus")
+    assert resultado.documentos == []
+    assert resultado.exit_code == 0
+    assert "No hay revisiones" in resultado.motivo
+
+
+def test_documento_inexistente_se_informa_sin_excepcion(tmp_path):
+    revisiones = tmp_path / "revisiones"
+    revisiones.mkdir()
+    revision = {
+        "documento": "no-existe.pdf",
+        "unidades": [
+            {"codigo": "1", "parser": "UNO", "estado": "correcto", "correcto": ""}
+        ],
+        "puntos": [],
+        "bibliografia": [],
+    }
+    (revisiones / "verificacion-x.json").write_text(
+        json.dumps(revision), encoding="utf-8"
+    )
+    resultado = aceptacion.ejecutar(revisiones, tmp_path / "corpus")
+    assert len(resultado.documentos) == 1
+    documento = resultado.documentos[0]
+    assert documento.estado == "faltante"
+    assert resultado.exit_code == 1
+    assert "no encontrado" in documento.problemas[0]
+
+
+def test_resolver_documento_ignora_mayusculas_y_prefiere_pdf(tmp_path):
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    pdf = corpus / "01-Teoria.PDF"
+    pdf.write_bytes(b"")
+    assert aceptacion.resolver_documento("01-teoria.pdf", corpus) == pdf
+
+    (corpus / "x.docx").write_bytes(b"")
+    (corpus / "x.pdf").write_bytes(b"")
+    elegido = aceptacion.resolver_documento("x.docx", corpus)
+    assert elegido is not None
+    assert elegido.suffix.lower() == ".pdf"
+
+
+def test_comparar_revision_clasifica_los_casos_conocidos(tmp_path, monkeypatch):
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    (corpus / "doc.pdf").write_bytes(b"")
+    revision = {
+        "documento": "doc.pdf",
+        "unidades": [
+            {"codigo": "1", "parser": "BOLILLA I", "estado": "correcto", "correcto": ""}
+        ],
+        "puntos": [
+            {
+                "codigo": "9.5",
+                "parser": "El patrimonio. Bienes del deudor",
+                "estado": "sin_revisar",
+                "correcto": "5.- El patrimonio. Bienes del deudor: a) embargo.",
+            },
+            {
+                "codigo": "12.3",
+                "parser": "Escrituras – requisitos",
+                "estado": "sin_revisar",
+                "correcto": "3.- Escrituras - requisitos.",
+            },
+            {
+                "codigo": "13.2",
+                "parser": "Error. El principio",
+                "estado": "sin_revisar",
+                "correcto": "2- Error. El principio de inexcusabilidad. 3.- Dolo.",
+            },
+        ],
+        "bibliografia": [
+            {
+                "indice": 0,
+                "cruda": "BORDA, Guillermo",
+                "estado": "correcto",
+                "correcto": "",
+            }
+        ],
+    }
+    parsed = {
+        "unidades": [
+            {
+                "numero": 1,
+                "titulo": "BOLILLA I",
+                "puntos": [
+                    {"codigo": "9.5", "titulo": "El patrimonio. Bienes del deudor"},
+                    {"codigo": "12.3", "titulo": "Escrituras - requisitos"},
+                    {
+                        "codigo": "13.2",
+                        "titulo": "Error. El principio de inexcusabilidad",
+                    },
+                ],
+            }
+        ],
+        "citas": [{"cruda": "BORDA, Guillermo A. Tratado de Derecho Civil"}],
+    }
+    monkeypatch.setattr(aceptacion, "parsear_archivo", lambda archivo: parsed)
+
+    resultado = aceptacion.comparar_revision(
+        tmp_path / "verificacion-x.json", revision, corpus
+    )
+
+    assert resultado.estado == "comparado"
+    assert (resultado.unidades.ok, resultado.unidades.total) == (1, 1)
+    assert (resultado.puntos.ok, resultado.puntos.total) == (1, 3)
+    assert resultado.puntos.cortos == 1
+    assert resultado.puntos.largos == 1
+    assert resultado.puntos.difieren == 0
+    assert resultado.citas.largos == 1
+    assert resultado.fallo is True
