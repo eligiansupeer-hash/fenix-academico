@@ -93,6 +93,20 @@ def test_derecho_bibliografia_general_no_de_la_ultima_bolilla():
     assert not any(p["sin_bibliografia"] for p in puntos)
 
 
+def test_derecho_subrotulos_general_y_especial():
+    """El bloque general del documento real trae dos sub-rótulos."""
+    r = parsear(_paginas("derecho"), "F01")
+    citas = r["citas"]
+    # 0-8 GENERAL, 9-59 ESPECIAL (= complementaria). El corte es ALTERINI.
+    assert [c["categoria"] for c in citas[:9]] == ["general"] * 9
+    assert [c["rotulo"] for c in citas[:9]] == ["GENERAL"] * 9
+    assert [c["categoria"] for c in citas[9:]] == ["complementaria"] * 51
+    assert [c["rotulo"] for c in citas[9:]] == ["ESPECIAL"] * 51
+    assert citas[9]["cruda"].startswith("ALTERINI Atilio Aníbal")
+    # El corte sigue siendo de alcance general: cambia la categoría, no el nodo.
+    assert all(c["alcance_mapeo"] == "general" for c in citas)
+
+
 def test_contabilidad_bibliografia_sigue_siendo_de_unidad():
     r = parsear(_paginas("contabilidad"), "F01")
     # 13 y no 14: antes entraba como cita una viñeta de "Objetivos de

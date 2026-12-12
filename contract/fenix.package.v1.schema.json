@@ -77,6 +77,10 @@
             "enum": ["especifica", "complementaria", "general", null],
             "description": "Categoría declarada por el rótulo de la bibliografía."
           },
+          "rotulo": {
+            "type": ["string", "null"],
+            "description": "Texto original del sub-rótulo que declaró la categoría (por ejemplo 'GENERAL' o 'ESPECIAL'); null si la lista no trae sub-rótulo."
+          },
           "punto_sugerido": { "type": ["string", "null"] },
           "afinidad": { "type": "number", "minimum": 0 }
         }

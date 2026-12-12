@@ -53,7 +53,7 @@ def _parseado():
 def test_resultado_lleva_version_del_parser():
     r = _parseado()
     assert r["parser_version"] == PARSER_VERSION
-    assert PARSER_VERSION == "2026-12-12.1"
+    assert PARSER_VERSION == "2026-12-12.2"
 
 
 def test_parser_hash_es_sha256_del_archivo_actual():
