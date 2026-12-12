@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import io
 import json
 import os
 import queue
@@ -29,15 +30,17 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+import tokenize
 import traceback
 import unicodedata
+from dataclasses import dataclass
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "engine"))
 
-from fenix_engine.parse import PARSER_VERSION  # noqa: E402
+from fenix_engine.parse import PARSER_HASH, PARSER_VERSION  # noqa: E402
 from fenix_engine.paths import home as fenix_home  # noqa: E402
 from fenix_engine.paths import slug as fenix_slug  # noqa: E402
 
@@ -500,6 +503,21 @@ def linea_con_margen(linea: int, atras: int = 3) -> int:
     return max(1, linea - atras)
 
 
+CLASES_CON_SCROLL_PROPIO = {
+    "Text",
+    "Entry",
+    "TEntry",
+    "TCombobox",
+    "TScrollbar",
+    "Spinbox",
+}
+
+
+def debe_scrollear_canvas(clase: str) -> bool:
+    """La rueda sobre estos widgets debe scrollear el widget, no el árbol."""
+    return clase not in CLASES_CON_SCROLL_PROPIO
+
+
 def indice_busqueda_flexible(texto: str) -> tuple[str, list[int], set[int]]:
     """Normaliza y colapsa espacios, marcando los que vienen de un salto.
 
@@ -672,6 +690,229 @@ def cache_parser_vigente(ruta: Path) -> bool:
     return datos.get("parser_version") == PARSER_VERSION
 
 
+def modulos_engine() -> list[str]:
+    """Módulos del paquete, como nombres relativos. Sin rutas hardcodeadas."""
+    base = REPO / "engine" / "fenix_engine"
+    if not base.is_dir():
+        return ["parse.py"]
+    modulos = sorted(
+        ruta.relative_to(base).as_posix()
+        for ruta in base.rglob("*.py")
+        if "__pycache__" not in ruta.parts
+    )
+    if "parse.py" not in modulos:
+        modulos.insert(0, "parse.py")
+    return modulos
+
+
+def estado_banda_codigo(
+    version_guardada: str | None,
+    hash_guardado: str | None,
+    version_actual: str,
+    hash_actual: str,
+) -> tuple[str, str]:
+    """Estado de la banda de identidad del código del parser."""
+    if not hash_guardado:
+        return (
+            "ambar",
+            "este parseo no registró el hash del parser; "
+            "reprocesá para poder auditarlo",
+        )
+    if hash_guardado == hash_actual:
+        return (
+            "verde",
+            "código verificado: es el que produjo este parseo "
+            f"({version_actual} · sha256 {hash_actual[:12]}…)",
+        )
+    return (
+        "rojo",
+        "⚠ el parser cambió desde este parseo "
+        f"({version_guardada or '?'} → {version_actual}). "
+        "El código que ves NO es el que produjo estos datos.",
+    )
+
+
+# ------------------------------------------------- lente código ↔ documento
+CLASE_CODIGO = "codigo"
+CLASE_COMENTARIO = "comentario"
+CLASE_IDENTIFICADOR = "identificador"
+
+CLASE_POR_TOKEN = {
+    tokenize.STRING: CLASE_CODIGO,
+    tokenize.COMMENT: CLASE_COMENTARIO,
+    tokenize.NAME: CLASE_IDENTIFICADOR,
+}
+
+ETIQUETA_CLASE = {
+    CLASE_CODIGO: "código",
+    CLASE_COMENTARIO: "comentarios",
+    CLASE_IDENTIFICADOR: "identificadores",
+}
+
+# El resumen va en este orden, como pidió la usuaria.
+ORDEN_RESUMEN = (CLASE_CODIGO, CLASE_COMENTARIO, CLASE_IDENTIFICADOR)
+
+_PALABRA_TOKEN = re.compile(
+    r"[A-Za-zÁÉÍÓÚÑÜáéíóúñü][A-Za-zÁÉÍÓÚÑÜáéíóúñü'’\-]*"
+)
+_METACARACTERES_REGEX = set("\\[]()|^$+*?")
+_MINIMO_FRASE = 12
+_MINIMO_NOMBRE = 6
+
+
+@dataclass(frozen=True)
+class TextoComparacion:
+    """Documento preparado una sola vez para comparar contra el código."""
+
+    secuencia: str
+    minusculas: frozenset[str]
+    lineas: tuple[str, ...]
+    lineas_originales: tuple[str, ...]
+
+
+def preparar_comparacion(texto: str) -> TextoComparacion:
+    """Normaliza el documento y deriva las señales que usa la lente.
+
+    No hay listas de nombres ni de universidades: solo la forma del texto.
+    """
+    normalizado = normalizar_busqueda(texto)
+    palabras = _PALABRA_TOKEN.findall(texto)
+    minusculas = frozenset(
+        normalizar_busqueda(palabra)
+        for palabra in palabras
+        if palabra[0].islower()
+    )
+    lineas = tuple(normalizar_busqueda(linea) for linea in texto.splitlines())
+    secuencia = " " + " ".join(re.findall(r"[a-z0-9]+", normalizado)) + " "
+    return TextoComparacion(
+        secuencia,
+        minusculas,
+        lineas,
+        tuple(texto.splitlines()),
+    )
+
+
+def parece_regex(texto: str) -> bool:
+    """True para literales que son patrones y no contenido del documento."""
+    metas = {caracter for caracter in texto if caracter in _METACARACTERES_REGEX}
+    return "\\" in texto or "|" in texto or len(metas) >= 2
+
+
+def _piezas(palabra: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", normalizar_busqueda(palabra))
+
+
+def _nombre_con_coma(nombre: str, documento: TextoComparacion) -> bool:
+    """Señal estructural de apellido bibliográfico: ``APELLIDO,`` en mayúsculas."""
+    patron = re.compile(rf"(?<![a-z0-9]){re.escape(nombre)}(?![a-z0-9])")
+    for original, normalizada in zip(
+        documento.lineas_originales, documento.lineas, strict=False
+    ):
+        for coincidencia in patron.finditer(normalizada):
+            fragmento = original[coincidencia.start() : coincidencia.end()]
+            if (
+                fragmento.isupper()
+                and normalizada[coincidencia.end() :].lstrip().startswith(",")
+            ):
+                return True
+    return False
+
+
+def _coincidencia(
+    texto: str, tipo_token: str, documento: TextoComparacion
+) -> str | None:
+    if tipo_token == "STRING" and parece_regex(texto):
+        return None
+
+    palabras = _PALABRA_TOKEN.findall(texto)
+    piezas: list[str] = []
+    mayusculas: list[bool] = []
+    for palabra in palabras:
+        for pieza in _piezas(palabra):
+            piezas.append(pieza)
+            mayusculas.append(palabra[0].isupper())
+
+    # 1) dos o más palabras consecutivas presentes en el documento.
+    for inicio in range(len(piezas)):
+        for fin in range(len(piezas), inicio + 1, -1):
+            if fin - inicio < 2:
+                continue
+            frase = " ".join(piezas[inicio:fin])
+            if len(frase.replace(" ", "")) < _MINIMO_FRASE:
+                continue
+            if f" {frase} " not in documento.secuencia:
+                continue
+            # La frase debe aportar algo propio del documento: al menos una
+            # palabra capitalizada que allí no aparezca en minúscula.
+            if not any(
+                mayusculas[indice] and piezas[indice] not in documento.minusculas
+                for indice in range(inicio, fin)
+            ):
+                continue
+            return frase
+
+    # 2) un nombre capitalizado de 6+ letras con forma de apellido bibliográfico.
+    for palabra in palabras:
+        nombre = normalizar_busqueda(palabra)
+        if (
+            palabra[0].isupper()
+            and len(palabra) >= _MINIMO_NOMBRE
+            and nombre not in documento.minusculas
+            and f" {nombre} " in documento.secuencia
+            and _nombre_con_coma(nombre, documento)
+        ):
+            return palabra
+    return None
+
+
+def analizar_codigo(fuente: str, texto_documento: str) -> list[dict]:
+    """Tokens del código que coinciden de forma distintiva con el documento.
+
+    Devuelve hallazgos con línea, columnas, clase y el tramo coincidente.
+    Es una lente: no filtra ni oculta ninguna línea del código.
+    """
+    documento = preparar_comparacion(texto_documento)
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(fuente).readline))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return []
+
+    hallazgos: list[dict] = []
+    for token in tokens:
+        clase = CLASE_POR_TOKEN.get(token.type)
+        if clase is None:
+            continue
+        tipo = tokenize.tok_name[token.type]
+        frase = _coincidencia(token.string, tipo, documento)
+        if frase is None:
+            continue
+        primera_linea = token.string.strip().splitlines()
+        hallazgos.append(
+            {
+                "linea": token.start[0],
+                "columna": token.start[1],
+                "inicio": f"{token.start[0]}.{token.start[1]}",
+                "fin": f"{token.end[0]}.{token.end[1]}",
+                "clase": clase,
+                "texto": frase,
+                "token": (primera_linea[0] if primera_linea else "")[:140],
+            }
+        )
+    return hallazgos
+
+
+def resumen_lente(hallazgos: list[dict]) -> str:
+    """Resumen legible: ``3 en comentarios · 0 en código · …``."""
+    conteo = {clase: 0 for clase in ETIQUETA_CLASE}
+    for hallazgo in hallazgos:
+        clase = hallazgo.get("clase")
+        if clase in conteo:
+            conteo[clase] += 1
+    return " · ".join(
+        f"{conteo[clase]} en {ETIQUETA_CLASE[clase]}" for clase in ORDEN_RESUMEN
+    )
+
+
 def tipo_por_etiqueta(etiqueta: str) -> str:
     """Adivina el tipo real a partir de la etiqueta del parser (editable)."""
     plano = unicodedata.normalize("NFKD", etiqueta or "")
@@ -702,6 +943,7 @@ class Verificador(tk.Tk):
         proyecto: str | None = None,
         carpeta: Path | None = None,
         empezar_en: str | None = None,
+        parser_src: Path | None = None,
     ) -> None:
         super().__init__()
         self.title(TITULO)
@@ -720,6 +962,7 @@ class Verificador(tk.Tk):
         self.indice_documento = 0
         self.documento = self.documentos[0] if self.documentos else None
         self.proyecto_override = proyecto
+        self._parser_src = parser_src.expanduser() if parser_src else None
         self.proyecto = fenix_slug(proyecto or (documento.stem if documento else "proyecto"))
         self.pendientes = (
             [doc for doc in self.documentos if not self._json_verificacion(doc).exists()]
@@ -767,6 +1010,10 @@ class Verificador(tk.Tk):
         self._caja_encabezado: tk.Frame | None = None
         self._cabecera_encabezado: tk.Frame | None = None
         self._boton_encabezado: tk.Button | None = None
+        self._secciones: list[tk.Frame] = []
+        self._items_secciones: list[int] = []
+        self._contenedor_actual: tk.Frame | None = None
+        self._siguiente_y = 0
 
         self.coincidencias: list[tuple[str, str, int]] = []
         self.historial: HistorialMarcas | None = None
@@ -777,6 +1024,18 @@ class Verificador(tk.Tk):
         self._mapa_busqueda: list[int] = []
         self._saltos_busqueda: set[int] = set()
         self._separadores: list[tuple[int, int]] = []
+        self._panel_codigo: tk.Toplevel | None = None
+        self._codigo_texto: tk.Text | None = None
+        self._codigo_lineas: tk.Text | None = None
+        self._codigo_selector: ttk.Combobox | None = None
+        self.var_codigo_busqueda = tk.StringVar(value="")
+        self.var_codigo_contador = tk.StringVar(value="")
+        self._codigo_coincidencias: list[tuple[str, str]] = []
+        self._codigo_indice = -1
+        self._codigo_modulo = "parse.py"
+        self._lente_hallazgos: list[dict] = []
+        self._lente_lista: tk.Listbox | None = None
+        self.var_lente_resumen = tk.StringVar(value="")
 
         self.var_unidades = tk.StringVar(value="")
         self.var_puntos = tk.StringVar(value="")
@@ -860,6 +1119,9 @@ class Verificador(tk.Tk):
             side="left", padx=(0, 8)
         )
         ttk.Button(acciones, text="Abrir carpeta", command=self.abrir_carpeta).pack(side="left")
+        ttk.Button(
+            acciones, text="ver parser", command=self._alternar_panel_codigo
+        ).pack(side="left", padx=(8, 0))
         ttk.Label(barra, textvariable=self.var_guardado, style="Muted.TLabel").grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(2, 0)
         )
@@ -895,18 +1157,59 @@ class Verificador(tk.Tk):
         barra.pack(side="right", fill="y")
         self.lienzo.pack(side="left", fill="both", expand=True)
 
-        self.interior = tk.Frame(self.lienzo, bg=BG)
-        self._ventana = self.lienzo.create_window((0, 0), window=self.interior, anchor="nw")
-        self.interior.bind(
-            "<Configure>",
-            lambda _e: self.lienzo.configure(scrollregion=self.lienzo.bbox("all")),
-        )
+        # El árbol se parte en secciones (marco, una por unidad, general,
+        # etc.), cada una como item independiente del canvas. Un único Frame
+        # de 38.000 px supera el límite de 32767 px de las ventanas X y las
+        # últimas filas quedan inalcanzables.
+        self._secciones: list[tk.Frame] = []
+        self._items_secciones: list[int] = []
+        self._contenedor_actual: tk.Frame | None = None
+        self._siguiente_y = 0
         self.lienzo.bind(
             "<Configure>",
-            lambda e: self.lienzo.itemconfigure(self._ventana, width=e.width),
+            lambda e: [
+                self.lienzo.itemconfigure(item, width=e.width)
+                for item in self._items_secciones
+            ],
         )
-        for widget in (self.lienzo, self.interior):
-            self._enlazar_rueda(widget)
+        self._enlazar_rueda(self.lienzo)
+        self._enlazar_rueda_global()
+
+    def _nueva_seccion(self) -> tk.Frame:
+        marco = tk.Frame(self.lienzo, bg=BG)
+        self._secciones.append(marco)
+        self._contenedor_actual = marco
+        return marco
+
+    def _cerrar_seccion(self) -> None:
+        marco = self._contenedor_actual
+        if marco is None:
+            return
+        self.update_idletasks()
+        alto = max(1, marco.winfo_reqheight())
+        ancho = max(1, self.lienzo.winfo_width())
+        item = self.lienzo.create_window(
+            (0, self._siguiente_y), window=marco, anchor="nw", width=ancho
+        )
+        self._items_secciones.append(item)
+        self._siguiente_y += alto
+        self._contenedor_actual = None
+
+    def _reubicar_secciones(self) -> None:
+        """Recoloca secciones si cambió la altura de alguna (encabezado)."""
+        if not self._secciones:
+            return
+        self.update_idletasks()
+        ancho = max(1, self.lienzo.winfo_width())
+        y = 0
+        for item, marco in zip(
+            self._items_secciones, self._secciones, strict=False
+        ):
+            alto = max(1, marco.winfo_reqheight())
+            self.lienzo.coords(item, 0, y)
+            self.lienzo.itemconfigure(item, width=ancho)
+            y += alto
+        self.lienzo.configure(scrollregion=(0, 0, ancho, y))
 
     def _construir_editor_cita(self, padre: ttk.Frame) -> None:
         self.editor_cita = ttk.Frame(padre, padding=(0, 6, 0, 6))
@@ -973,6 +1276,11 @@ class Verificador(tk.Tk):
         self.txt_cita_nota.configure(yscrollcommand=barra_nota.set)
         self.txt_cita_nota.pack(side="left", fill="x", expand=True)
         barra_nota.pack(side="right", fill="y")
+        for texto in (self.txt_cita_deberia, self.txt_cita_nota):
+            for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                texto.bind(
+                    secuencia, lambda e, w=texto: self._rueda_texto(e, w)
+                )
 
         controles = ttk.Frame(self.editor_cita)
         controles.pack(fill="x", pady=(4, 0))
@@ -1097,19 +1405,37 @@ class Verificador(tk.Tk):
 
     def _enlazar_rueda(self, widget: tk.Misc) -> None:
         """Rueda sobre el panel izquierdo; no se engancha a Text/Entry/Combobox."""
-        if widget.winfo_class() not in {
-            "Text",
-            "Entry",
-            "TEntry",
-            "TCombobox",
-            "TScrollbar",
-            "Spinbox",
-        }:
+        if debe_scrollear_canvas(widget.winfo_class()):
             widget.bind("<MouseWheel>", self._rueda)
             widget.bind("<Button-4>", self._rueda)
             widget.bind("<Button-5>", self._rueda)
         for hijo in widget.winfo_children():
             self._enlazar_rueda(hijo)
+
+    def _enlazar_rueda_global(self) -> None:
+        """Cubre huecos de bindings por hijo: despacha al canvas bajo el puntero."""
+        for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.bind_all(secuencia, self._rueda_global, add="+")
+
+    def _rueda_global(self, evento: tk.Event) -> str | None:
+        widget = self.winfo_containing(evento.x_root, evento.y_root)
+        if widget is None:
+            return None
+        if not debe_scrollear_canvas(widget.winfo_class()):
+            return None
+        actual: tk.Misc | None = widget
+        while actual is not None:
+            if actual is self.lienzo:
+                self._rueda(evento)
+                return "break"
+            actual = getattr(actual, "master", None)
+        return None
+
+    def _rueda_texto(self, evento: tk.Event, widget: tk.Text) -> str:
+        """La rueda dentro de un Text scrollea ese Text, nunca el árbol."""
+        arriba = evento.num == 4 or getattr(evento, "delta", 0) > 0
+        widget.yview_scroll(-2 if arriba else 2, "units")
+        return "break"
 
     def _rueda(self, evento: tk.Event) -> str:
         arriba = evento.num == 4 or getattr(evento, "delta", 0) > 0
@@ -1250,7 +1576,7 @@ class Verificador(tk.Tk):
 
     def _reiniciar_panel_izquierdo(self) -> None:
         """Árbol, scroll y foco del panel izquierdo vuelven al tope."""
-        self.lienzo.configure(scrollregion=(0, 0, 0, 0))
+        self._reubicar_secciones()
         self.lienzo.yview_moveto(0)
         self.update_idletasks()
         self.lienzo.yview_moveto(0)
@@ -1427,8 +1753,15 @@ class Verificador(tk.Tk):
 
     # -------------------------------------------------------------- carga
     def _limpiar(self) -> None:
-        for widget in self.interior.winfo_children():
-            widget.destroy()
+        for item in self._items_secciones:
+            self.lienzo.delete(item)
+        self._items_secciones.clear()
+        for marco in self._secciones:
+            marco.destroy()
+        self._secciones.clear()
+        self._contenedor_actual = None
+        self._siguiente_y = 0
+        self.lienzo.configure(scrollregion=(0, 0, 0, 0))
         self.filas_unidades.clear()
         self.filas_puntos.clear()
         self.filas_citas.clear()
@@ -1512,7 +1845,7 @@ class Verificador(tk.Tk):
 
     def _bloque(self, titulo: str) -> None:
         tk.Label(
-            self.interior,
+            self._contenedor_actual or self.lienzo,
             text=titulo,
             bg=BG,
             fg=MUTED,
@@ -1521,7 +1854,11 @@ class Verificador(tk.Tk):
         ).pack(fill="x", padx=6, pady=(12, 4))
 
     def _fila_base(self, sangria: int = 4, padre: tk.Misc | None = None) -> dict:
-        contenedor = padre if padre is not None else self.interior
+        contenedor = (
+            padre
+            if padre is not None
+            else (self._contenedor_actual or self.lienzo)
+        )
         marco = tk.Frame(contenedor, bg=BG_ROW, highlightthickness=1,
                          highlightbackground=BORDER)
         marco.pack(fill="x", padx=(max(4, sangria), 4), pady=(0, 6))
@@ -1552,11 +1889,22 @@ class Verificador(tk.Tk):
         texto.configure(yscrollcommand=barra.set)
         texto.pack(side="left", fill="both", expand=True)
         barra.pack(side="right", fill="y")
+        for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            texto.bind(
+                secuencia, lambda e, w=texto: self._rueda_texto(e, w)
+            )
         return texto
 
     def _preview(self, padre: tk.Frame) -> tk.Label:
-        etiqueta = tk.Label(padre, text="", bg=BG_ROW, fg=MUTED, anchor="w",
-                            justify="left", wraplength=560)
+        etiqueta = tk.Label(
+            padre,
+            text="",
+            bg=BG_ROW,
+            fg=MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=0,
+        )
         etiqueta.pack(fill="x", pady=(2, 0))
         return etiqueta
 
@@ -2172,7 +2520,7 @@ class Verificador(tk.Tk):
 
     def _subtitulo(self, texto: str, sangria: int) -> None:
         tk.Label(
-            self.interior,
+            self._contenedor_actual or self.lienzo,
             text=texto,
             bg=BG,
             fg=MUTED,
@@ -2254,7 +2602,10 @@ class Verificador(tk.Tk):
 
     def _crear_subpunto(self, subpunto: dict, sangria: int) -> None:
         marco = tk.Frame(
-            self.interior, bg=BG_ROW, highlightthickness=1, highlightbackground=BORDER
+            self._contenedor_actual or self.lienzo,
+            bg=BG_ROW,
+            highlightthickness=1,
+            highlightbackground=BORDER,
         )
         marco.pack(fill="x", padx=(sangria, 4), pady=(0, 4))
         cuerpo = tk.Frame(marco, bg=BG_ROW)
@@ -2296,7 +2647,8 @@ class Verificador(tk.Tk):
         self._enlazar_rueda(cuerpo)
 
     def _crear_observaciones(self) -> None:
-        marco = tk.Frame(self.interior, bg=BG_ROW, highlightthickness=1,
+        marco = tk.Frame(self._contenedor_actual or self.lienzo,
+                         bg=BG_ROW, highlightthickness=1,
                          highlightbackground=BORDER)
         marco.pack(fill="x", padx=4, pady=(0, 12))
         cuerpo = tk.Frame(marco, bg=BG_ROW)
@@ -2345,6 +2697,7 @@ class Verificador(tk.Tk):
             self._encabezado_abierto = True
             if self._boton_encabezado is not None:
                 self._boton_encabezado.configure(text="▾ ENCABEZADO DEL DOCUMENTO")
+        self._reubicar_secciones()
 
     def _crear_fila_encabezado(
         self,
@@ -2445,6 +2798,7 @@ class Verificador(tk.Tk):
                 "estado_label": estado_label,
                 "campos": [editor, nota],
                 "encabezado": datos,
+                "texto_busqueda": texto_busqueda,
             }
         )
         self.filas_encabezado.append(fila)
@@ -2461,8 +2815,9 @@ class Verificador(tk.Tk):
 
     def _crear_encabezado(self, parsed: dict) -> None:
         """Panel de encabezado, armado desde las claves del dict del parser."""
+        self._nueva_seccion()
         self._encabezado_abierto = True
-        cabecera = tk.Frame(self.interior, bg=BG)
+        cabecera = tk.Frame(self._contenedor_actual or self.lienzo, bg=BG)
         cabecera.pack(fill="x", padx=6, pady=(10, 2))
         self._cabecera_encabezado = cabecera
         self._boton_encabezado = tk.Button(
@@ -2486,14 +2841,26 @@ class Verificador(tk.Tk):
             font=("DejaVu Sans", 8),
         ).pack(side="right")
 
-        self._caja_encabezado = tk.Frame(self.interior, bg=BG)
+        self._caja_encabezado = tk.Frame(
+            self._contenedor_actual or self.lienzo, bg=BG
+        )
         self._caja_encabezado.pack(fill="x")
+        tk.Label(
+            self._caja_encabezado,
+            text=(
+                f"versión del parser: {PARSER_VERSION} · "
+                f"código {PARSER_HASH[:12]}…"
+            ),
+            bg=BG,
+            fg=MUTED,
+            anchor="w",
+            font=("DejaVu Sans", 8, "italic"),
+        ).pack(fill="x", padx=8, pady=(0, 4))
 
         for clave in (
             "tipo_documento",
             "estilo_jerarquia",
             "fuente_rectora",
-            "parser_version",
         ):
             self._crear_fila_encabezado(
                 etiqueta_encabezado(clave),
@@ -2549,6 +2916,7 @@ class Verificador(tk.Tk):
         self._crear_fila_encabezado(
             etiqueta_encabezado("faltan_integrantes"),
             {"tipo": "campo", "clave": "faltan_integrantes", "valor": None},
+            valor_texto="(ninguno)",
             alto=3,
         )
 
@@ -2591,6 +2959,8 @@ class Verificador(tk.Tk):
                 extra=f"motivo: {motivo if motivo else '(sin dato)'}",
             )
 
+        self._cerrar_seccion()
+
     def _construir_filas(self, parsed: dict) -> None:
         unidades = parsed.get("unidades") or []
         citas = parsed.get("citas") or []
@@ -2607,9 +2977,11 @@ class Verificador(tk.Tk):
         self._ids_referenciados.clear()
 
         self._crear_encabezado(parsed)
+
+        self._nueva_seccion()
         self._bloque("ESTRUCTURA DEL DOCUMENTO")
         tk.Label(
-            self.interior,
+            self._contenedor_actual or self.lienzo,
             text="seleccioná una cita para abrir su editor abajo",
             bg=BG,
             fg=MUTED,
@@ -2618,13 +2990,16 @@ class Verificador(tk.Tk):
         ).pack(fill="x", padx=8, pady=(0, 2))
         if not unidades:
             tk.Label(
-                self.interior,
+                self._contenedor_actual or self.lienzo,
                 text="El parser no detectó unidades.",
                 bg=BG,
                 fg=MUTED,
                 anchor="w",
             ).pack(fill="x", padx=8, pady=4)
+        self._cerrar_seccion()
+
         for unidad in unidades:
+            self._nueva_seccion()
             self._crear_unidad(unidad, numeros)
             self._crear_bibliografia(
                 unidad.get("bibliografia_unidad") or [],
@@ -2650,6 +3025,7 @@ class Verificador(tk.Tk):
                             "bibliografía del subpunto",
                             subpunto.get("codigo"),
                         )
+            self._cerrar_seccion()
 
         general: list[int] = []
         for indice, cita in enumerate(citas):
@@ -2660,34 +3036,45 @@ class Verificador(tk.Tk):
             if indice is not None and indice not in general:
                 general.append(indice)
         if general:
+            self._nueva_seccion()
             self._bloque("BIBLIOGRAFÍA GENERAL")
             for indice in general:
                 if indice in self._ids_referenciados:
                     continue
                 self._crear_cita(self.estados_citas[indice], 20)
                 self._ids_referenciados.add(indice)
+            self._cerrar_seccion()
 
         sin_ubicar = [
             indice for indice in range(len(citas)) if indice not in self._ids_referenciados
         ]
         if sin_ubicar:
+            self._nueva_seccion()
             self._bloque("CITAS SIN UBICAR")
             for indice in sin_ubicar:
                 self._crear_cita(self.estados_citas[indice], 20)
                 self._ids_referenciados.add(indice)
+            self._cerrar_seccion()
 
         if not citas:
+            self._nueva_seccion()
             tk.Label(
-                self.interior,
+                self._contenedor_actual or self.lienzo,
                 text="El parser no detectó citas.",
                 bg=BG,
                 fg=MUTED,
                 anchor="w",
             ).pack(fill="x", padx=8, pady=4)
+            self._cerrar_seccion()
 
+        self._nueva_seccion()
         self._bloque("OBSERVACIONES")
         self._crear_observaciones()
-        self._enlazar_rueda(self.interior)
+        self._cerrar_seccion()
+
+        for marco in self._secciones:
+            self._enlazar_rueda(marco)
+        self._reubicar_secciones()
 
     def _cargar_documento(self, extraido: dict) -> None:
         self.doc.configure(state="normal")
@@ -2896,10 +3283,8 @@ class Verificador(tk.Tk):
     def _filas_visibles(self) -> list[dict]:
         if not hasattr(self, "lienzo"):
             return []
-        inicio, fin = self.lienzo.yview()
-        alto = max(1, self.interior.winfo_height())
-        arriba, abajo = inicio * alto, fin * alto
-        base = self.interior.winfo_rooty()
+        top = self.lienzo.winfo_rooty()
+        bottom = top + self.lienzo.winfo_height()
         filas = self.filas_unidades + self.filas_puntos
         if self._encabezado_abierto:
             filas = self.filas_encabezado + filas
@@ -2908,9 +3293,9 @@ class Verificador(tk.Tk):
         return [
             fila
             for fila in filas
-            if fila["frame"].winfo_rooty() - base < abajo
-            and fila["frame"].winfo_rooty() - base + fila["frame"].winfo_height()
-            > arriba
+            if fila["frame"].winfo_ismapped()
+            and fila["frame"].winfo_rooty() < bottom
+            and fila["frame"].winfo_rooty() + fila["frame"].winfo_height() > top
         ]
 
     def marcar_visibles(self) -> None:
@@ -3246,6 +3631,353 @@ class Verificador(tk.Tk):
         except OSError as exc:
             self.var_guardado.set(f"No se pudo abrir la carpeta: {exc}")
 
+    # -------------------------------------------------------- código parser
+    def _datos_parser_guardados(self) -> dict:
+        if not self.documento:
+            return {}
+        ruta = self._ruta_proyecto() / "work" / "parsed.json"
+        try:
+            return json.loads(ruta.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def _alternar_panel_codigo(self) -> None:
+        if self._panel_codigo is not None and self._panel_codigo.winfo_exists():
+            self._cerrar_panel_codigo()
+            return
+        self._crear_panel_codigo()
+
+    def _cerrar_panel_codigo(self) -> None:
+        if self._panel_codigo is not None:
+            try:
+                self._panel_codigo.destroy()
+            except tk.TclError:
+                pass
+        self._panel_codigo = None
+        self._codigo_texto = None
+        self._codigo_lineas = None
+        self._codigo_selector = None
+        self.var_codigo_busqueda.set("")
+        self.var_codigo_contador.set("")
+        self._codigo_coincidencias = []
+        self._codigo_indice = -1
+        self._lente_hallazgos = []
+        self._lente_lista = None
+        self.var_lente_resumen.set("")
+
+    def _base_codigo(self) -> Path:
+        if self._parser_src is not None:
+            return self._parser_src.parent
+        return REPO / "engine" / "fenix_engine"
+
+    def _modulos_codigo(self) -> list[str]:
+        if self._parser_src is not None:
+            return [self._parser_src.name]
+        return modulos_engine()
+
+    def _texto_documento(self) -> str:
+        try:
+            return self.doc.get("1.0", "end-1c")
+        except (AttributeError, tk.TclError):
+            return ""
+
+    def _crear_panel_codigo(self) -> None:
+        top = tk.Toplevel(self)
+        top.title("Código del parser")
+        top.geometry("1040x720+80+30")
+        top.transient(self)
+        top.protocol("WM_DELETE_WINDOW", self._cerrar_panel_codigo)
+        self._panel_codigo = top
+
+        datos = self._datos_parser_guardados()
+        estado, mensaje = estado_banda_codigo(
+            datos.get("parser_version"),
+            datos.get("parser_hash"),
+            PARSER_VERSION,
+            PARSER_HASH,
+        )
+        colores = {
+            "verde": ("#e6f4ea", "#1e5b3a"),
+            "rojo": ("#fdecea", "#8a1f1f"),
+            "ambar": ("#fff4e0", "#7a5a1f"),
+        }
+        fondo, tinta = colores[estado]
+        banda = tk.Frame(top, bg=fondo, padx=10, pady=8)
+        banda.pack(fill="x")
+        tk.Label(
+            banda,
+            text=mensaje,
+            bg=fondo,
+            fg=tinta,
+            anchor="w",
+            justify="left",
+            wraplength=940,
+            font=("DejaVu Sans", 9),
+        ).pack(side="left", fill="x", expand=True)
+        if estado in ("rojo", "ambar"):
+            tk.Button(
+                banda,
+                text="reprocesar ahora",
+                command=self._reprocesar_desde_panel,
+            ).pack(side="right", padx=(8, 0))
+
+        barra = ttk.Frame(top, padding=(8, 6))
+        barra.pack(fill="x")
+        ttk.Label(barra, text="archivo", style="Muted.TLabel").pack(side="left")
+        modulos = self._modulos_codigo()
+        selector = ttk.Combobox(barra, values=modulos, state="readonly", width=26)
+        actual = self._codigo_modulo if self._codigo_modulo in modulos else modulos[0]
+        selector.set(actual)
+        selector.pack(side="left", padx=(6, 12))
+        selector.bind(
+            "<<ComboboxSelected>>", lambda _e: self._cargar_codigo(selector.get())
+        )
+        self._codigo_selector = selector
+        ttk.Label(barra, text="buscar", style="Muted.TLabel").pack(side="left")
+        entrada = ttk.Entry(barra, textvariable=self.var_codigo_busqueda)
+        entrada.pack(side="left", fill="x", expand=True, padx=(6, 6))
+        entrada.bind("<Return>", lambda _e: self._buscar_codigo())
+        ttk.Button(barra, text="Buscar", command=self._buscar_codigo).pack(side="left")
+        ttk.Label(
+            barra, textvariable=self.var_codigo_contador, style="Muted.TLabel"
+        ).pack(side="left", padx=(8, 0))
+        top.bind("<Control-f>", lambda _e: (entrada.focus_set(), "break"))
+
+        lente = ttk.Frame(top, padding=(8, 0, 8, 4))
+        lente.pack(fill="x")
+        ttk.Label(
+            lente, textvariable=self.var_lente_resumen, style="Muted.TLabel"
+        ).pack(anchor="w")
+        fila_lista = ttk.Frame(lente)
+        fila_lista.pack(fill="x", pady=(2, 0))
+        lista = tk.Listbox(
+            fila_lista,
+            height=4,
+            activestyle="none",
+            exportselection=False,
+            font=("DejaVu Sans", 8),
+            bg="#ffffff",
+            fg=FG,
+            relief="solid",
+            bd=1,
+            highlightthickness=0,
+        )
+        lista.pack(side="left", fill="x", expand=True)
+        lista_vsb = ttk.Scrollbar(fila_lista, orient="vertical", command=lista.yview)
+        lista_vsb.pack(side="right", fill="y")
+        lista.configure(yscrollcommand=lista_vsb.set)
+        lista.bind("<<ListboxSelect>>", self._ir_a_hallazgo)
+        self._lente_lista = lista
+
+        cuerpo = ttk.Frame(top, padding=(8, 0, 8, 8))
+        cuerpo.pack(fill="both", expand=True)
+        cuerpo.rowconfigure(0, weight=1)
+        cuerpo.columnconfigure(1, weight=1)
+        lineas = tk.Text(
+            cuerpo,
+            width=5,
+            wrap="none",
+            font=("DejaVu Sans Mono", 9),
+            bg=BG_HUE,
+            fg=MUTED,
+            relief="flat",
+            padx=4,
+            pady=4,
+            takefocus=0,
+            highlightthickness=0,
+        )
+        lineas.grid(row=0, column=0, sticky="ns")
+        lineas.configure(state="disabled")
+        self._codigo_lineas = lineas
+        codigo = tk.Text(
+            cuerpo,
+            wrap="none",
+            font=("DejaVu Sans Mono", 9),
+            bg="#ffffff",
+            fg=FG,
+            relief="flat",
+            padx=6,
+            pady=4,
+            highlightthickness=0,
+        )
+        codigo.grid(row=0, column=1, sticky="nsew")
+        vsb = ttk.Scrollbar(cuerpo, orient="vertical")
+        hsb = ttk.Scrollbar(cuerpo, orient="horizontal")
+        vsb.grid(row=0, column=2, sticky="ns")
+        hsb.grid(row=1, column=1, sticky="ew")
+
+        def sincronizar(first: str, last: str) -> None:
+            vsb.set(first, last)
+            lineas.yview_moveto(first)
+
+        codigo.configure(yscrollcommand=sincronizar, xscrollcommand=hsb.set)
+        vsb.configure(command=codigo.yview)
+        hsb.configure(command=codigo.xview)
+        codigo.configure(state="disabled")
+        self._codigo_texto = codigo
+        codigo.tag_configure("codigo_match", background=COINCIDENCIA_BG)
+        codigo.tag_configure("codigo_activo", background=ACTIVA_BG)
+        codigo.tag_configure("lente_comentario", background="#e3ecf5")
+        codigo.tag_configure("lente_codigo", background="#fad7d3")
+        codigo.tag_configure("lente_identificador", background="#f7e6bf")
+        codigo.tag_configure("lente_activo", underline=True)
+        for secuencia in ("<<Copy>>", "<Control-c>"):
+            codigo.bind(secuencia, lambda _e: "break")
+            lineas.bind(secuencia, lambda _e: "break")
+        for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            lineas.bind(
+                secuencia, lambda e, w=codigo: self._rueda_texto(e, w)
+            )
+        self._cargar_codigo(actual)
+        top.lift()
+        top.focus_set()
+
+    def _cargar_codigo(self, nombre: str) -> None:
+        base = self._base_codigo().resolve()
+        ruta = (base / nombre).resolve()
+        try:
+            ruta.relative_to(base)
+        except ValueError:
+            return
+        if not ruta.is_file():
+            return
+        try:
+            contenido = ruta.read_text(encoding="utf-8")
+        except OSError:
+            return
+        self._codigo_modulo = nombre
+        codigo = self._codigo_texto
+        lineas = self._codigo_lineas
+        if codigo is None or lineas is None:
+            return
+        codigo.configure(state="normal")
+        codigo.delete("1.0", "end")
+        codigo.insert("1.0", contenido)
+        codigo.configure(state="disabled")
+        cantidad = contenido.count("\n") + 1
+        lineas.configure(state="normal")
+        lineas.delete("1.0", "end")
+        lineas.insert("1.0", "\n".join(str(i) for i in range(1, cantidad + 1)))
+        lineas.configure(state="disabled")
+        codigo.yview_moveto(0)
+        lineas.yview_moveto(0)
+        self._codigo_coincidencias = []
+        self._codigo_indice = -1
+        self.var_codigo_contador.set("")
+        if self._codigo_selector is not None:
+            self._codigo_selector.set(nombre)
+        self._aplicar_lente(contenido)
+
+    def _aplicar_lente(self, contenido: str) -> None:
+        codigo = self._codigo_texto
+        if codigo is None:
+            return
+        for clase in ETIQUETA_CLASE:
+            codigo.tag_remove(f"lente_{clase}", "1.0", "end")
+        codigo.tag_remove("lente_activo", "1.0", "end")
+        if self._lente_lista is not None:
+            self._lente_lista.delete(0, "end")
+
+        texto_documento = self._texto_documento()
+        if not texto_documento:
+            self._lente_hallazgos = []
+            self.var_lente_resumen.set(
+                "documento aún sin cargar: la lente se calcula al abrir el panel"
+            )
+            return
+
+        hallazgos = analizar_codigo(contenido, texto_documento)
+        self._lente_hallazgos = hallazgos
+        for hallazgo in hallazgos:
+            codigo.tag_add(
+                f"lente_{hallazgo['clase']}",
+                hallazgo["inicio"],
+                hallazgo["fin"],
+            )
+            if self._lente_lista is not None:
+                texto = hallazgo["texto"]
+                if len(texto) > 60:
+                    texto = texto[:57] + "…"
+                self._lente_lista.insert(
+                    "end",
+                    f"línea {hallazgo['linea']} · {hallazgo['clase']} · «{texto}»",
+                )
+        if hallazgos:
+            self.var_lente_resumen.set(resumen_lente(hallazgos))
+        else:
+            self.var_lente_resumen.set(
+                "sin coincidencias distintivas con el documento abierto"
+            )
+
+    def _ir_a_hallazgo(self, _evento: object | None = None) -> None:
+        if self._lente_lista is None or self._codigo_texto is None:
+            return
+        seleccion = self._lente_lista.curselection()
+        if not seleccion:
+            return
+        indice = seleccion[0]
+        if not 0 <= indice < len(self._lente_hallazgos):
+            return
+        hallazgo = self._lente_hallazgos[indice]
+        codigo = self._codigo_texto
+        codigo.tag_remove("lente_activo", "1.0", "end")
+        codigo.tag_add("lente_activo", hallazgo["inicio"], hallazgo["fin"])
+        codigo.tag_raise("lente_activo")
+        codigo.yview(f"{linea_con_margen(hallazgo['linea'])}.0")
+        codigo.focus_set()
+
+    def _buscar_codigo(self) -> None:
+        codigo = self._codigo_texto
+        if codigo is None:
+            return
+        codigo.tag_remove("codigo_match", "1.0", "end")
+        codigo.tag_remove("codigo_activo", "1.0", "end")
+        self._codigo_coincidencias = []
+        self._codigo_indice = -1
+        consulta = self.var_codigo_busqueda.get().strip()
+        if not consulta:
+            self.var_codigo_contador.set("")
+            return
+        contenido = codigo.get("1.0", "end-1c")
+        aguja = consulta.casefold()
+        base = contenido.casefold()
+        posicion = base.find(aguja)
+        while posicion >= 0:
+            inicio = codigo.index(f"1.0 + {posicion} chars")
+            fin = codigo.index(f"1.0 + {posicion + len(consulta)} chars")
+            codigo.tag_add("codigo_match", inicio, fin)
+            self._codigo_coincidencias.append((inicio, fin))
+            posicion = base.find(aguja, posicion + len(consulta))
+        if not self._codigo_coincidencias:
+            self.var_codigo_contador.set("sin coincidencias")
+            return
+        self._codigo_indice = 0
+        self._mostrar_coincidencia_codigo()
+
+    def _mostrar_coincidencia_codigo(self) -> None:
+        codigo = self._codigo_texto
+        if codigo is None or not self._codigo_coincidencias:
+            return
+        inicio, fin = self._codigo_coincidencias[self._codigo_indice]
+        codigo.tag_remove("codigo_activo", "1.0", "end")
+        codigo.tag_add("codigo_activo", inicio, fin)
+        codigo.tag_raise("codigo_activo")
+        linea = int(codigo.index(inicio).split(".")[0])
+        codigo.yview(f"{linea_con_margen(linea)}.0")
+        total = len(self._codigo_coincidencias)
+        self.var_codigo_contador.set(
+            f"{self._codigo_indice + 1} de {total}"
+        )
+
+    def _reprocesar_desde_panel(self) -> None:
+        if not self.documento:
+            return
+        self._cerrar_panel_codigo()
+        self._ejecutar_pipeline(
+            self._generacion,
+            f"parser actualizado: reprocesando {self.documento.name}",
+        )
+
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
@@ -3266,6 +3998,12 @@ def main(argv: list[str] | None = None) -> None:
             "(nombre, tallo, slug o ruta)"
         ),
     )
+    parser.add_argument(
+        "--parser-src",
+        metavar="RUTA",
+        type=Path,
+        help="archivo alternativo del parser (solo para probar la lente)",
+    )
     args = parser.parse_args(argv)
 
     ruta = args.ruta.expanduser() if args.ruta else None
@@ -3274,10 +4012,17 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(2)
 
     if ruta is not None and ruta.is_dir():
-        app = Verificador(carpeta=ruta, empezar_en=args.empezar_en)
+        app = Verificador(
+            carpeta=ruta,
+            empezar_en=args.empezar_en,
+            parser_src=args.parser_src,
+        )
     else:
         app = Verificador(
-            documento=ruta, proyecto=args.proyecto, empezar_en=args.empezar_en
+            documento=ruta,
+            proyecto=args.proyecto,
+            empezar_en=args.empezar_en,
+            parser_src=args.parser_src,
         )
     app.mainloop()
 

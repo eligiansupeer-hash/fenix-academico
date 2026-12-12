@@ -20,6 +20,10 @@ from .segmentar import segmentar
 # cuando ``work/parsed.json`` no tiene exactamente esta versión.
 PARSER_VERSION = "2026-12-12.1"
 
+# Huella del código de este archivo, calculada al importar. El verificador la
+# compara con la guardada en parsed.json para no auditar un código distinto.
+PARSER_HASH = hashlib.sha256(Path(__file__).resolve().read_bytes()).hexdigest()
+
 # --------------------------------------------------------------------------- #
 # Normalización
 # --------------------------------------------------------------------------- #
@@ -2545,6 +2549,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
 
     return {
         "parser_version": PARSER_VERSION,
+        "parser_hash": PARSER_HASH,
         "tipo_documento": tipo_doc,
         "calidad": calidad,
         "metadatos": extraer_metadatos(paginas),

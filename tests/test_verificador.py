@@ -11,6 +11,7 @@ from verificador import (  # noqa: E402
     MAX_HISTORIAL,
     PARSER_VERSION,
     HistorialMarcas,
+    analizar_codigo,
     bloques_documento,
     cache_parser_vigente,
     categoria_json,
@@ -18,17 +19,22 @@ from verificador import (  # noqa: E402
     coincidencias_documento,
     construir_salida,
     contadores,
+    debe_scrollear_canvas,
+    estado_banda_codigo,
     estado_verificacion,
     etiqueta_encabezado,
     indice_busqueda,
     indice_documento,
     linea_con_margen,
     metadatos_para_panel,
+    modulos_engine,
     nombre_titulo_coinciden,
     normalizar_busqueda,
     normalizar_consulta,
     normalizar_panel,
     pagina_en,
+    parece_regex,
+    resumen_lente,
     texto_busqueda_encabezado,
     tipo_por_etiqueta,
 )
@@ -629,4 +635,87 @@ def test_historial_marcas_acumula_persiste_y_es_fifo():
 
 def test_colores_de_resaltado_son_distintos():
     assert len({COINCIDENCIA_BG, ACTIVA_BG, HISTORIAL_BG}) == 3
+
+
+def test_banda_codigo_verde_roja_y_ambar():
+    estado, mensaje = estado_banda_codigo("v1", "abc", "v1", "abc")
+    assert estado == "verde"
+    assert "sha256 abc" in mensaje
+    estado, mensaje = estado_banda_codigo("v1", "abc", "v2", "def")
+    assert estado == "rojo"
+    assert "NO es el que produjo" in mensaje
+    estado, mensaje = estado_banda_codigo("v1", None, "v1", "abc")
+    assert estado == "ambar"
+    assert "no registró el hash" in mensaje
+    estado, _mensaje = estado_banda_codigo(None, None, "v1", "abc")
+    assert estado == "ambar"
+
+
+def test_modulos_engine_se_lista_sin_rutas_absolutas():
+    modulos = modulos_engine()
+    assert "parse.py" in modulos
+    assert "paths.py" in modulos
+    assert all(modulo.endswith(".py") for modulo in modulos)
+    assert all(not modulo.startswith("/") for modulo in modulos)
+
+
+def test_parece_regex_distingue_patrones_de_contenido():
+    assert parece_regex(r"BORDA,\s+Guillermo")
+    assert parece_regex("[A-Z]{2,}")
+    assert parece_regex("uno|otro")
+    assert not parece_regex("BORDA, Guillermo")
+    assert not parece_regex("Universidad Nacional de La Plata")
+
+
+def test_lente_clasifica_comentario_string_y_omite_regex():
+    documento = (
+        "Bibliografía: BORDA, Guillermo. Tratado de derecho civil. "
+        "Y también COMPAGNUCCI, Rubén."
+    )
+    fuente = (
+        "# ejemplo: BORDA, Guillermo\n"
+        'NOMBRE_FIJO = "BORDA, Guillermo"\n'
+        'PATRON = r"BORDA,\\s+Guillermo"\n'
+    )
+    hallazgos = analizar_codigo(fuente, documento)
+    por_linea = {hallazgo["linea"]: hallazgo for hallazgo in hallazgos}
+    assert por_linea[1]["clase"] == "comentario"
+    assert por_linea[2]["clase"] == "codigo"
+    assert 3 not in por_linea  # el literal regex no ensucia la lente
+    assert resumen_lente(hallazgos) == (
+        "1 en código · 1 en comentarios · 0 en identificadores"
+    )
+
+
+def test_lente_marca_apellido_bibliografico_y_no_facultad_generica():
+    documento = "COMPAGNUCCI, Rubén. La Facultad, sede del examen."
+    fuente = 'APELLIDO = "COMPAGNUCCI"\nSEDE = "Facultad"\n'
+    hallazgos = analizar_codigo(fuente, documento)
+    lineas = {hallazgo["linea"] for hallazgo in hallazgos}
+    assert 1 in lineas
+    assert 2 not in lineas
+
+
+def test_resumen_lente_cuenta_las_tres_clases():
+    hallazgos = [
+        {"clase": "comentario"},
+        {"clase": "comentario"},
+        {"clase": "comentario"},
+        {"clase": "codigo"},
+        {"clase": "identificador"},
+    ]
+    assert resumen_lente(hallazgos) == (
+        "1 en código · 3 en comentarios · 1 en identificadores"
+    )
+    assert resumen_lente([]) == "0 en código · 0 en comentarios · 0 en identificadores"
+
+
+def test_widgets_con_scroll_propio_no_scrollean_el_canvas():
+    assert not debe_scrollear_canvas("Text")
+    assert not debe_scrollear_canvas("Entry")
+    assert not debe_scrollear_canvas("TEntry")
+    assert not debe_scrollear_canvas("TCombobox")
+    assert debe_scrollear_canvas("Frame")
+    assert debe_scrollear_canvas("Label")
+    assert debe_scrollear_canvas("Button")
 

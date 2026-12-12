@@ -1,4 +1,7 @@
-from fenix_engine.parse import PARSER_VERSION, a_entero, parsear
+import hashlib
+from pathlib import Path
+
+from fenix_engine.parse import PARSER_HASH, PARSER_VERSION, a_entero, parsear
 
 PROGRAMA = [
     {
@@ -51,6 +54,17 @@ def test_resultado_lleva_version_del_parser():
     r = _parseado()
     assert r["parser_version"] == PARSER_VERSION
     assert PARSER_VERSION == "2026-12-12.1"
+
+
+def test_parser_hash_es_sha256_del_archivo_actual():
+    import fenix_engine.parse as parse_mod
+
+    esperado = hashlib.sha256(
+        Path(parse_mod.__file__).resolve().read_bytes()
+    ).hexdigest()
+    assert PARSER_HASH == esperado
+    assert _parseado()["parser_hash"] == PARSER_HASH
+    assert len(PARSER_HASH) == 64
 
 
 def test_titulo_interno_se_extrae_tal_cual():
