@@ -506,16 +506,18 @@ def _comparar_verdad_negativa(
     verdad_norm = normalizar(verdad)
     if not verdad_norm:
         return "difiere", "texto vacío en la revisión"
-    for codigo, texto in actuales:
-        actual_norm = normalizar(texto)
-        if not actual_norm:
-            continue
-        referencia = codigo or "una fila sin código"
-        if actual_norm == verdad_norm:
+    normalizadas = [
+        (codigo, texto, normalizar(texto)) for codigo, texto in actuales
+    ]
+    for codigo, _, actual_norm in normalizadas:
+        if actual_norm and actual_norm == verdad_norm:
+            referencia = codigo or "una fila sin código"
             return "difiere", (
                 f"la entrada marcada «falso» sigue en el parser como {referencia}"
             )
-        if verdad_norm in actual_norm:
+    for codigo, texto, actual_norm in normalizadas:
+        if actual_norm and verdad_norm in actual_norm:
+            referencia = codigo or "una fila sin código"
             return "presente_dentro_de", (
                 "la entrada marcada «falso» sigue presente dentro de "
                 f"{referencia}: «{texto[:90]}»"

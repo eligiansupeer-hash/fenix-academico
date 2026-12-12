@@ -576,6 +576,18 @@ def test_verdad_negativa_contenida_en_fila_mas_larga_es_presente_dentro_de(
     assert resultado.exit_code == 1
 
 
+def test_verdad_negativa_prefiere_coincidencia_exacta_sobre_contenida():
+    actuales = [
+        ("1.1", "El texto inválido y algo más"),
+        ("1.2", "El texto inválido"),
+    ]
+    clasificacion, causa = aceptacion._comparar_verdad_negativa(
+        "El texto inválido", actuales
+    )
+    assert clasificacion == "difiere"
+    assert "1.2" in causa
+
+
 def test_pasada1_aporta_la_verdad_humana_cuando_el_json_no_la_tiene(tmp_path):
     base = {
         "documento": "doc.pdf",

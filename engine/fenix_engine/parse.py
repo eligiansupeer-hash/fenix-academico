@@ -18,7 +18,7 @@ from .segmentar import segmentar
 
 # Versión del parser. Cambiarla invalida todo caché: el verificador reprocesa
 # cuando ``work/parsed.json`` no tiene exactamente esta versión.
-PARSER_VERSION = "2026-12-12.6"
+PARSER_VERSION = "2026-12-12.7"
 
 # Huella del código de este archivo, calculada al importar. El verificador la
 # compara con la guardada en parsed.json para no auditar un código distinto.
@@ -331,9 +331,24 @@ _NO_APELLIDOS = {
     "INTRODUCCIÓN", "INTRODUCCION", "CONCLUSIÓN", "CONCLUSION", "BLOQUE", "MÓDULO",
     "MODULO", "EJE", "NÚCLEO", "NUCLEO", "TALLER", "GUÍA", "GUIA",
 }
-_NUMERALES_ROMANOS = {
-    "XVI", "XVII", "XVIII", "XIX", "XX", "XXI", "XXII", "XXIII", "XXIV", "XXV",
-}
+# Sintaxis romana canónica: miles, centenas, decenas y unidades con las formas
+# sustractivas permitidas (IX, IV, XL, XC, CD, CM). Rechaza "IIII", "IC", "VX".
+_ROMANO_CANONICO = re.compile(
+    r"^M{0,4}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$"
+)
+
+
+def es_numeral_romano(token: str) -> bool:
+    """¿El token es un numeral romano sintácticamente válido ("XIV", "XXVI")?
+
+    No alcanza con que todas sus letras pertenezcan al alfabeto romano: la
+    notación sustractiva y la repetición tienen reglas. "IIII" o "IC" no son
+    numerales, aunque estén formados por letras válidas.
+    """
+    t = token.strip().upper()
+    return bool(t) and bool(_ROMANO_CANONICO.fullmatch(t))
+
+
 # "Apellido, Nombre" en Altas mixtas, con iniciales ("Hernández R., Dormido R.").
 _ENTRADA_MIXTA = re.compile(
     r"^[A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü'’\-]{1,32}"
@@ -383,11 +398,16 @@ def _inicia_por_apellido_mayusculas(linea: str) -> bool:
     if not partes:
         return False
     token = partes[0].strip(".,:;()[]{}").upper()
-    if token in _NUMERALES_ROMANOS or token in _NO_APELLIDOS:
+    if token in _NO_APELLIDOS:
         return False
     if not _es_palabra_mayusculas(partes[0].strip(".,:;()[]{}")):
         return False
     resto = partes[1] if len(partes) > 1 else ""
+    # Un numeral romano es rótulo de sección ("XVI. CONTENIDOS"), salvo que
+    # venga seguido de coma o dos puntos: "DIX, Robert" es un apellido, no el
+    # ordinal "IX". La coma manda porque es la forma de una entrada.
+    if es_numeral_romano(token) and not re.match(r"\s*[,:]", resto):
+        return False
     # "BORDA, Guillermo" / "CROVI, Luis Daniel:" / "COMPAGNUCCI del CASO, Rubén"
     if re.match(r"\s*[,:]", resto):
         return True
@@ -2200,14 +2220,18 @@ def _enumeracion_inline(linea: str) -> bool:
 # --------------------------------------------------------------------------- #
 
 MIN_VINETAS_PARA_ALERTA = 15
+# Debajo de este volumen el PDF no es un documento: es una portada, una hoja
+# suelta o una extracción rota. No alcanza para declarar unidades implícitas.
+MIN_LINEAS_SUSTANTIVAS = 15
+MIN_CARACTERES_SUSTANTIVOS = 400
 PUNTOS_POR_VINETA_MINIMO = 1 / 3  # puntos esperados por cada viñeta
 MAX_CODIGOS_DUPLICADOS_TOLERADOS = 1  # alerta desde 2
 MAX_TITULOS_COLGADOS_TOLERADOS = 2  # alerta desde 3
 MIN_UNIDADES_SOBRE_DIVISION = 6
-# La fórmula original (páginas / 2) marcaba programas legítimos como Derecho
-# Civil I UNLP (16 unidades en 22 páginas); 0.8 deja pasar ese caso y sigue
-# atrapando documentos con una unidad cada menos de página y media.
-MAX_UNIDADES_POR_PAGINA = 0.8
+# Medido sobre los 21 PDF del corpus: el documento sano más denso es
+# 16-algoritmos con 7/9 = 0.778 unidades por página; 0.9 deja ~15% de margen y
+# un documento partido (p. ej. 12 unidades en 10 páginas = 1.2) sigue cayendo.
+MAX_UNIDADES_POR_PAGINA = 0.9
 FACTOR_DESBALANCE = 3  # una unidad con más del triple de la mediana de las demás
 
 _CONECTORES_COLGADOS = {
@@ -2222,6 +2246,20 @@ def _titulo_colgado(titulo: str) -> bool:
         return False
     ultima = limpio.split()[-1].lower().strip(".,;:")
     return ultima in _CONECTORES_COLGADOS
+
+
+def _texto_sustantivo(lineas: list[tuple[int, str]]) -> bool:
+    """¿El PDF trae cuerpo suficiente para intentar parsearlo como programa?
+
+    Se cuentan líneas con contenido real (>= 3 caracteres) y sus caracteres.
+    Un documento por debajo de cualquiera de los dos umbrales no puede sostener
+    unidades: fabricarlas produciría un falso verde.
+    """
+    utiles = [texto.strip() for _, texto in lineas if len(texto.strip()) >= 3]
+    return (
+        len(utiles) >= MIN_LINEAS_SUSTANTIVAS
+        and sum(len(texto) for texto in utiles) >= MIN_CARACTERES_SUSTANTIVOS
+    )
 
 
 def _hay_desbalance(unidades: list[Unidad]) -> bool:
@@ -2249,12 +2287,15 @@ def evaluar_calidad(
     codigos_duplicados: int = 0,
     titulos_colgados: int = 0,
     texto: str = "",
+    unidad_implicita: bool = False,
 ) -> dict:
     """El motor no adivina: si el documento no encaja, lo declara."""
     motivos: list[str] = []
     if not unidades:
         return {"nivel": "fallido", "motivos": ["sin_unidades"]}
 
+    if unidad_implicita:
+        motivos.append("unidad_implicita")
     total = sum(len(u.puntos) for u in unidades)
     nums = [u.numero for u in unidades]
     duplicadas = len(nums) - len(set(nums))
@@ -2280,9 +2321,11 @@ def evaluar_calidad(
         motivos.append("codigos_punto_duplicados")
     if titulos_colgados > MAX_TITULOS_COLGADOS_TOLERADOS:
         motivos.append("titulos_cortados")
-    if len(unidades) > max(
-        MIN_UNIDADES_SOBRE_DIVISION, paginas * MAX_UNIDADES_POR_PAGINA
-    ):
+    # Sin páginas no hay densidad medible: queda solo el piso absoluto.
+    tope_por_pagina = (
+        paginas * MAX_UNIDADES_POR_PAGINA if paginas > 0 else MIN_UNIDADES_SOBRE_DIVISION
+    )
+    if len(unidades) > max(MIN_UNIDADES_SOBRE_DIVISION, tope_por_pagina):
         motivos.append("sobre_division")
     if re.search(r"BIBLIOGRAF", texto, re.IGNORECASE) and not citas:
         motivos.append("bibliografia_no_encontrada")
@@ -2750,7 +2793,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         linea_previa = lineas[idx - 1][1].strip() if idx else ""
         linea_siguiente = lineas[idx + 1][1].strip() if idx + 1 < len(lineas) else ""
 
-        # 1. Bibliografía general
+        # Bibliografía general
         if _BIB_GENERAL.fullmatch(linea):
             cerrar_item()
             if bib_buffer:
@@ -2765,7 +2808,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             abrir_bloque(idx, linea, general=True)
             continue
 
-        # 1.5 Rótulo CALIFICADO ("Bibliografía específica", "de la unidad",
+        # Rótulo CALIFICADO ("Bibliografía específica", "de la unidad",
         # "complementaria"...): el calificador manda. La lista pertenece a la
         # unidad (o al contenedor en curso), nunca al último punto abierto.
         if _BIB_CALIFICADA.fullmatch(linea) and estado != "BIB_GENERAL":
@@ -2782,7 +2825,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             abrir_bloque(idx, linea)
             continue
 
-        # 1.6 Rótulo suelto (posible rótulo partido por la extracción del PDF).
+        # Rótulo suelto (posible rótulo partido por la extracción del PDF).
         # En mayúsculas es el rótulo de la unidad (o de la bibliografía general);
         # si ya estamos leyendo bibliografía, abre una lista nueva: el rótulo
         # del PDF no alcanza para heredar la categoría anterior.
@@ -2806,7 +2849,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             )
             continue
 
-        # 2. Macro-contenedor (tabla CONTENEDORES)
+        # Macro-contenedor (tabla CONTENEDORES)
         m = _MACRO.fullmatch(linea)
         if m:
             nombre = m.group("nombre")
@@ -2837,7 +2880,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             abrir_item("unidad", unidad, titulo)
             continue
 
-        # 2.5 Contenedor letrado ("A - Introducción"): familia detectada por pre-scan.
+        # Contenedor letrado ("A - Introducción"): familia detectada por pre-scan.
         if familia_letras:
             ml = _LETRA_UNIDAD.fullmatch(linea)
             if ml and len(ml.group(2)) < 100:
@@ -2860,7 +2903,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 abrir_item("unidad", unidad, titulo)
                 continue
 
-        # 3. Bibliografía del último nodo abierto ("Bibliografía:", "Lecturas:").
+        # Bibliografía del último nodo abierto ("Bibliografía:", "Lecturas:").
         mb = _BIB_UNIDAD.fullmatch(linea)
         if mb and estado != "BIB_GENERAL":
             cerrar_item()
@@ -2879,7 +2922,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             subpunto = None
             continue
 
-        # 3.5 Bloque de objetivos: sección que el motor NO extrae. No abre
+        # Bloque de objetivos: sección que el motor NO extrae. No abre
         # punto, no produce citas y no contamina el cuerpo de la unidad. Se
         # saltea hasta el próximo "Contenidos Temáticos:", bibliografía o
         # unidad (esos pasos ya se resolvieron arriba). Va antes de CONTENIDOS
@@ -2926,7 +2969,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             # preámbulo (no se inventa una unidad para un subtítulo suelto).
             estado = "CABECERA_UNIDAD" if unidad is not None else "PREAMBULO"
 
-        # 3.6 Bloque CONTENIDOS (nunca después de cerrar la bibliografía: la
+        # Bloque CONTENIDOS (nunca después de cerrar la bibliografía: la
         # columna "CONTENIDO" de un cronograma no reabre contenidos).
         if (
             unidad is not None
@@ -2939,7 +2982,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             subpunto = None
             continue
 
-        # 3.7 ¿Empieza el bloque administrativo? La bibliografía se cierra acá.
+        # ¿Empieza el bloque administrativo? La bibliografía se cierra acá.
         if estado in ("BIB_UNIDAD", "BIB_GENERAL") and _CIERRE_BIB.match(linea):
             cerrar_item()
             volcar_bib()
@@ -2953,7 +2996,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         if estado == "POST_BIB":
             continue
 
-        # 3.9 Encabezado de sección: el documento numera sus secciones con el
+        # Encabezado de sección: el documento numera sus secciones con el
         # mismo esquema que los puntos ("3. ORGANIZACIÓN…", "2.1. OBJETIVOS…").
         # Un encabezado en MAYÚSCULAS no abre punto; el código tampoco es el de
         # la unidad en curso, así que no puede ser un punto suyo.
@@ -2971,7 +3014,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 subpunto = None
                 continue
 
-        # 4.4 Un código al comienzo de una línea de bibliografía. Si detrás del
+        # Un código al comienzo de una línea de bibliografía. Si detrás del
         # código viene una entrada ("APELLIDO, N. (año)"), el número es una
         # referencia al punto y se descarta: la línea es la entrada, nunca un
         # punto. Si viene un título temático, el código abre el punto siguiente
@@ -3012,7 +3055,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     subpunto = None
                     bib_puntos = []
 
-        # 4. Sub-rótulos de categoría dentro del bloque ("GENERAL", "ESPECIAL",
+        # Sub-rótulos de categoría dentro del bloque ("GENERAL", "ESPECIAL",
         # "Bibliografía específica", "Bibliografía Adicional"...). Cambian la
         # categoría de las citas siguientes hasta el próximo sub-rótulo o el fin
         # del bloque. La palabra del documento manda, aunque sea desconocida.
@@ -3039,7 +3082,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 if _SUB_COMPLEMENTARIA.search(linea) or _SUB_OBLIGATORIA.search(linea):
                     continue
 
-        # 4.5 Marcador explícito de punto: "1.1.", "1.1. y 1.2.", "Punto 1.2".
+        # Marcador explícito de punto: "1.1.", "1.1. y 1.2.", "Punto 1.2".
         # Las citas que siguen pertenecen a esos puntos hasta el próximo marcador.
         if estado in ("BIB_UNIDAD", "BIB_GENERAL"):
             marcador = _MARCADOR_PUNTOS.fullmatch(linea)
@@ -3054,7 +3097,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 )
                 continue
 
-        # 5. Bibliografía: se acumula UNA entrada por vez. La entrada empieza
+        # Bibliografía: se acumula UNA entrada por vez. La entrada empieza
         # con APELLIDO EN MAYÚSCULAS / rótulo de obra y termina cuando empieza
         # la siguiente: NO se corta cada 4 líneas ni se parte por una coma
         # interna ("Olaciregui, TEA…", "Rubinzal Culzoni, Santa Fe…").
@@ -3101,7 +3144,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             bib_buffer.append(texto_entrada)
             continue
 
-        # 5.4 Entrada de bibliografía enumerada fuera de un bloque de
+        # Entrada de bibliografía enumerada fuera de un bloque de
         # bibliografía ("3.5. Batthyanyk…"). Se abre el mismo acumulador para
         # que las líneas siguientes se unan y la entrada no se corte.
         if estado not in ("BIB_UNIDAD", "BIB_GENERAL"):
@@ -3122,7 +3165,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 estado = "BIB_UNIDAD"
                 continue
 
-        # 5.5 Límites de ítem: etiquetas administrativas o de sección.
+        # Límites de ítem: etiquetas administrativas o de sección.
         # Cortan cualquier párrafo-título abierto (no solo la bibliografía).
         if _CIERRE_ITEM.fullmatch(linea):
             cerrar_item()
@@ -3132,7 +3175,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 estado = "CABECERA_UNIDAD"
             continue
 
-        # 6. Contenidos de la unidad
+        # Contenidos de la unidad
         if estado == "CONTENIDOS" and unidad is not None:
             letrado = _ITEM_LETRADO.fullmatch(linea)
             decimal = _DECIMAL.fullmatch(linea)
@@ -3196,7 +3239,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     nuevo_punto_libre(linea, idx)
             continue
 
-        # 7. Cita inline. Una línea de continuación ("Editorial…", "Pp.…")
+        # Cita inline. Una línea de continuación ("Editorial…", "Pp.…")
         # pertenece a la cita de la línea anterior, no abre una cita nueva.
         if (
             es_continuacion_bibliografia(linea)
@@ -3244,7 +3287,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 ultima_inline, ultima_inline_idx = cita, idx
                 continue
 
-        # 7b. Punto decimal
+        # Punto decimal
         decimal = _DECIMAL.fullmatch(linea)
         if decimal:
             codigo = decimal.group(1).strip()
@@ -3276,7 +3319,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             estado = "CUERPO_PUNTO"
             continue
 
-        # 8. Punto ordinal. Un párrafo que empieza en minúscula es continuación
+        # Punto ordinal. Un párrafo que empieza en minúscula es continuación
         # de la línea anterior, no un punto ("punto i…" se leía como "PUNTO i").
         ordinal = _ORDINAL.fullmatch(linea)
         if ordinal and linea[:1].islower():
@@ -3307,7 +3350,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             estado = "CUERPO_PUNTO"
             continue
 
-        # 9. Subpunto alfabético
+        # Subpunto alfabético
         sub = _SUBPUNTO_LETRA.fullmatch(linea)
         if sub and punto is not None:
             if _enumeracion_inline(linea):
@@ -3323,7 +3366,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             estado = "CUERPO_PUNTO"
             continue
 
-        # 9.5 Subtítulo temático libre
+        # Subtítulo temático libre
         if es_subtitulo_libre(linea):
             if estado == "CABECERA_UNIDAD" and unidad is not None:
                 if acumulador is not None and continua_titulo(
@@ -3348,7 +3391,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 estilo = "SUBTITULOS_TEMATICOS_LIBRES"
             continue
 
-        # 9.7 Viñeta genérica: límite de ítem. En contenidos abre un ítem nuevo;
+        # Viñeta genérica: límite de ítem. En contenidos abre un ítem nuevo;
         # en el cuerpo de la unidad se suma a la prosa.
         vineta = _VINETA.fullmatch(linea)
         if vineta:
@@ -3359,7 +3402,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             anotar_cuerpo(vineta.group(1).strip())
             continue
 
-        # 10. Continuación del párrafo-título
+        # Continuación del párrafo-título
         if acumulador is not None:
             tipo_item = acumulador.tipo
             if tipo_item in ("punto", "subpunto"):
@@ -3386,19 +3429,27 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     cerrar_item()
     volcar_bib()
 
-    # Un número de punto sin encabezado de unidad propio: se crea la unidad
-    # implícita para no perder el contenido.
-    for mayor in list(pendientes):
-        primera = pendientes[mayor][0]
-        nueva_unidad(
-            mayor, f"UNIDAD {mayor}", "", primera.pagina, implicita=True
-        )
+    sustantivo = _texto_sustantivo(lineas)
+    hay_unidad_explicita = any(not u.implicita for u in unidades)
+    if not sustantivo and not hay_unidad_explicita:
+        # Sin cuerpo suficiente y sin unidades declaradas por el documento no
+        # se fabrica una unidad: el gate debe poder declarar `sin_unidades` en
+        # vez de devolver un falso verde.
+        unidades = []
+    elif sustantivo:
+        # Un número de punto sin encabezado de unidad propio: se crea la unidad
+        # implícita para no perder el contenido.
+        for mayor in list(pendientes):
+            primera = pendientes[mayor][0]
+            nueva_unidad(
+                mayor, f"UNIDAD {mayor}", "", primera.pagina, implicita=True
+            )
 
-    if not unidades:
-        unidad = nueva_unidad(1, "UNIDAD 1", "Contenidos Analíticos", pagina_actual, True)
-        texto = " ".join(t for _, t in lineas[:15]).strip() or "Contenidos Analíticos"
-        titulo = limpiar_titulo(texto[:120])
-        unidad.puntos.append(Punto("1.1", titulo, pagina_actual, colapsar(texto), [titulo]))
+        if not unidades:
+            unidad = nueva_unidad(1, "UNIDAD 1", "Contenidos Analíticos", pagina_actual, True)
+            texto = " ".join(t for _, t in lineas[:15]).strip() or "Contenidos Analíticos"
+            titulo = limpiar_titulo(texto[:120])
+            unidad.puntos.append(Punto("1.1", titulo, pagina_actual, colapsar(texto), [titulo]))
     for u in unidades:
         if not u.puntos:
             u.puntos.append(Punto(f"{u.numero}.1", u.titulo, u.pagina, u.titulo, [u.titulo]))
@@ -3451,6 +3502,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         codigos_duplicados=codigos_duplicados,
         titulos_colgados=titulos_colgados,
         texto=texto,
+        unidad_implicita=any(u.implicita for u in unidades),
     )
     if tipo_doc == "multi_asignatura":
         calidad = {"nivel": "fallido", "motivos": ["varias_asignaturas_en_un_pdf"],
@@ -3460,6 +3512,14 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         calidad = {"nivel": "no_aplica", "motivos": ["documento_no_es_programa_de_catedra"],
                    "unidades": len(unidades), "puntos": sum(len(u.puntos) for u in unidades),
                    "citas": len(citas), "citas_rechazadas": len(rechazadas)}
+    if not sustantivo and not unidades and tipo_doc != "plan_de_carrera":
+        # Un PDF sin cuerpo no se clasifica por palabras sueltas ("plan",
+        # "carrera"): no hay documento que evaluar y la calidad es fallida.
+        # La excepción es un plan de carrera reconocible: no es un programa de
+        # cátedra, y `no_aplica` ya declara que el motor no lo evalúa como tal.
+        calidad = {"nivel": "fallido", "motivos": ["sin_unidades"],
+                   "unidades": 0, "puntos": 0, "citas": len(citas),
+                   "citas_rechazadas": len(rechazadas)}
     citas_por_punto: dict[str, list[str]] = {}
     citas_por_subpunto: dict[str, list[str]] = {}
     citas_por_unidad: dict[int, list[str]] = {}
@@ -3563,17 +3623,96 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     }
 
 
+_ORDEN_CALIDAD = {"ok": 4, "dudoso": 3, "no_aplica": 2, "fallido": 1}
+_ROLES_RECTORA = {"programa", "rectora", "principal", "fuente_rectora"}
+
+
+def _rol_declarado(meta: dict, fuente: dict) -> str:
+    """Rol explícito de una fuente según ``proyecto.json`` (o el ingest).
+
+    Se aceptan ``roles`` como dict (``{"archivo.pdf": "programa"}``) o como
+    lista de objetos (``[{"archivo": ..., "rol": ...}]``), y una clave directa
+    ``fuente_rectora``/``fuente_principal`` con el id o el nombre del archivo.
+    """
+    claves = [str(fuente.get("id") or ""), str(fuente.get("archivo") or "")]
+    roles = meta.get("roles")
+    if isinstance(roles, dict):
+        for clave in claves:
+            if clave and clave in roles:
+                return str(roles[clave]).strip().lower()
+    elif isinstance(roles, list):
+        for item in roles:
+            if not isinstance(item, dict):
+                continue
+            if item.get("id") in claves or item.get("archivo") in claves:
+                return str(item.get("rol") or "").strip().lower()
+    for campo in ("fuente_rectora", "fuente_principal"):
+        valor = str(meta.get(campo) or "").strip()
+        if valor and valor in claves:
+            return "rectora"
+    return str(fuente.get("rol") or "").strip().lower()
+
+
+def _calidad_parseo(resultado: dict) -> tuple[int, int, int, int]:
+    """Clave de calidad del parseo: nivel, luego riqueza de la estructura."""
+    nivel = _ORDEN_CALIDAD.get(resultado.get("calidad", {}).get("nivel", ""), 0)
+    puntos = sum(len(u.get("puntos", [])) for u in resultado.get("unidades", []))
+    return (nivel, puntos, len(resultado.get("unidades", [])), len(resultado.get("citas", [])))
+
+
+def _elegir_rectora(meta: dict, fuentes: list[dict]) -> tuple[dict, dict | None]:
+    """Elige la fuente rectora y, si hubo que comparar, su parseo ya hecho.
+
+    Criterio, en orden:
+    1. Rol explícito declarado en ``proyecto.json`` (o en la fuente ingerida):
+       ``programa``/``rectora``/``principal``. Si hay más de una, gana el
+       nombre de archivo menor para que la elección sea determinista.
+    2. Sin rol: se parsea cada fuente con texto y se elige por calidad del
+       parseo (nivel del gate, puntos, unidades, citas). El desempate final es
+       el nombre del archivo, ascendente. El nombre del archivo no decide por
+       sí solo: "programa.pdf" no tiene prioridad.
+    """
+    con_texto = [f for f in fuentes if f.get("texto")]
+    if not con_texto:
+        return fuentes[0], None
+
+    explicitas = sorted(
+        (f for f in con_texto if _rol_declarado(meta, f) in _ROLES_RECTORA),
+        key=lambda f: str(f.get("archivo") or f.get("id") or ""),
+    )
+    if explicitas:
+        elegida = explicitas[0]
+        return elegida, parsear(elegida.get("texto", []), elegida["id"])
+
+    evaluadas = [
+        (f, parsear(f.get("texto", []), f["id"])) for f in con_texto
+    ]
+    evaluadas.sort(
+        key=lambda par: (
+            tuple(-v for v in _calidad_parseo(par[1])),
+            str(par[0].get("archivo") or par[0].get("id") or ""),
+        )
+    )
+    return evaluadas[0]
+
+
 def parsear_proyecto(ruta: Path) -> dict:
-    """Lee work/extracted.json, parsea la fuente rectora y escribe work/parsed.json."""
+    """Lee work/extracted.json, parsea la fuente rectora y escribe work/parsed.json.
+
+    La fuente rectora no se elige por su nombre de archivo. Manda el rol
+    explícito de ``proyecto.json``; si no lo hay, se compara la calidad del
+    parseo de cada fuente con texto (nivel del gate, puntos, unidades, citas)
+    y el nombre de archivo solo desempata.
+    """
     datos = leer_json(ruta / "work" / "extracted.json")
     fuentes = datos.get("fuentes", [])
     if not fuentes:
         raise SystemExit("[error] no hay fuentes: corré 'fenix ingest' primero")
-    rectora = next(
-        (f for f in fuentes if "programa" in f["archivo"].lower() and f.get("texto")),
-        next((f for f in fuentes if f.get("texto")), fuentes[0]),
-    )
-    resultado = parsear(rectora.get("texto", []), rectora["id"])
+    meta_path = ruta / "proyecto.json"
+    meta = leer_json(meta_path) if meta_path.exists() else {}
+    rectora, resultado = _elegir_rectora(meta, fuentes)
+    if resultado is None:
+        resultado = parsear(rectora.get("texto", []), rectora["id"])
 
     # Un solo PDF con varios programas adentro: se segmenta y se parsea cada uno.
     if resultado.get("tipo_documento") == "multi_asignatura":
@@ -3642,10 +3781,12 @@ def _reconciliar(unidades: list[Unidad], citas: list[Cita]) -> list[Cita]:
                 compartidos = len(set(tokens_titulo) & set(tokens))
                 solape = compartidos / len(tokens_titulo) if tokens_titulo else 0.0
                 similitud = (64 - hamming(hash_titulo, simhash64(tokens))) / 64.0
-                afinidad = bonus + 0.65 * solape + 0.35 * similitud
+                # Los pesos suman 1.55 con bonus: se recorta a [0, 1] para que
+                # la afinidad sea comparable con cualquier umbral.
+                afinidad = min(1.0, bonus + 0.65 * solape + 0.35 * similitud)
                 if afinidad > mejor:
                     mejor, mejor_punto = afinidad, p
         cita.afinidad = round(mejor, 3)
-        if mejor >= UMBRAL_AFINIDAD and mejor_punto is not None:
+        if cita.afinidad >= UMBRAL_AFINIDAD and mejor_punto is not None:
             cita.punto_sugerido = mejor_punto.codigo
     return citas
