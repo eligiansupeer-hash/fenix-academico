@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import stat
 import tempfile
 import time
@@ -35,6 +36,7 @@ MAX_JSON = 8 * 1024 * 1024
 MAX_HTML = 4 * 1024 * 1024
 MAX_ARCHIVO = 1024 * 1024 * 1024
 REINTENTOS_HTTP = 3
+_CODIGO_SEGURO = re.compile(r"^[A-Za-z0-9_]{1,60}$")
 
 # Lista blanca de POST. Descargas y lecturas son GET.
 # Foros, tareas, exámenes, BBB y cualquier otro módulo quedan fuera.
@@ -69,6 +71,25 @@ class _NoModificado(Exception):
 
 def _cabecera(valor: str | None) -> str:
     return (valor or "").strip()
+
+
+def _detalle_error_json(primera: bytes, content_type: str) -> str:
+    """Detalle seguro si el cuerpo es un error JSON (nunca el cuerpo crudo)."""
+    tipo = (content_type or "").lower()
+    cuerpo = primera.lstrip()
+    parece_json = "json" in tipo or cuerpo.startswith(b'{"error"')
+    if not parece_json:
+        return ""
+    codigo = ""
+    try:
+        datos = json.loads(primera.decode("utf-8", errors="replace"))
+        if isinstance(datos, dict):
+            codigo = str(datos.get("errorcode") or "")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        pass
+    if codigo and _CODIGO_SEGURO.fullmatch(codigo):
+        return f"errorcode: {codigo}"
+    return "el campus devolvió JSON de error en lugar del archivo"
 
 
 class ClienteHTTP:
@@ -292,7 +313,20 @@ class ClienteHTTP:
         digest = hashlib.sha256()
         tamano = 0
         try:
+            try:
+                primera = respuesta.read(64 * 1024)
+            except OSError:
+                raise DescargaFallida(destino.name, "se cortó la conexión") from None
+            detalle = _detalle_error_json(
+                primera, _cabecera(_header(respuesta, "Content-Type"))
+            )
+            if detalle:
+                raise DescargaFallida(destino.name, detalle)
             with destino.open("wb") as salida:
+                if primera:
+                    digest.update(primera)
+                    salida.write(primera)
+                    tamano = len(primera)
                 tamano = self._copiar(respuesta, salida, digest, tamano)
         except DescargaFallida:
             destino.unlink(missing_ok=True)

@@ -3,9 +3,11 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 
 from campus.almacen import Almacen
 from campus.cli import main
+from campus.errores import DescargaFallida
 from campus.moodle import Archivo, Curso, Modulo, Seccion
 from tests.apoyo import ClienteFalso, crear_moodle
 
@@ -345,3 +347,60 @@ def test_solo_programas_con_caso_real_2041(tmp_path):
     ]
     assert len(plan.multimedia) == 1
     assert plan.omitidos_programa == 1
+
+
+def test_agrega_token_a_pluginfile_sin_token(tmp_path):
+    cliente = ClienteFalso()
+    curso = Curso(id=101, shortname="x", fullname="Curso", visible=True)
+    url = (
+        cliente.base_url
+        + "/webservice/pluginfile.php/1/mod_resource/content/1/obra.pdf?forcedownload=1"
+    )
+    cliente.archivos[url + "&token=TOKEN-DESCarga"] = (b"pdf", '"etag"')
+    secciones = _seccion(
+        [Archivo(nombre="Obra", filename="obra.pdf", url=url, tamano=3)]
+    )
+    almacen = Almacen(
+        cliente,
+        raiz=tmp_path / "destino",
+        pausa=0,
+        dormir=lambda _s: None,
+        token=lambda: "TOKEN-DESCarga",
+    )
+
+    resumen = almacen.bajar(curso, secciones, facultad="F", carrera="C")
+
+    assert resumen.nuevos == 1
+    assert "token=TOKEN-DESCarga" in cliente.descargas[0]
+    fuente = json.loads(
+        (tmp_path / "destino/F/C/Curso/obra.pdf.fuente.json").read_text(encoding="utf-8")
+    )
+    assert "token=" not in fuente["url"]
+    assert "TOKEN-DESCarga" not in fuente["url"]
+
+
+def test_errorcode_llega_al_resumen_sin_escribir(tmp_path):
+    class ClienteError(ClienteFalso):
+        def descargar(self, url: str, destino: Path, *, etag: str = "", modificado: str = ""):
+            raise DescargaFallida(destino.name, "errorcode: missingparam")
+
+    cliente = ClienteError()
+    curso = Curso(id=101, shortname="x", fullname="Curso", visible=True)
+    secciones = _seccion(
+        [
+            Archivo(
+                nombre="Obra",
+                filename="obra.pdf",
+                url=cliente.base_url + "/pluginfile.php/1/obra.pdf",
+                tamano=3,
+            )
+        ]
+    )
+    resumen = _almacen(cliente, tmp_path / "destino").bajar(
+        curso, secciones, facultad="F", carrera="C"
+    )
+
+    assert resumen.nuevos == 0
+    assert resumen.fallos == 1
+    assert "missingparam" in resumen.resultados[0][1]
+    assert not (tmp_path / "destino/F/C/Curso/obra.pdf").exists()

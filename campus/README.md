@@ -76,6 +76,7 @@ Desde `~/proyectos/fenix-academico`:
 ```bash
 .venv/bin/python -m campus check                 # token OK / token rechazado / sin credenciales
 .venv/bin/python -m campus cursos                # aulas del usuario + registro
+.venv/bin/python -m campus buscar "Teoría de la Intervención I"  # incluso no matriculadas
 .venv/bin/python -m campus contenido 2041        # secciones, módulos, tipo, nombre, fileurl
 .venv/bin/python -m campus bajar 2041            # material, sin videos por defecto
 .venv/bin/python -m campus bajar 2041 --solo-programas
@@ -177,7 +178,11 @@ duplicados_omitidos: 0
 5. Deduplica por `sha256` cuando se conoce (tras descargar o por `fuente.json`)
    y por `(nombre normalizado, tamaño)` antes de descargar. Informa
    `duplicados_omitidos`.
-6. Escribe al lado de cada archivo un `<archivo>.fuente.json`:
+6. Para URLs `pluginfile.php` del campus sin `token=`, agrega el token de la
+   sesión. Si el campus responde JSON de error (`missingparam`, etc.) o
+   `Content-Type: application/json`, **no guarda nada** y reporta
+   `DescargaFallida` con el `errorcode`.
+7. Escribe al lado de cada archivo un `<archivo>.fuente.json`:
 
 ```json
 {
@@ -198,18 +203,18 @@ duplicados_omitidos: 0
 
 La URL guardada **no incluye** `token`, `wstoken`, `password` ni usuario.
 
-7. Idempotencia:
+8. Idempotencia:
    - mismo `sha256` / `ETag` → no se reescribe (`sin_cambios`, `[skip]`);
    - contenido distinto → guarda la versión nueva y mueve la anterior a
      `<archivo>.bak_<AAAAMMDD-HHMMSS>`;
    - hash ya presente en otro archivo del curso → lo marca `duplicado` y no
      duplica bytes.
-8. Límite de tasa: pausa configurable entre descargas (`--pausa`, default 0.5 s),
+9. Límite de tasa: pausa configurable entre descargas (`--pausa`, default 0.5 s),
    con reintentos y backoff exponencial (máx. 3 intentos por pedido).
-9. `--solo-programas` no conoce nombres de materias: busca la palabra
-   `programa` / `syllabus` (normalizadas, sin acentos). La extensión sola no
-   alcanza: un `apunte.pdf` no es un programa; el módulo real "Programa de la
-   asignatura 2026" con `...docx` sí coincide.
+10. `--solo-programas` no conoce nombres de materias: busca la palabra
+    `programa` / `syllabus` (normalizadas, sin acentos). La extensión sola no
+    alcanza: un `apunte.pdf` no es un programa; el módulo real "Programa de la
+    asignatura 2026" con `...docx` sí coincide.
 
 Los módulos `url` (enlaces externos) se muestran en `contenido` pero no se
 descargan. Tampoco se descarga nada de un host distinto al del campus: el token
@@ -217,10 +222,18 @@ nunca viaja fuera del Campus.
 
 ## Matrícula, no permanencia y registro
 
+- `cursos` usa `core_enrol_get_users_courses`: por definición, **solo devuelve
+  aulas ya matriculadas**. Para encontrar un aula no matriculada (por ejemplo,
+  la 327) usá `buscar <texto>`; consulta `core_course_search_courses` y, como
+  respaldo, el catálogo por categoría.
 - `inscribir <id>`: busca la página del aula, la instancia `enrol/self` o el
   botón con `sesskey`, y envía **solo** formularios `enrol/*`. Si el aula pide
   clave, la toma de config; si no hay, falla sin inventarla.
-- `desinscribir <id>`: envía `enrol/self/unenroll.php` con `sesskey`.
+- `desinscribir <id>`: detecta `enrol/self/unenroll.php` y
+  `enrol/self/unenrollself.php`; si hay pantalla de confirmación, la sigue
+  (`sesskey`, `enrolid`, `confirm`) y recién cierra el diario cuando
+  `core_enrol_get_users_courses` confirma que el aula ya no está. Si no, queda
+  `inscripto` y `pendientes` lo reintenta.
 - Lista blanca de POST en el cliente: `login/*`, `webservice/rest/server.php` y
   `enrol/*`. Un POST a `mod/forum`, `mod/quiz` o `mod/bigbluebuttonbn` lanza
   `RutaNoPermitida` y no sale nada.

@@ -7,13 +7,13 @@ from urllib.error import HTTPError, URLError
 import pytest
 
 from campus.cliente import ClienteHTTP
-from campus.errores import ConfiguracionInvalida
+from campus.errores import ConfiguracionInvalida, DescargaFallida, ErrorDeRed
 
 
 class RespuestaFalsa:
-    def __init__(self, cuerpo: bytes = b'{"ok": true}') -> None:
+    def __init__(self, cuerpo: bytes = b'{"ok": true}', headers: dict | None = None) -> None:
         self.cuerpo = cuerpo
-        self.headers = Message()
+        self.headers = headers or {}
 
     def read(self, _n: int = -1) -> bytes:
         cuerpo, self.cuerpo = self.cuerpo, b""
@@ -62,7 +62,7 @@ def test_agota_reintentos_sin_filtrar_detalles(tmp_path):
         transporte=transporte,
         dormir=lambda _s: None,
     )
-    with pytest.raises(Exception) as excinfo:
+    with pytest.raises(ErrorDeRed) as excinfo:
         cliente.post_form_json("login/token.php", {})
     assert "SECRETO" not in str(excinfo.value)
     assert transporte.llamadas == 3
@@ -103,3 +103,37 @@ def test_rechaza_http_sin_tls():
 def test_url_invalida_es_configuracion():
     with pytest.raises(ConfiguracionInvalida):
         ClienteHTTP("no-es-una-url")
+
+
+def test_respuesta_json_de_error_no_escribe_archivo(tmp_path):
+    def transporte(request, timeout):
+        return RespuestaFalsa(
+            b'{"error":"Un par\\u00e1metro necesario (token) faltaba",'
+            b'"errorcode":"missingparam"}',
+            {"Content-Type": "application/json; charset=utf-8"},
+        )
+
+    cliente = ClienteHTTP("https://campus.test", transporte=transporte)
+    destino = tmp_path / "archivo.pdf"
+    with pytest.raises(DescargaFallida) as excinfo:
+        cliente.descargar(
+            "https://campus.test/webservice/pluginfile.php/1/mod_resource/content/1/x.pdf",
+            destino,
+        )
+    assert "missingparam" in str(excinfo.value)
+    assert not destino.exists()
+
+
+def test_cuerpo_que_empieza_con_error_json_tampoco_se_guarda(tmp_path):
+    def transporte(request, timeout):
+        return RespuestaFalsa(
+            b'  {"error":"missing token","errorcode":"missingparam"}',
+            {"Content-Type": "text/html"},
+        )
+
+    cliente = ClienteHTTP("https://campus.test", transporte=transporte)
+    destino = tmp_path / "archivo.pdf"
+    with pytest.raises(DescargaFallida) as excinfo:
+        cliente.descargar("https://campus.test/pluginfile.php/1/x.pdf", destino)
+    assert "missingparam" in str(excinfo.value)
+    assert not destino.exists()

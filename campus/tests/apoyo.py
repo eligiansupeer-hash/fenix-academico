@@ -32,6 +32,7 @@ class ClienteFalso:
 
     def __init__(self) -> None:
         self.cursos = cargar_fixture("cursos.json")
+        self.catalogo = list(self.cursos)
         self.contenido = cargar_fixture("contenido.json")
         self.contenido_cursos = {101: self.contenido}
         self.inscriptos = {101, 102}
@@ -46,6 +47,9 @@ class ClienteFalso:
         self.logged_in = False
         self.clave_requerida = False
         self.clave = "clave-matricula-centinela"
+        self.unenroll_confirmacion = False
+        self.verificar_fallo = False
+        self.posts_datos: list[dict[str, object]] = []
         self.archivos: dict[str, tuple[bytes, str]] = {}
         for url, filename in self._archivos_del_contenido(self.contenido):
             datos = f"material de prueba: {filename}".encode()
@@ -69,7 +73,7 @@ class ClienteFalso:
         self.archivos[url] = (datos, f'"etag-{hashlib.sha256(datos).hexdigest()[:12]}-nuevo"')
 
     def _item(self, courseid: int):
-        for curso in self.cursos:
+        for curso in list(self.catalogo) + list(self.cursos):
             if int(curso["id"]) == courseid:
                 return curso
         return None
@@ -116,12 +120,22 @@ class ClienteFalso:
                 if campo == "category":
                     return {
                         "courses": [
-                            curso for curso in self.cursos if int(curso["category"]) == valor
+                            curso for curso in self.catalogo if int(curso["category"]) == valor
                         ]
                     }
                 return {"courses": []}
+            if funcion == "core_course_search_courses":
+                texto = str(datos.get("criteriavalue") or "").lower()
+                return {
+                    "courses": [
+                        curso
+                        for curso in self.catalogo
+                        if texto in str(curso.get("fullname", "")).lower()
+                        or texto in str(curso.get("shortname", "")).lower()
+                    ]
+                }
             if funcion == "core_course_get_courses":
-                return self.cursos
+                return self.catalogo
             if funcion == "core_course_get_categories":
                 if datos.get("criteria[0][key]") == "id":
                     return [
@@ -158,16 +172,34 @@ class ClienteFalso:
         if partes.path.endswith("course/view.php"):
             courseid = int(parse_qs(partes.query).get("id", ["0"])[0])
             if courseid in self.inscriptos:
+                if self.unenroll_confirmacion:
+                    enlace = (
+                        f"enrol/self/unenrollself.php?id={courseid}&sesskey={SESSKEY_FALSO}"
+                    )
+                else:
+                    enlace = (
+                        f"enrol/self/unenroll.php?id={courseid}&sesskey={SESSKEY_FALSO}"
+                    )
                 return Pagina(
                     f"<html><p>Curso {courseid}</p>"
-                    f"<a href='enrol/self/unenroll.php?id={courseid}&sesskey={SESSKEY_FALSO}'>"
-                    "Desmatricularme</a></html>",
+                    f"<a href='{enlace}'>Desmatricularme</a></html>",
                     f"{self.base_url}/course/view.php?id={courseid}",
                 )
             return Pagina(
                 f"<html><p>Curso {courseid}</p>"
                 f"<a href='enrol/index.php?id={courseid}'>Matricularme</a></html>",
                 f"{self.base_url}/course/view.php?id={courseid}",
+            )
+        if partes.path.endswith("enrol/self/unenrollself.php"):
+            courseid = int(parse_qs(partes.query).get("id", ["0"])[0])
+            return Pagina(
+                "<html><form action='enrol/self/unenrollself.php' method='post'>"
+                f"<input type='hidden' name='id' value='{courseid}'>"
+                f"<input type='hidden' name='enrolid' value='77'>"
+                f"<input type='hidden' name='confirm' value='1'>"
+                f"<input type='hidden' name='sesskey' value='{SESSKEY_FALSO}'>"
+                "<button name='submit' value='1'>Continuar</button></form></html>",
+                f"{self.base_url}/enrol/self/unenrollself.php?id={courseid}",
             )
         if partes.path.endswith("enrol/index.php"):
             courseid = int(parse_qs(partes.query).get("id", ["0"])[0])
@@ -189,12 +221,26 @@ class ClienteFalso:
     def post_form_html(self, ruta: str, datos: dict[str, object]) -> Pagina:
         partes = urlsplit(ruta)
         self.posts.append(partes.path)
+        if not partes.path.endswith("login/index.php"):
+            self.posts_datos.append(dict(datos))
         cursoid = int(datos.get("id") or parse_qs(partes.query).get("id", ["0"])[0] or 0)
         if partes.path.endswith("login/index.php"):
             self.logged_in = True
             return Pagina(
                 "<html><a href='login/logout.php'>Salir</a></html>",
                 f"{self.base_url}/my/",
+            )
+        if "enrol/self/unenrollself" in partes.path or "enrol/self/unenrolself" in partes.path:
+            if not datos.get("confirm") or not datos.get("enrolid"):
+                return Pagina(
+                    "<html><p>Confirmación pendiente.</p></html>",
+                    f"{self.base_url}/enrol/self/unenrollself.php?id={cursoid}",
+                )
+            if not self.verificar_fallo:
+                self.inscriptos.discard(cursoid)
+            return Pagina(
+                "<html><p>Te has desmatriculado.</p></html>",
+                f"{self.base_url}/course/view.php?id={cursoid}",
             )
         if "enrol/self/unenroll" in partes.path:
             self.inscriptos.discard(cursoid)

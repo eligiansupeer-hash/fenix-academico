@@ -5,7 +5,7 @@ import pytest
 from campus.cli import main
 from campus.cliente import ClienteHTTP
 from campus.diario import Diario
-from campus.errores import ClaveRequerida, RutaNoPermitida
+from campus.errores import ClaveRequerida, MatriculaFallida, RutaNoPermitida
 from campus.matricula import Matriculador
 from tests.apoyo import ClienteFalso, crear_moodle
 
@@ -118,5 +118,35 @@ def test_clave_de_matriculacion_desde_config(tmp_path):
     mat = Matriculador(moodle, diario, cargar_clave=lambda _courseid: cliente.clave)
 
     assert mat.inscribir(101, "temporal") == "inscripto"
+    assert 101 in cliente.inscriptos
+    assert diario.obtener(101)["estado"] == "inscripto"
+
+
+def test_unenrollself_con_pantalla_de_confirmacion(tmp_path):
+    cliente, moodle, diario = _entorno(tmp_path, inscriptos={101})
+    cliente.unenroll_confirmacion = True
+    diario.marcar(101, "inscripto", "temporal")
+    mat = Matriculador(moodle, diario)
+
+    assert mat.desinscribir(101) == "cerrado"
+
+    assert 101 not in cliente.inscriptos
+    assert diario.obtener(101)["estado"] == "cerrado"
+    campos = cliente.posts_datos[-1]
+    assert campos["confirm"] == "1"
+    assert campos["enrolid"] == "77"
+    assert campos["sesskey"] == "SESSKEY-DE-PRUEBA"
+
+
+def test_unenrollself_sin_confirmacion_rest_deja_inscripto(tmp_path):
+    cliente, moodle, diario = _entorno(tmp_path, inscriptos={101})
+    cliente.unenroll_confirmacion = True
+    cliente.verificar_fallo = True
+    diario.marcar(101, "inscripto", "temporal")
+    mat = Matriculador(moodle, diario)
+
+    with pytest.raises(MatriculaFallida, match="sigue matriculada"):
+        mat.desinscribir(101)
+
     assert 101 in cliente.inscriptos
     assert diario.obtener(101)["estado"] == "inscripto"

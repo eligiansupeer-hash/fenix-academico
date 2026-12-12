@@ -17,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .errores import CampusError, DescargaFallida
 from .moodle import Curso, Seccion
@@ -162,12 +162,38 @@ class Almacen:
         pausa: float = 0.5,
         dormir: Callable[[float], None] = time.sleep,
         reloj: Callable[[], datetime] | None = None,
+        token: Callable[[], str] | None = None,
     ) -> None:
         self.cliente = cliente
         self.raiz = Path(raiz).expanduser() if raiz else self._raiz_por_defecto()
         self.pausa = max(0.0, float(pausa))
         self.dormir = dormir
         self.reloj = reloj or (lambda: datetime.now(UTC))
+        self._token_proveedor = token
+        self._token_cache: str | None = None
+
+    def _token(self) -> str:
+        if self._token_cache is None:
+            self._token_cache = self._token_proveedor() if self._token_proveedor else ""
+        return self._token_cache or ""
+
+    def _url_descarga(self, url: str) -> str:
+        """Agrega el token de sesión a pluginfile si falta; nunca a otro host."""
+        partes = urlsplit(url)
+        if partes.hostname != (urlsplit(self.cliente.base_url).hostname or ""):
+            return url
+        if "pluginfile.php" not in partes.path:
+            return url
+        pares = parse_qsl(partes.query, keep_blank_values=True)
+        if any(clave.lower() == "token" and valor for clave, valor in pares):
+            return url
+        token = self._token()
+        if not token:
+            return url
+        pares.append(("token", token))
+        return urlunsplit(
+            (partes.scheme, partes.netloc, partes.path, urlencode(pares), partes.fragment)
+        )
 
     @staticmethod
     def _raiz_por_defecto() -> Path:
@@ -218,7 +244,7 @@ class Almacen:
                         modulo=modulo.tipo,
                         nombre=archivo.nombre,
                         filename=archivo.filename,
-                        url=archivo.url,
+                        url=self._url_descarga(archivo.url),
                         tamano=archivo.tamano,
                     )
                     if es_multimedia(archivo.filename, archivo.url) and not con_videos:
@@ -308,9 +334,9 @@ class Almacen:
             descarga = self.cliente.descargar(
                 remoto.url, temporal_ruta, etag=etag, modificado=modificado
             )
-        except DescargaFallida:
+        except DescargaFallida as exc:
             temporal_ruta.unlink(missing_ok=True)
-            resumen.resultados.append(("error", destino.name))
+            resumen.resultados.append(("error", f"{destino.name} ({exc.detalle})"))
             return
         except CampusError:
             temporal_ruta.unlink(missing_ok=True)

@@ -67,6 +67,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     contenido.add_argument("courseid", type=int)
 
+    buscar = sub.add_parser(
+        "buscar", parents=[comun], help="busca aulas por nombre aunque no estés matriculado"
+    )
+    buscar.add_argument("texto")
+
     bajar = sub.add_parser(
         "bajar", parents=[comun], help="descarga el material de un curso"
     )
@@ -220,6 +225,27 @@ def _facultad_de(moodle: Moodle, curso: Curso) -> str:
     return moodle.categoria_nombre(curso.category)
 
 
+def _tabla_busqueda(moodle: Moodle, cursos: list[Curso], politica: Politica) -> None:
+    if not cursos:
+        print("sin resultados")
+        return
+    inscriptos = {curso.id for curso in moodle.cursos()}
+    ancho_id = max(len("ID"), *(len(str(curso.id)) for curso in cursos))
+    ancho_short = max(len("SHORTNAME"), *(len(curso.shortname) for curso in cursos))
+    print(
+        f"{'ID':<{ancho_id}}  {'SHORTNAME':<{ancho_short}}  "
+        "FULLNAME  VISIBLE  MATRICULA  REGLA"
+    )
+    for curso in cursos:
+        clasificacion = _clasificar(politica, moodle, curso)
+        visible = "sí" if curso.visible else "no"
+        matricula = "sí" if curso.id in inscriptos else "no"
+        print(
+            f"{curso.id:<{ancho_id}}  {curso.shortname:<{ancho_short}}  "
+            f"{curso.nombre}  {visible}  {matricula}  {clasificacion.regla}"
+        )
+
+
 def _clasificar(
     politica: Politica, moodle: Moodle, curso: Curso, facultad_forzada: str = ""
 ) -> Clasificacion:
@@ -238,6 +264,7 @@ def _almacen(moodle: Moodle, args: argparse.Namespace) -> Almacen:
         moodle.cliente,
         raiz=_raiz_descarga(args),
         pausa=getattr(args, "pausa", PAUSA_POR_DEFECTO),
+        token=moodle.token,
     )
 
 
@@ -479,6 +506,10 @@ def _ejecutar(args: argparse.Namespace, moodle: Moodle) -> int:
 
     if args.cmd == "contenido":
         _imprimir_contenido(args.courseid, moodle.contenido(args.courseid))
+        return 0
+
+    if args.cmd == "buscar":
+        _tabla_busqueda(moodle, moodle.buscar_cursos(args.texto), _politica(args))
         return 0
 
     if args.cmd == "registrar":

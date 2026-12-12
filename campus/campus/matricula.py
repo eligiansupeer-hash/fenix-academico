@@ -12,7 +12,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 from . import credenciales
 from .cliente import Pagina
@@ -225,9 +225,14 @@ class Matriculador:
         return candidatos[0][1]
 
     def _tiene_desmatricula(self, documento: Documento) -> bool:
-        if "enrol/self/unenroll" in documento.texto.lower():
+        texto = documento.texto.lower()
+        if "enrol/self/unenroll" in texto or "enrol/self/unenrolself" in texto:
             return True
-        return any("enrol/self/unenroll" in enlace.lower() for enlace in documento.enlaces)
+        return any(
+            "enrol/self/unenroll" in enlace.lower()
+            or "enrol/self/unenrolself" in enlace.lower()
+            for enlace in documento.enlaces
+        )
 
     def _ir_a_matricula(self, courseid: int) -> tuple[Documento, Formulario | None]:
         pagina = self.cliente.get_text(f"course/view.php?id={courseid}")
@@ -364,12 +369,51 @@ class Matriculador:
     # ------------------------------------------------------------ desinscribir
     def _formulario_unenroll(self, documento: Documento) -> tuple[Formulario | None, str]:
         for formulario in documento.formularios:
-            if "enrol/self/unenroll" in formulario.accion.lower():
+            accion = formulario.accion.lower()
+            if "enrol/self/unenroll" in accion or "enrol/self/unenrolself" in accion:
                 return formulario, formulario.accion
         for enlace in documento.enlaces:
-            if "enrol/self/unenroll" in enlace.lower():
+            bajo = enlace.lower()
+            if "enrol/self/unenroll" in bajo or "enrol/self/unenrolself" in bajo:
                 return None, enlace
         return None, ""
+
+    @staticmethod
+    def _campos_query(accion: str, pagina_url: str, base_url: str) -> dict[str, str]:
+        ruta = _ruta_de(accion, pagina_url, base_url)
+        return {
+            clave: valores[-1]
+            for clave, valores in parse_qs(
+                urlsplit(ruta).query, keep_blank_values=True
+            ).items()
+            if valores
+        }
+
+    def _confirmacion_unenroll(
+        self,
+        action: str,
+        documento: Documento,
+        courseid: int,
+    ) -> tuple[Formulario | None, str, dict[str, str], Documento]:
+        """Sigue el GET de confirmación de `unenrollself.php` si hace falta."""
+        pagina = self.cliente.get_text(_ruta_de(action, documento.url, self.cliente.base_url))
+        confirmacion = _documento(pagina)
+        formulario, accion = self._formulario_unenroll(confirmacion)
+        if formulario is None or not accion:
+            for candidato in confirmacion.formularios:
+                if {"confirm", "enrolid"} & set(candidato.campos):
+                    formulario = candidato
+                    accion = candidato.accion or pagina.url
+                    break
+        if not accion:
+            formulario, accion = self._formulario_unenroll(documento)
+        datos = dict(formulario.campos) if formulario is not None else {}
+        datos.update(self._campos_query(accion or action, pagina.url, self.cliente.base_url))
+        if not datos.get("sesskey") and confirmacion.sesskey:
+            datos["sesskey"] = confirmacion.sesskey
+        datos.setdefault("id", str(courseid))
+        datos.setdefault("courseid", str(courseid))
+        return formulario, accion or action, datos, confirmacion
 
     def desinscribir(self, courseid: int, regla: str | None = None) -> str:
         registro = self.diario.obtener(courseid) or {}
@@ -392,24 +436,36 @@ class Matriculador:
         if not accion:
             raise MatriculaNoDisponible("no se encontró el enlace de desmatriculación")
 
-        datos: dict[str, str] = {}
-        if formulario is not None:
-            datos = dict(formulario.campos)
+        datos: dict[str, str] = dict(formulario.campos) if formulario is not None else {}
+        accion_baja = accion.lower()
+        necesita_confirmacion = (
+            "unenrollself" in accion_baja or "unenrolself" in accion_baja
+        ) and "confirm" not in datos
+        if necesita_confirmacion:
+            # `unenrollself.php` muestra una pantalla de confirmación con
+            # sesskey, enrolid y confirm. Hay que seguirla antes de postear.
+            _form, accion, datos, documento = self._confirmacion_unenroll(
+                accion, documento, courseid
+            )
+        else:
+            datos.update(self._campos_query(accion, pagina.url, self.cliente.base_url))
+            datos.setdefault("id", str(courseid))
+            datos.setdefault("courseid", str(courseid))
+
         if not datos.get("sesskey") and documento.sesskey:
             datos["sesskey"] = documento.sesskey
         if not datos.get("sesskey"):
-            partes = urlsplit(urljoin(pagina.url, accion))
-            coincidencia = _SESSKEY.search(partes.query)
-            if coincidencia:
-                datos["sesskey"] = coincidencia.group(1)
-        if not datos.get("sesskey"):
             raise MatriculaFallida("desmatrícula", "falta sesskey")
-        datos.setdefault("id", str(courseid))
-        datos.setdefault("courseid", str(courseid))
+        bajo_accion = accion.lower()
+        if (
+            "unenrollself" in bajo_accion or "unenrolself" in bajo_accion
+        ) and "confirm" not in datos:
+            # El formulario real lo trae; si no, no se inventa una confirmación.
+            raise MatriculaFallida("desmatrícula", "falta confirmación")
 
         try:
             respuesta = self.cliente.post_form_html(
-                _ruta_de(accion, pagina.url, self.cliente.base_url), datos
+                _ruta_de(accion, documento.url, self.cliente.base_url), datos
             )
         except RutaNoPermitida:
             raise
@@ -419,19 +475,13 @@ class Matriculador:
         texto = normalizar(respuesta.texto)
         if any(marca in texto for marca in _NEGATIVOS):
             raise MatriculaFallida("desmatrícula", "el campus rechazó la solicitud")
-        confirmado = None
-        if any(marca in texto for marca in _POSITIVOS):
-            confirmado = True
         try:
-            if self.moodle.esta_inscripto(courseid, forzar=True):
-                confirmado = False
-            else:
-                confirmado = True
+            sigue = self.moodle.esta_inscripto(courseid, forzar=True)
         except Exception:
-            pass
-        if confirmado is False:
+            raise MatriculaFallida(
+                "desmatrícula", "no se pudo verificar por REST"
+            ) from None
+        if sigue:
             raise MatriculaFallida("desmatrícula", "el aula sigue matriculada")
-        if confirmado is not True:
-            raise MatriculaFallida("desmatrícula", "no se pudo confirmar")
         self.diario.marcar(courseid, "cerrado", regla_final)
         return "cerrado"

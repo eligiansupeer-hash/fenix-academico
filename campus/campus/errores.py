@@ -38,6 +38,8 @@ class DescargaFallida(CampusError):
     """Falló la descarga de un archivo (reintentos agotados o respuesta inválida)."""
 
     def __init__(self, nombre: str = "archivo", detalle: str = "detalles ocultos") -> None:
+        self.nombre = nombre
+        self.detalle = detalle
         super().__init__(f"descarga fallida: {nombre} ({detalle})")
 
 

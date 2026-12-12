@@ -15,11 +15,13 @@ from .cliente import AlmacenSesion, ClienteHTTP
 from .credenciales import Credenciales
 from .credenciales import cargar as cargar_credenciales
 from .errores import (
+    CampusError,
     CursoNoEncontrado,
     RespuestaInvalida,
     SinCredenciales,
     TokenRechazado,
 )
+from .politica import normalizar
 from .seguridad import texto_publico
 
 LOGIN = "login/token.php"
@@ -327,6 +329,46 @@ class Moodle:
         except RespuestaInvalida:
             return []
         return _parse_cursos(datos)
+
+    def buscar_cursos(self, texto: str, limite: int = 50) -> list[Curso]:
+        """Busca por nombre/shortname incluso si el usuario no está matriculado."""
+        consulta = normalizar(texto)
+        if not consulta:
+            return []
+        encontrados: dict[int, Curso] = {}
+        try:
+            datos = self._rest(
+                "core_course_search_courses",
+                {
+                    "criterianame": "search",
+                    "criteriavalue": texto,
+                    "page": 0,
+                    "perpage": limite,
+                    "limittoenrolled": 0,
+                },
+            )
+            for curso in _parse_cursos(datos):
+                encontrados.setdefault(curso.id, curso)
+        except RespuestaInvalida:
+            pass
+        if not encontrados:
+            for categoria in self.categorias():
+                try:
+                    for curso in self.cursos_por_categoria(categoria.id):
+                        encontrados.setdefault(curso.id, curso)
+                except CampusError:
+                    continue
+            if not encontrados:
+                for curso in self.todos_los_cursos():
+                    encontrados.setdefault(curso.id, curso)
+        for curso in self.cursos():
+            encontrados.setdefault(curso.id, curso)
+        filtrados = [
+            curso
+            for curso in encontrados.values()
+            if consulta in normalizar(f"{curso.nombre} {curso.shortname}")
+        ]
+        return sorted(filtrados, key=lambda curso: (curso.nombre, curso.id))[:limite]
 
     def categorias(self, *, forzar: bool = False) -> list[Categoria]:
         if self._categorias_cache is not None and not forzar:

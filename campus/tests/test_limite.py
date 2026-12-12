@@ -72,3 +72,32 @@ def test_recorrer_sin_objetivos_no_procesa(tmp_path, monkeypatch):
 
     assert codigo == 1
     assert cliente.descargas == []
+
+
+def test_buscar_encuentra_aula_no_matriculada(tmp_path, capsys):
+    base = cargar_fixture("cursos.json")[0]
+    curso = dict(
+        base,
+        id=327,
+        shortname="teo-int-1",
+        fullname="Teoría de la Intervención I",
+        category=7,
+    )
+    cliente = ClienteFalso()
+    cliente.cursos = []
+    cliente.catalogo = [curso]
+    cliente.inscriptos = set()
+
+    codigo = main(
+        ["buscar", "Teoría de la Intervención I", "--dry-run"],
+        fabrica=lambda args: crear_moodle(
+            cliente, tmp_path / "sesion.json", dry_run=args.dry_run
+        ),
+    )
+    salida = capsys.readouterr().out
+
+    assert codigo == 0
+    assert "327" in salida
+    assert "Teoría de la Intervención I" in salida
+    assert "no" in salida  # no matriculada
+    assert "temporal" in salida
