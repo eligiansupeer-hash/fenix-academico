@@ -419,9 +419,11 @@ def titulo_de_item(texto: str) -> str:
     return limpiar_titulo(colapsar(texto))
 
 
-# Un título es un párrafo acumulado. Si el párrafo desborda, el resto va a
-# contenido y se marca `titulo_largo` (no se corta una palabra al medio).
-MAX_TITULO = 400
+# Un título es un PÁRRAFO COMPLETO: no se recorta por cantidad de caracteres.
+# Este tope es una válvula de escape para documentos patológicos (un ítem de
+# miles de caracteres sin un solo punto), no un límite de trabajo normal.
+# Si se desborda, el resto va a contenido y se marca `titulo_largo`.
+MAX_TITULO = 2000
 
 _CONECTORES_FINALES = {
     "a", "al", "ante", "bajo", "con", "contra", "de", "del", "desde", "donde",
@@ -431,6 +433,13 @@ _CONECTORES_FINALES = {
 }
 
 _ABRE_CONTINUACION = ",;:)]}»”’-–—/"
+
+# Tokens que terminan en punto sin cerrar oración: no sirven como corte.
+_ABREVIATURAS_CORTE = {
+    "art", "arts", "av", "cap", "cfr", "cit", "dr", "dra", "ed", "ej", "etc",
+    "inc", "ing", "lic", "loc", "n", "num", "op", "p", "pp", "sr", "sra",
+    "tit", "vol",
+}
 
 
 def _letras(texto: str) -> list[str]:
@@ -442,21 +451,47 @@ def _es_mayusculas(texto: str) -> bool:
     return bool(letras) and sum(c.isupper() for c in letras) / len(letras) > 0.8
 
 
+def _ultimo_punto_seguido(texto: str, limite: int) -> int:
+    """Índice del último punto seguido (`.`/`.-`) dentro del límite, o -1.
+
+    Ignora puntos de abreviaturas ("art. 1") y de cifras ("11.357").
+    """
+    corte = -1
+    for m in re.finditer(r"\.(?=\s|$|-)", texto[: limite + 1]):
+        i = m.start()
+        previo = texto[:i].split()
+        if previo:
+            token = normalizar(previo[-1]).strip(".,;:()")
+            if token in _ABREVIATURAS_CORTE or len(token) <= 1:
+                continue
+        corte = i
+    return corte
+
+
 def _recorte_titulo(texto: str, limite: int = MAX_TITULO) -> tuple[str, str]:
     """Devuelve (título, resto) sin cortar palabras ni dejar colgada una preposición."""
     if len(texto) <= limite:
         return texto, ""
-    corte = texto.rfind(" ", 0, limite)
-    if corte < limite // 2:
-        corte = limite
-    cabeza, cola = texto[:corte].rstrip(_PUNTUACION_FINAL), texto[corte:].strip()
+    # 1) Último punto seguido dentro del límite (la unidad natural del párrafo).
+    corte = _ultimo_punto_seguido(texto, limite)
+    # 2) Si no hay, el último espacio: nunca a mitad de palabra.
+    if corte <= 0:
+        corte = texto.rfind(" ", 0, limite)
+    if corte <= 0:
+        corte = texto.find(" ", limite)
+    if corte <= 0:
+        # Un único token más largo que el tope: no hay corte seguro, se deja
+        # entero (la válvula de escape nunca parte una palabra).
+        return texto, ""
+    cabeza = texto[:corte].rstrip(_PUNTUACION_FINAL)
+    cola = texto[corte:].lstrip(" " + _PUNTUACION_FINAL)
     # No cerrar el título en "de" / "la" / "y": se retrocede una palabra.
     while len(cabeza) > limite // 2 and cabeza.split():
         if normalizar(cabeza.split()[-1]) not in _CONECTORES_FINALES:
             break
         cabeza = cabeza.rsplit(" ", 1)[0].rstrip(_PUNTUACION_FINAL)
     if not cabeza:
-        cabeza, cola = texto[:limite], texto[limite:].strip()
+        return texto, ""
     return cabeza, cola
 
 
@@ -553,7 +588,7 @@ class _Acumulador:
 
 
 def _finalizar_item(acum: _Acumulador) -> None:
-    """Vuelca el párrafo acumulado al nodo, con recorte a 400 y overflow."""
+    """Vuelca el párrafo acumulado al nodo (tope de seguridad MAX_TITULO y overflow)."""
     texto = colapsar(" ".join(p for p in acum.partes if p))
     titulo = limpiar_titulo(texto)
     titulo, resto = _recorte_titulo(titulo)

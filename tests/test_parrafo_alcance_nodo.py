@@ -87,12 +87,14 @@ def test_item_no_se_corta_en_el_salto_de_linea():
     assert p2["titulo"] == "La costumbre"
 
 
-def test_titulo_mayor_a_400_va_a_contenido_y_marca_titulo_largo():
-    cola = " ".join(f"concepto{i}" for i in range(80))
+def test_titulo_patologico_va_a_contenido_y_marca_titulo_largo():
+    # La válvula de escape (MAX_TITULO = 2000) solo actúa en documentos
+    # patológicos; el contrato de overflow se mantiene.
+    cola = " ".join(f"concepto{i}" for i in range(300))
     r = _p(f"UNIDAD 1. DATOS\nCONTENIDOS\n1.1. {cola}\n1.2. Otro.\n")
     punto = r["unidades"][0]["puntos"][0]
     assert punto["titulo_largo"] is True
-    assert len(punto["titulo"]) <= 400
+    assert len(punto["titulo"]) <= 2000
     assert punto["contenido"]
     assert punto["titulo"] != punto["contenido"]
 
