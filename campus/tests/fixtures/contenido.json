@@ -1,0 +1,155 @@
+[
+  {
+    "id": 501,
+    "name": "",
+    "visible": 1,
+    "summary": "",
+    "summaryformat": 1,
+    "section": 0,
+    "hiddenbynumsections": 0,
+    "uservisible": true,
+    "modules": [
+      {
+        "id": 9001,
+        "name": "Programa analítico",
+        "instance": 3001,
+        "visible": 1,
+        "uservisible": true,
+        "visibleoncoursepage": 1,
+        "modicon": "https://campusvirtual.unsj.edu.ar/theme/image.php/boost/resource/1/icon",
+        "modname": "resource",
+        "modplural": "Recursos",
+        "indent": 0,
+        "onclick": "",
+        "afterlink": null,
+        "customdata": "\"\"",
+        "noviewlink": false,
+        "completion": 0,
+        "downloadcontent": 1,
+        "dates": [],
+        "contents": [
+          {
+            "type": "file",
+            "filename": "programa_analitico.pdf",
+            "filepath": "/",
+            "filesize": 245760,
+            "fileurl": "https://campusvirtual.unsj.edu.ar/pluginfile.php/55001/mod_resource/content/2/programa_analitico.pdf?forcedownload=1&token=TOKEN-FIXTURE-NO-REAL",
+            "timecreated": 1767225600,
+            "timemodified": 1767225600,
+            "sortorder": 1,
+            "userid": 7,
+            "author": "Cátedra",
+            "license": "allrightsreserved"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": 502,
+    "name": "Unidad 1",
+    "visible": 1,
+    "summary": "<p>Introducción</p>",
+    "summaryformat": 1,
+    "section": 1,
+    "hiddenbynumsections": 0,
+    "uservisible": true,
+    "modules": [
+      {
+        "id": 9002,
+        "name": "Bibliografía de la unidad",
+        "instance": 4001,
+        "visible": 1,
+        "uservisible": true,
+        "visibleoncoursepage": 1,
+        "modname": "folder",
+        "modplural": "Carpetas",
+        "indent": 0,
+        "completion": 0,
+        "contents": [
+          {
+            "type": "file",
+            "filename": "apunte_01.pdf",
+            "filepath": "/",
+            "filesize": 102400,
+            "fileurl": "https://campusvirtual.unsj.edu.ar/pluginfile.php/55002/mod_folder/content/0/apunte_01.pdf?forcedownload=1&token=TOKEN-FIXTURE-NO-REAL"
+          },
+          {
+            "type": "file",
+            "filename": "apunte_02.docx",
+            "filepath": "/",
+            "filesize": 51200,
+            "fileurl": "https://campusvirtual.unsj.edu.ar/pluginfile.php/55003/mod_folder/content/0/apunte_02.docx?forcedownload=1&token=TOKEN-FIXTURE-NO-REAL"
+          }
+        ]
+      },
+      {
+        "id": 9003,
+        "name": "Video de la clase",
+        "instance": 5001,
+        "visible": 1,
+        "uservisible": true,
+        "visibleoncoursepage": 1,
+        "modname": "url",
+        "modplural": "URLs",
+        "indent": 0,
+        "completion": 0,
+        "contents": [
+          {
+            "type": "url",
+            "filename": "",
+            "filepath": "",
+            "filesize": 0,
+            "fileurl": "https://www.youtube.com/watch?v=ejemplo",
+            "timecreated": 1767225600,
+            "timemodified": 1767225600,
+            "sortorder": 1,
+            "userid": 7
+          }
+        ]
+      },
+      {
+        "id": 9004,
+        "name": "Apunte de cátedra",
+        "instance": 6001,
+        "visible": 1,
+        "uservisible": true,
+        "visibleoncoursepage": 1,
+        "modname": "book",
+        "modplural": "Libros",
+        "indent": 0,
+        "completion": 0,
+        "contents": [
+          {
+            "type": "file",
+            "filename": "apunte_catedra.html",
+            "filepath": "/",
+            "filesize": 8192,
+            "fileurl": "https://campusvirtual.unsj.edu.ar/pluginfile.php/55004/mod_book/chapter/0/apunte_catedra.html?forcedownload=1&token=TOKEN-FIXTURE-NO-REAL"
+          }
+        ]
+      },
+      {
+        "id": 9005,
+        "name": "Trabajo práctico 1",
+        "instance": 7001,
+        "visible": 1,
+        "uservisible": true,
+        "visibleoncoursepage": 1,
+        "modname": "assign",
+        "modplural": "Tareas",
+        "indent": 0,
+        "completion": 1,
+        "contents": [
+          {
+            "type": "file",
+            "filename": "consigna_tp1.docx",
+            "filepath": "/",
+            "filesize": 30720,
+            "fileurl": "https://campusvirtual.unsj.edu.ar/pluginfile.php/55005/mod_assign/introattachment/0/consigna_tp1.docx?forcedownload=1&token=TOKEN-FIXTURE-NO-REAL"
+          }
+        ]
+      }
+    ]
+  }
+]

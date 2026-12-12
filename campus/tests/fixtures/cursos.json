@@ -1,0 +1,40 @@
+[
+  {
+    "id": 101,
+    "shortname": "prog1-2026",
+    "fullname": "Programación I",
+    "displayname": "Programación I",
+    "enrolledusercount": 42,
+    "idnumber": "PROG1",
+    "visible": 1,
+    "summary": "Aula de prueba",
+    "summaryformat": 1,
+    "format": "topics",
+    "showgrades": true,
+    "lang": "es",
+    "enablecompletion": true,
+    "category": 7,
+    "startdate": 1767225600,
+    "enddate": 1798761600,
+    "progress": 12,
+    "completed": false
+  },
+  {
+    "id": 102,
+    "shortname": "taller-2026",
+    "fullname": "Taller de Escritura",
+    "displayname": "Taller de Escritura",
+    "enrolledusercount": 18,
+    "idnumber": "",
+    "visible": 0,
+    "summary": "Aula oculta de prueba",
+    "summaryformat": 1,
+    "format": "weeks",
+    "showgrades": true,
+    "lang": "es",
+    "enablecompletion": false,
+    "category": 8,
+    "startdate": 1767225600,
+    "enddate": 1798761600
+  }
+]

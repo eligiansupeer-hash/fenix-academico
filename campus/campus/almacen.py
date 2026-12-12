@@ -1,0 +1,337 @@
+"""Descarga, hash, idempotencia y fuente.json.
+
+`fuente.json` va al lado de cada archivo, con el nombre
+`<archivo>.fuente.json`, y nunca guarda tokens: la URL se redacta.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import tempfile
+import time
+import unicodedata
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from .errores import CampusError, DescargaFallida
+from .moodle import Curso, Seccion
+from .seguridad import nombre_seguro, url_publica
+
+DOCS = {".pdf", ".docx", ".odt"}
+PALABRAS_PROGRAMA = {"programa", "programas", "syllabus", "programa-analitico"}
+SUFIJO_FUENTE = ".fuente.json"
+
+
+@dataclass(frozen=True)
+class ArchivoRemoto:
+    curso: Curso
+    seccion: str
+    modulo: str
+    nombre: str
+    filename: str
+    url: str
+    tamano: int = 0
+
+
+@dataclass
+class Resumen:
+    carpeta: Path
+    plan: list[ArchivoRemoto] = field(default_factory=list)
+    resultados: list[tuple[str, str]] = field(default_factory=list)
+
+    def contar(self, estado: str) -> int:
+        return sum(1 for nombre, _ in self.resultados if nombre == estado)
+
+    @property
+    def nuevos(self) -> int:
+        return self.contar("nuevo")
+
+    @property
+    def actualizados(self) -> int:
+        return self.contar("actualizado")
+
+    @property
+    def sin_cambios(self) -> int:
+        return self.contar("sin_cambios")
+
+    @property
+    def duplicados(self) -> int:
+        return self.contar("duplicado")
+
+    @property
+    def omitidos(self) -> int:
+        return self.contar("omitido")
+
+    @property
+    def fallos(self) -> int:
+        return self.contar("error")
+
+
+def _normalizar(texto: str) -> str:
+    sin_acentos = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", " ", sin_acentos.lower()).strip()
+
+
+def es_programa(nombre: str, filename: str) -> bool:
+    """Heurística sin nombres de materias: palabra programa/syllabus o documento."""
+    palabras = set(_normalizar(f"{nombre} {filename}").split())
+    if palabras & PALABRAS_PROGRAMA:
+        return True
+    return Path(filename).suffix.lower() in DOCS
+
+
+def _sha256(ruta: Path) -> str:
+    digest = hashlib.sha256()
+    with ruta.open("rb") as archivo:
+        for trozo in iter(lambda: archivo.read(1024 * 1024), b""):
+            digest.update(trozo)
+    return digest.hexdigest()
+
+
+def _leer_json(ruta: Path) -> dict:
+    try:
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        return datos if isinstance(datos, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _escribir_json(ruta: Path, datos: dict) -> None:
+    descriptor, temporal = tempfile.mkstemp(prefix=".fuente-", dir=str(ruta.parent))
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as archivo:
+            json.dump(datos, archivo, ensure_ascii=False, indent=2)
+            archivo.flush()
+            os.fsync(archivo.fileno())
+        os.replace(temporal, ruta)
+    except OSError:
+        Path(temporal).unlink(missing_ok=True)
+        raise
+
+
+class Almacen:
+    def __init__(
+        self,
+        cliente,
+        *,
+        raiz: Path | None = None,
+        pausa: float = 0.5,
+        dormir: Callable[[float], None] = time.sleep,
+        reloj: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.cliente = cliente
+        self.raiz = Path(raiz).expanduser() if raiz else self._raiz_por_defecto()
+        self.pausa = max(0.0, float(pausa))
+        self.dormir = dormir
+        self.reloj = reloj or (lambda: datetime.now(UTC))
+
+    @staticmethod
+    def _raiz_por_defecto() -> Path:
+        por_defecto = Path.home() / "Desktop" / "campus"
+        return Path(os.environ.get("CAMPUS_DESTINO", por_defecto)).expanduser()
+
+    # -------------------------------------------------------------- plan
+    def carpeta(self, curso: Curso, facultad: str = "") -> Path:
+        return self.raiz / nombre_seguro(facultad or "campus") / nombre_seguro(curso.nombre)
+
+    def planificar(
+        self,
+        curso: Curso,
+        secciones: list[Seccion],
+        *,
+        solo_programas: bool = False,
+    ) -> list[ArchivoRemoto]:
+        host_campus = (urlsplit(self.cliente.base_url).hostname or "").lower()
+        plan: list[ArchivoRemoto] = []
+        for seccion in secciones:
+            for modulo in seccion.modulos:
+                if modulo.tipo == "url":
+                    # Un módulo URL es un enlace, no material descargable.
+                    continue
+                for archivo in modulo.archivos:
+                    if not archivo.url:
+                        continue
+                    if urlsplit(archivo.url).hostname != host_campus:
+                        # Nunca se manda un token a otro host.
+                        continue
+                    if solo_programas and not es_programa(archivo.nombre, archivo.filename):
+                        continue
+                    plan.append(
+                        ArchivoRemoto(
+                            curso=curso,
+                            seccion=seccion.nombre,
+                            modulo=modulo.tipo,
+                            nombre=archivo.nombre,
+                            filename=archivo.filename,
+                            url=archivo.url,
+                            tamano=archivo.tamano,
+                        )
+                    )
+        return plan
+
+    # ----------------------------------------------------------- descarga
+    def bajar(
+        self,
+        curso: Curso,
+        secciones: list[Seccion],
+        *,
+        facultad: str = "",
+        solo_programas: bool = False,
+        dry_run: bool = False,
+    ) -> Resumen:
+        plan = self.planificar(curso, secciones, solo_programas=solo_programas)
+        carpeta = self.carpeta(curso, facultad)
+        resumen = Resumen(carpeta=carpeta, plan=plan)
+        if dry_run:
+            return resumen
+
+        carpeta.mkdir(parents=True, exist_ok=True)
+        indice = self._indice(carpeta)
+        asignados: dict[str, str] = {}
+        for posicion, remoto in enumerate(plan):
+            if posicion:
+                self.dormir(self.pausa)
+            destino = self._destino(carpeta, remoto, asignados)
+            asignados[destino.name] = remoto.url
+            self._bajar_uno(carpeta, destino, remoto, indice, resumen)
+        return resumen
+
+    def _bajar_uno(
+        self,
+        carpeta: Path,
+        destino: Path,
+        remoto: ArchivoRemoto,
+        indice: dict[str, str],
+        resumen: Resumen,
+    ) -> None:
+        fuente = destino.with_name(destino.name + SUFIJO_FUENTE)
+        previo = _leer_json(fuente)
+        etag = str(previo.get("etag") or "")
+        modificado = str(previo.get("ultima_modificacion") or "")
+        descriptor, temporal = tempfile.mkstemp(prefix=".campus-", dir=str(carpeta))
+        os.close(descriptor)
+        temporal_ruta = Path(temporal)
+        try:
+            descarga = self.cliente.descargar(
+                remoto.url, temporal_ruta, etag=etag, modificado=modificado
+            )
+        except DescargaFallida:
+            temporal_ruta.unlink(missing_ok=True)
+            resumen.resultados.append(("error", destino.name))
+            return
+        except CampusError:
+            temporal_ruta.unlink(missing_ok=True)
+            resumen.resultados.append(("error", destino.name))
+            return
+
+        if descarga.estado == "sin_cambios":
+            temporal_ruta.unlink(missing_ok=True)
+            resumen.resultados.append(("sin_cambios", destino.name))
+            return
+
+        nuevo_sha = descarga.sha256
+        if previo and previo.get("sha256") == nuevo_sha and destino.is_file():
+            temporal_ruta.unlink(missing_ok=True)
+            resumen.resultados.append(("sin_cambios", destino.name))
+            return
+
+        otro = indice.get(nuevo_sha)
+        if otro and otro != destino.name:
+            temporal_ruta.unlink(missing_ok=True)
+            resumen.resultados.append(("duplicado", destino.name))
+            return
+
+        actualizado = destino.is_file()
+        try:
+            if actualizado:
+                self._respaldar(destino)
+                if fuente.is_file():
+                    self._respaldar(fuente)
+            os.replace(temporal_ruta, destino)
+            _escribir_json(
+                fuente,
+                {
+                    "curso_id": remoto.curso.id,
+                    "curso_nombre": remoto.curso.nombre,
+                    "modulo": remoto.modulo,
+                    "seccion": remoto.seccion,
+                    "nombre": remoto.nombre,
+                    "archivo": destino.name,
+                    "url": url_publica(remoto.url),
+                    "fecha_descarga": self._ahora(),
+                    "sha256": nuevo_sha,
+                    "tamano": descarga.tamano,
+                    "etag": descarga.etag,
+                    "ultima_modificacion": descarga.modificado,
+                },
+            )
+        except OSError:
+            temporal_ruta.unlink(missing_ok=True)
+            resumen.resultados.append(("error", destino.name))
+            return
+        indice[nuevo_sha] = destino.name
+        resumen.resultados.append(
+            ("actualizado" if actualizado else "nuevo", destino.name)
+        )
+
+    def _destino(
+        self,
+        carpeta: Path,
+        remoto: ArchivoRemoto,
+        asignados: dict[str, str],
+    ) -> Path:
+        original = nombre_seguro(remoto.filename or remoto.nombre, maximo=180)
+        tallo, extension = os.path.splitext(original)
+        candidato = original
+        numero = 2
+        while True:
+            ruta = carpeta / candidato
+            if asignados.get(candidato, remoto.url) != remoto.url:
+                candidato = f"{tallo} ({numero}){extension}"
+                numero += 1
+                continue
+            if ruta.exists():
+                fuente = ruta.with_name(ruta.name + SUFIJO_FUENTE)
+                url_previa = str(_leer_json(fuente).get("url") or "")
+                if url_previa == url_publica(remoto.url):
+                    return ruta
+                candidato = f"{tallo} ({numero}){extension}"
+                numero += 1
+                continue
+            return ruta
+
+    def _respaldar(self, ruta: Path) -> None:
+        marca = self.reloj().astimezone(UTC).strftime("%Y%m%d-%H%M%S")
+        respaldo = ruta.with_name(f"{ruta.name}.bak_{marca}")
+        contador = 2
+        while respaldo.exists():
+            respaldo = ruta.with_name(f"{ruta.name}.bak_{marca}_{contador}")
+            contador += 1
+        os.replace(ruta, respaldo)
+
+    def _indice(self, carpeta: Path) -> dict[str, str]:
+        indice: dict[str, str] = {}
+        for fuente in carpeta.glob(f"*{SUFIJO_FUENTE}"):
+            datos = _leer_json(fuente)
+            sha = str(datos.get("sha256") or "")
+            if not sha:
+                continue
+            archivo = carpeta / fuente.name[: -len(SUFIJO_FUENTE)]
+            tamano = datos.get("tamano")
+            try:
+                if not archivo.is_file() or archivo.stat().st_size != int(tamano):
+                    continue
+            except (OSError, TypeError, ValueError):
+                continue
+            indice.setdefault(sha, archivo.name)
+        return indice
+
+    def _ahora(self) -> str:
+        momento = self.reloj().astimezone(UTC).replace(microsecond=0)
+        return momento.isoformat().replace("+00:00", "Z")

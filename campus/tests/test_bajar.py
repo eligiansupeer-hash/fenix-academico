@@ -1,0 +1,200 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import UTC, datetime
+
+from campus.almacen import Almacen
+from campus.cli import main
+from campus.moodle import Archivo, Curso, Modulo, Seccion
+from tests.apoyo import ClienteFalso, crear_moodle
+
+
+def _reloj():
+    return datetime(2026, 12, 12, 15, 0, 0, tzinfo=UTC)
+
+
+def _almacen(cliente, raiz, dormir=None):
+    return Almacen(
+        cliente,
+        raiz=raiz,
+        pausa=0.2,
+        dormir=dormir or (lambda _segundos: None),
+        reloj=_reloj,
+    )
+
+
+def _curso_y_secciones(tmp_path):
+    cliente = ClienteFalso()
+    moodle = crear_moodle(cliente, tmp_path / "sesion.json", dry_run=True)
+    return cliente, moodle.curso(101), moodle.contenido(101)
+
+
+def test_plan_omite_modulos_url(tmp_path):
+    _cliente, curso, secciones = _curso_y_secciones(tmp_path)
+    almacen = _almacen(_cliente, tmp_path / "destino")
+    plan = almacen.planificar(curso, secciones)
+    assert len(plan) == 5
+    assert all("youtube.com" not in remoto.url for remoto in plan)
+
+
+def test_bajar_es_idempotente_por_hash_y_etag(tmp_path):
+    cliente, curso, secciones = _curso_y_secciones(tmp_path)
+    raiz = tmp_path / "destino"
+    almacen = _almacen(cliente, raiz)
+
+    primera = almacen.bajar(curso, secciones, facultad="Facultad de Ciencias Sociales")
+    assert primera.nuevos == 5
+    assert primera.fallos == 0
+    assert len(cliente.cuerpos) == 5
+
+    carpeta = raiz / "Facultad de Ciencias Sociales" / "Programación I"
+    archivo = carpeta / "programa_analitico.pdf"
+    antes = archivo.stat().st_mtime_ns
+    fuente = json.loads(
+        (carpeta / "programa_analitico.pdf.fuente.json").read_text(encoding="utf-8")
+    )
+
+    segunda = almacen.bajar(curso, secciones, facultad="Facultad de Ciencias Sociales")
+    assert segunda.sin_cambios == 5
+    assert segunda.nuevos == 0
+    assert len(cliente.cuerpos) == 5  # no volvió a bajar cuerpos
+    assert archivo.stat().st_mtime_ns == antes
+    assert not list(carpeta.glob("*.bak_*"))
+
+    assert fuente["curso_id"] == 101
+    assert fuente["curso_nombre"] == "Programación I"
+    assert fuente["modulo"] == "resource"
+    assert fuente["nombre"] == "Programa analítico"
+    assert fuente["seccion"].startswith("Sección")
+    assert fuente["fecha_descarga"] == "2026-12-12T15:00:00Z"
+    assert fuente["sha256"] == hashlib.sha256(archivo.read_bytes()).hexdigest()
+    assert fuente["tamano"] == archivo.stat().st_size
+    assert "token=" not in fuente["url"]
+
+
+def test_contenido_distinto_respalda_bak_y_actualiza_fuente(tmp_path):
+    cliente, curso, secciones = _curso_y_secciones(tmp_path)
+    raiz = tmp_path / "destino"
+    almacen = _almacen(cliente, raiz)
+    almacen.bajar(curso, secciones, facultad="FACSO")
+
+    url = secciones[0].modulos[0].archivos[0].url
+    cliente.cambiar(url, b"programa version 2027")
+    resumen = almacen.bajar(curso, secciones, facultad="FACSO")
+
+    assert resumen.actualizados == 1
+    assert resumen.sin_cambios == 4
+    carpeta = raiz / "FACSO" / "Programación I"
+    archivo = carpeta / "programa_analitico.pdf"
+    assert archivo.read_bytes() == b"programa version 2027"
+    respaldos = sorted(carpeta.glob("programa_analitico.pdf.bak_*"))
+    assert len(respaldos) == 1
+    assert b"material de prueba" in respaldos[0].read_bytes()
+
+    fuente = json.loads(
+        (carpeta / "programa_analitico.pdf.fuente.json").read_text(encoding="utf-8")
+    )
+    assert fuente["sha256"] == hashlib.sha256(b"programa version 2027").hexdigest()
+    assert fuente["tamano"] == len(b"programa version 2027")
+    assert list(carpeta.glob("programa_analitico.pdf.fuente.json.bak_*"))
+
+
+def test_dry_run_no_escribe_nada(tmp_path, capsys):
+    cliente = ClienteFalso()
+    ruta_sesion = tmp_path / "sesion.json"
+    destino = tmp_path / "no-debe-existir"
+
+    def fabrica(args):
+        return crear_moodle(cliente, ruta_sesion, dry_run=args.dry_run)
+
+    codigo = main(
+        ["bajar", "101", "--dry-run", "--destino", str(destino)],
+        fabrica=fabrica,
+    )
+    salida = capsys.readouterr()
+
+    assert codigo == 0
+    assert not destino.exists()
+    assert not ruta_sesion.exists()
+    assert cliente.descargas == []
+    assert "[dry-run] no se escribió nada" in salida.out
+
+
+def test_solo_programas_por_nombre_y_extension(tmp_path):
+    cliente = ClienteFalso()
+    almacen = _almacen(cliente, tmp_path / "destino")
+    curso = Curso(id=101, shortname="x", fullname="Curso", visible=True)
+    secciones = [
+        Seccion(
+            numero=0,
+            nombre="Sección 1",
+            modulos=(
+                Modulo(
+                    tipo="resource",
+                    nombre="Programa analítico",
+                    archivos=(
+                        Archivo(
+                            nombre="Programa analítico",
+                            filename="guia.txt",
+                            url=cliente.base_url + "/a",
+                        ),
+                    ),
+                ),
+                Modulo(
+                    tipo="resource",
+                    nombre="Programación avanzada",
+                    archivos=(
+                        Archivo(
+                            nombre="Programación avanzada",
+                            filename="clase.mp4",
+                            url=cliente.base_url + "/b",
+                        ),
+                    ),
+                ),
+                Modulo(
+                    tipo="resource",
+                    nombre="Apunte",
+                    archivos=(
+                        Archivo(
+                            nombre="Apunte",
+                            filename="teoria.pdf",
+                            url=cliente.base_url + "/c",
+                        ),
+                    ),
+                ),
+                Modulo(
+                    tipo="resource",
+                    nombre="Diapositivas",
+                    archivos=(
+                        Archivo(
+                            nombre="Diapositivas",
+                            filename="slide.png",
+                            url=cliente.base_url + "/d",
+                        ),
+                    ),
+                ),
+            ),
+        )
+    ]
+    plan = almacen.planificar(curso, secciones, solo_programas=True)
+    assert [remoto.filename for remoto in plan] == ["guia.txt", "teoria.pdf"]
+
+
+def test_pausa_entre_descargas(tmp_path):
+    cliente, curso, secciones = _curso_y_secciones(tmp_path)
+    esperas: list[float] = []
+    almacen = _almacen(cliente, tmp_path / "destino", dormir=esperas.append)
+    almacen.bajar(curso, secciones, facultad="FACSO")
+    assert esperas == [0.2, 0.2, 0.2, 0.2]
+
+
+def test_bajar_curso_inexistente_sale_limpio(tmp_path, capsys):
+    cliente = ClienteFalso()
+    moodle = crear_moodle(cliente, tmp_path / "sesion.json", dry_run=True)
+    codigo = main(["bajar", "999", "--dry-run"], fabrica=lambda args: moodle)
+    salida = capsys.readouterr()
+
+    assert codigo == 1
+    assert "curso no encontrado: 999" in salida.err
+    assert "Traceback" not in salida.out + salida.err
