@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import io
 import json
 import os
@@ -539,9 +540,10 @@ def construir_salida(
     observaciones: str,
     generado: str | None = None,
     encabezado: dict | None = None,
+    registro: dict | None = None,
 ) -> dict:
     """Arma el JSON de verificación con el esquema fijo. No toca la UI."""
-    return {
+    salida = {
         "documento": documento,
         "proyecto": proyecto,
         "generado": generado or dt.datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -552,6 +554,9 @@ def construir_salida(
         "contadores": contadores(unidades, puntos, bibliografia, encabezado),
         "observaciones": observaciones,
     }
+    if registro is not None:
+        salida["registro"] = registro
+    return salida
 
 
 def fuente_rectora(extraido: dict) -> dict:
@@ -607,6 +612,491 @@ def normalizar_consulta(texto: str) -> str:
     espacios deja comparar el texto literal sin depender de dónde cortó el PDF.
     """
     return re.sub(r"\s+", " ", normalizar_busqueda(texto)).strip()
+
+
+# --------------------------------------------------- registro por fila
+CAMPOS_REGISTRO = {
+    "unidad": ["texto"],
+    "punto": ["texto"],
+    "cita": ["texto", "categoria", "alcance", "rotulo", "punto_sugerido"],
+    "encabezado": ["texto"],
+}
+
+
+def firma_texto(texto: str | None) -> str:
+    """SHA-256 del texto normalizado; identidad estable de una fila."""
+    normalizado = normalizar_consulta(texto or "")
+    return hashlib.sha256(normalizado.encode("utf-8")).hexdigest()
+
+
+def claves_citas(citas: list[dict]) -> list[str]:
+    """Claves por contenido, con sufijo #2/#3 para textos repetidos."""
+    claves: list[str] = []
+    vistos: dict[str, int] = {}
+    for cita in citas:
+        texto = cita.get("cruda") or cita.get("texto") or cita.get("titulo") or ""
+        base = firma_texto(texto)
+        vistos[base] = vistos.get(base, 0) + 1
+        sufijo = f"#{vistos[base]}" if vistos[base] > 1 else ""
+        claves.append(f"cita:{base}{sufijo}")
+    return claves
+
+
+def texto_valor_encabezado(valor: object) -> str:
+    """Texto legible y estable de un valor del encabezado."""
+    if valor is None:
+        return "(sin dato)"
+    if isinstance(valor, str):
+        return valor if valor.strip() else "(sin dato)"
+    if isinstance(valor, (dict, list)):
+        return json.dumps(valor, ensure_ascii=False, sort_keys=True)
+    return str(valor)
+
+
+def texto_calidad(calidad: object) -> str:
+    if not isinstance(calidad, dict):
+        return "(sin dato)"
+    nivel = calidad.get("nivel")
+    motivos = calidad.get("motivos") or []
+    texto = f"nivel: {nivel if nivel is not None else '(sin dato)'}"
+    if motivos:
+        texto += " · motivos: " + "; ".join(str(motivo) for motivo in motivos)
+    else:
+        texto += " · motivos: (sin motivos)"
+    return texto
+
+
+def _entrada_plan(
+    clave: str, tipo: str, texto: str, campos: list[str], **extra: object
+) -> dict:
+    entrada = {
+        "clave": clave,
+        "tipo": tipo,
+        "texto": texto,
+        "firma_texto": firma_texto(texto),
+        "campos": list(campos),
+    }
+    entrada.update(extra)
+    return entrada
+
+
+def plan_registro(parsed: dict, nombre_archivo: str = "") -> dict[str, dict]:
+    """Filas que entrega el parser hoy, con clave, firma y campos."""
+    plan: dict[str, dict] = {}
+
+    def agregar(entrada: dict) -> None:
+        plan[entrada["clave"]] = entrada
+
+    for clave in ("tipo_documento", "estilo_jerarquia", "fuente_rectora"):
+        texto = texto_valor_encabezado(parsed.get(clave))
+        agregar(
+            _entrada_plan(
+                f"encabezado:{clave}", "encabezado", texto, ["texto"]
+            )
+        )
+    metadatos = metadatos_para_panel(parsed.get("metadatos"), nombre_archivo)
+    for clave, valor in metadatos.items():
+        if clave == "equipo":
+            continue
+        agregar(
+            _entrada_plan(
+                f"encabezado:{clave}",
+                "encabezado",
+                texto_valor_encabezado(valor),
+                ["texto"],
+            )
+        )
+    equipo = metadatos.get("equipo")
+    equipo = equipo if isinstance(equipo, list) else []
+    if not equipo:
+        agregar(
+            _entrada_plan(
+                "encabezado:equipo", "encabezado", "(sin dato)", ["texto"]
+            )
+        )
+    for indice, miembro in enumerate(equipo):
+        miembro = miembro if isinstance(miembro, dict) else {}
+        nombre = miembro.get("nombre")
+        texto = texto_valor_encabezado(nombre)
+        agregar(
+            _entrada_plan(
+                f"encabezado:equipo:{indice}", "encabezado", texto, ["texto"]
+            )
+        )
+    agregar(
+        _entrada_plan(
+            "encabezado:faltan_integrantes",
+            "encabezado",
+            "(ninguno)",
+            ["texto"],
+        )
+    )
+    agregar(
+        _entrada_plan(
+            "encabezado:calidad",
+            "encabezado",
+            texto_calidad(parsed.get("calidad")),
+            ["texto"],
+        )
+    )
+    rechazadas = parsed.get("citas_rechazadas") or []
+    if not rechazadas:
+        agregar(
+            _entrada_plan(
+                "encabezado:citas_rechazadas",
+                "encabezado",
+                "(sin dato)",
+                ["texto"],
+            )
+        )
+    for indice, cita in enumerate(rechazadas):
+        cita = cita if isinstance(cita, dict) else {}
+        texto = texto_valor_encabezado(cita.get("cruda"))
+        agregar(
+            _entrada_plan(
+                f"encabezado:citas_rechazadas:{indice}",
+                "encabezado",
+                texto,
+                ["texto"],
+            )
+        )
+
+    for unidad in parsed.get("unidades") or []:
+        numero = str(unidad.get("numero", ""))
+        texto = unidad.get("titulo") or unidad.get("etiqueta") or ""
+        agregar(
+            _entrada_plan(
+                f"unidad:{numero}", "unidad", texto, CAMPOS_REGISTRO["unidad"]
+            )
+        )
+        for punto in unidad.get("puntos") or []:
+            codigo = str(punto.get("codigo", ""))
+            titulo = punto.get("titulo") or ""
+            agregar(
+                _entrada_plan(
+                    f"punto:{codigo}",
+                    "punto",
+                    titulo,
+                    CAMPOS_REGISTRO["punto"],
+                )
+            )
+
+    citas = parsed.get("citas") or []
+    for cita, clave in zip(citas, claves_citas(citas), strict=False):
+        texto = cita.get("cruda") or cita.get("texto") or ""
+        agregar(
+            _entrada_plan(
+                clave,
+                "cita",
+                texto,
+                CAMPOS_REGISTRO["cita"],
+                categoria=cita.get("categoria"),
+                alcance=(cita.get("alcance_nodo") or {}).get("codigo"),
+                rotulo=cita.get("rotulo"),
+                punto_sugerido=cita.get("punto_sugerido"),
+            )
+        )
+    return plan
+
+
+def _entrada_migrada(
+    clave: str,
+    tipo: str,
+    texto: str,
+    fila: dict,
+    verificacion: dict,
+    booleano: str | None = None,
+    campos_extra: list[str] | None = None,
+) -> dict:
+    correcto = fila.get("correcto") or ""
+    nota = fila.get("nota") or ""
+    estado = (
+        _estado_fila_json(fila, booleano)
+        if booleano
+        else estado_verificacion(fila.get("estado"), correcto, nota)
+    )
+    parser_version = (
+        fila.get("parser_version")
+        or verificacion.get("parser_version")
+        or ""
+    )
+    categoria = fila.get("categoria")
+    auditado = ["texto"]
+    if categoria not in (None, ""):
+        auditado.append("categoria")
+    campos = ["texto"] + list(campos_extra or [])
+    if categoria not in (None, "") and "categoria" not in campos:
+        campos.append("categoria")
+    entrada = {
+        "clave": clave,
+        "tipo": tipo,
+        "texto": texto,
+        "firma_texto": fila.get("firma_texto") or firma_texto(texto),
+        "campos": campos,
+        "estado": estado,
+        "auditado": auditado,
+        "parser_version": parser_version,
+        "parser_hash": fila.get("parser_hash") or verificacion.get("parser_hash") or "",
+        "heredado_de": fila.get("heredado_de") or parser_version,
+        "revision": fila.get("revision") or "individual",
+        "revision_origen": fila.get("revision_origen") or "declaracion_usuaria",
+        "correcto": correcto,
+        "nota": nota,
+        "categoria": categoria,
+        "pertenece_a": normalizar_pertenece_a(fila.get("pertenece_a")),
+        "asociacion_incorrecta": bool(fila.get("asociacion_incorrecta")),
+        "tipo_real": fila.get("tipo_real"),
+        "unidad_correcta": fila.get("unidad_correcta"),
+    }
+    return entrada
+
+
+def migrar_registro(verificacion: dict | None) -> dict[str, dict]:
+    """Convierte un JSON viejo (o nuevo) al registro por fila."""
+    if not isinstance(verificacion, dict):
+        return {}
+    if not verificacion.get("parser_version"):
+        encabezado_previo = verificacion.get("encabezado") or {}
+        valor_version = (
+            (encabezado_previo.get("parser_version") or {}).get("valor")
+            if isinstance(encabezado_previo, dict)
+            else None
+        )
+        if valor_version:
+            verificacion = {**verificacion, "parser_version": str(valor_version)}
+    registro = verificacion.get("registro")
+    if isinstance(registro, dict) and registro:
+        migrado: dict[str, dict] = {}
+        for clave, valor in registro.items():
+            if not isinstance(valor, dict):
+                continue
+            entrada = dict(valor)
+            entrada["clave"] = str(entrada.get("clave") or clave)
+            entrada["texto"] = entrada.get("texto") or ""
+            entrada["firma_texto"] = entrada.get("firma_texto") or firma_texto(
+                entrada["texto"]
+            )
+            entrada["campos"] = list(
+                entrada.get("campos") or CAMPOS_REGISTRO.get(entrada.get("tipo"), ["texto"])
+            )
+            entrada["auditado"] = list(entrada.get("auditado") or ["texto"])
+            entrada["pertenece_a"] = normalizar_pertenece_a(
+                entrada.get("pertenece_a")
+            )
+            migrado[str(clave)] = entrada
+        return migrado
+
+    migrado = {}
+    for fila in verificacion.get("unidades") or []:
+        clave = f"unidad:{fila.get('codigo', '')}"
+        texto = fila.get("parser") or ""
+        migrado[clave] = _entrada_migrada(
+            clave, "unidad", texto, fila, verificacion, "es_unidad"
+        )
+    for fila in verificacion.get("puntos") or []:
+        clave = f"punto:{fila.get('codigo', '')}"
+        texto = fila.get("parser") or ""
+        migrado[clave] = _entrada_migrada(
+            clave, "punto", texto, fila, verificacion, "es_punto"
+        )
+    citas = verificacion.get("bibliografia") or []
+    claves = []
+    vistos: dict[str, int] = {}
+    for cita in citas:
+        texto = cita.get("cruda") or cita.get("texto") or ""
+        base = firma_texto(texto)
+        vistos[base] = vistos.get(base, 0) + 1
+        sufijo = f"#{vistos[base]}" if vistos[base] > 1 else ""
+        claves.append(f"cita:{base}{sufijo}")
+    for cita, clave in zip(citas, claves, strict=False):
+        texto = cita.get("cruda") or cita.get("texto") or ""
+        extras = [
+            campo
+            for campo in ("alcance", "rotulo", "punto_sugerido")
+            if cita.get(campo) not in (None, "", [])
+        ]
+        migrado[clave] = _entrada_migrada(
+            clave,
+            "cita",
+            texto,
+            cita,
+            verificacion,
+            "es_cita",
+            campos_extra=extras,
+        )
+    encabezado = verificacion.get("encabezado") or {}
+    if isinstance(encabezado, dict):
+        for campo, valor in encabezado.items():
+            if campo in ("parser_version", "parser_hash"):
+                continue
+            if isinstance(valor, dict) and "valor" in valor:
+                clave = f"encabezado:{campo}"
+                if campo == "faltan_integrantes":
+                    texto = "(ninguno)"
+                elif campo == "calidad":
+                    texto = texto_calidad(valor.get("valor"))
+                else:
+                    texto = texto_valor_encabezado(valor.get("valor"))
+                migrado[clave] = _entrada_migrada(
+                    clave, "encabezado", texto, valor, verificacion
+                )
+                continue
+            if isinstance(valor, dict):
+                for indice, item in valor.items():
+                    if not isinstance(item, dict):
+                        continue
+                    clave = f"encabezado:{campo}:{indice}"
+                    dato = item.get("valor")
+                    if campo == "equipo" and isinstance(dato, dict):
+                        texto = texto_valor_encabezado(dato.get("nombre"))
+                    elif campo == "citas_rechazadas" and isinstance(dato, dict):
+                        texto = texto_valor_encabezado(dato.get("cruda"))
+                    else:
+                        texto = texto_valor_encabezado(dato)
+                    migrado[clave] = _entrada_migrada(
+                        clave, "encabezado", texto, item, verificacion
+                    )
+    return migrado
+
+
+def diff_registro(antes: str, ahora: str, contexto: int = 60) -> dict:
+    """Fragmentos de 60 caracteres alrededor del primer carácter distinto."""
+    antes = antes or ""
+    ahora = ahora or ""
+    limite = min(len(antes), len(ahora))
+    posicion = 0
+    while posicion < limite and antes[posicion] == ahora[posicion]:
+        posicion += 1
+    inicio = max(0, posicion - contexto)
+    fin_antes = min(len(antes), posicion + contexto)
+    fin_ahora = min(len(ahora), posicion + contexto)
+    return {
+        "pos": posicion,
+        "antes": ("…" if inicio else "")
+        + antes[inicio:fin_antes]
+        + ("…" if fin_antes < len(antes) else ""),
+        "ahora": ("…" if inicio else "")
+        + ahora[inicio:fin_ahora]
+        + ("…" if fin_ahora < len(ahora) else ""),
+    }
+
+
+def comparar_registro(plan: dict[str, dict], previo: dict[str, dict]) -> dict:
+    """Estado de sincronización de cada fila actual contra el registro previo."""
+    sincronizacion: dict[str, dict] = {}
+    versiones: set[str] = set()
+    for clave, actual in plan.items():
+        anterior = previo.get(clave)
+        if anterior is None:
+            sincronizacion[clave] = {
+                "status": "nuevo",
+                "pending": list(actual["campos"]),
+                "nuevos": list(actual["campos"]),
+                "diff": None,
+                "entry": None,
+                "campos_previos": [],
+            }
+            continue
+        version = anterior.get("parser_version") or anterior.get("heredado_de")
+        if version:
+            versiones.add(str(version))
+        firma_previa = anterior.get("firma_texto") or firma_texto(
+            anterior.get("texto") or ""
+        )
+        campos_previos = list(anterior.get("campos") or ["texto"])
+        auditado = set(anterior.get("auditado") or ["texto"])
+        if firma_previa != actual["firma_texto"]:
+            pendiente = list(actual["campos"])
+            estado = "cambiado"
+            diff = diff_registro(
+                anterior.get("texto") or "", actual.get("texto") or ""
+            )
+        else:
+            pendiente = [
+                campo for campo in actual["campos"] if campo not in auditado
+            ]
+            estado = "campo_nuevo" if pendiente else "heredado"
+            diff = None
+        sincronizacion[clave] = {
+            "status": estado,
+            "pending": pendiente,
+            "nuevos": [campo for campo in pendiente if campo not in campos_previos],
+            "diff": diff,
+            "entry": anterior,
+            "campos_previos": campos_previos,
+        }
+    desaparecidos = [
+        entrada for clave, entrada in previo.items() if clave not in plan
+    ]
+    return {
+        "sincronizacion": sincronizacion,
+        "desaparecidos": desaparecidos,
+        "versiones_previas": sorted(versiones),
+    }
+
+
+def fusionar_entrada(
+    previo: dict | None,
+    actual: dict,
+    tocado: bool,
+    auditado_extra: set[str] | list[str] | None,
+    version_actual: str,
+    hash_actual: str,
+) -> dict:
+    """Fusiona una fila actual con su veredicto previo, sin borrar nada."""
+    if previo is not None and not tocado:
+        entrada = dict(previo)
+        entrada["clave"] = actual["clave"]
+        entrada["tipo"] = actual.get("tipo", entrada.get("tipo"))
+        entrada["texto"] = actual["texto"]
+        entrada["campos"] = list(actual["campos"])
+        auditado = set(entrada.get("auditado") or ["texto"])
+        # Se conserva la lista original completa, aunque un campo ya no venga.
+        entrada["auditado"] = list(entrada.get("auditado") or ["texto"])
+        entrada["pendiente"] = [
+            campo for campo in actual["campos"] if campo not in auditado
+        ]
+        # ``firma_texto``, estado, parser_version y heredado_de se conservan:
+        # si el parser cambió el texto, la fila sigue marcada como cambiada.
+        return entrada
+
+    auditado = set((previo or {}).get("auditado") or [])
+    auditado.update(auditado_extra or [])
+    entrada = dict(previo or {})
+    auditado_orden = list((previo or {}).get("auditado") or [])
+    for campo in actual["campos"]:
+        if campo in auditado and campo not in auditado_orden:
+            auditado_orden.append(campo)
+    entrada.update(
+        {
+            "clave": actual["clave"],
+            "tipo": actual.get("tipo", entrada.get("tipo")),
+            "texto": actual["texto"],
+            "firma_texto": actual["firma_texto"],
+            "campos": list(actual["campos"]),
+            "estado": actual.get("estado") or "sin_revisar",
+            "correcto": actual.get("correcto") or "",
+            "nota": actual.get("nota") or "",
+            "categoria": actual.get("categoria"),
+            "pertenece_a": list(actual.get("pertenece_a") or []),
+            "asociacion_incorrecta": bool(
+                actual.get("asociacion_incorrecta")
+            ),
+            "revision": actual.get("revision") or "individual",
+            "revision_origen": actual.get("revision_origen")
+            or "declaracion_usuaria",
+            "parser_version": version_actual,
+            "parser_hash": hash_actual,
+            "heredado_de": version_actual if previo is not None or tocado else None,
+        }
+    )
+    entrada["auditado"] = auditado_orden
+    entrada["pendiente"] = [
+        campo for campo in actual["campos"] if campo not in auditado
+    ]
+    return entrada
+
+
 
 
 def linea_con_margen(linea: int, atras: int = 3) -> int:
@@ -1144,6 +1634,11 @@ class Verificador(tk.Tk):
             Path.home() / ".fenix-academico" / NOMBRE_ARCHIVO_NOMENCLATURAS
         )
         self.nomenclaturas: dict = {}
+        self._registro_previo: dict[str, dict] = {}
+        self._sync: dict[str, dict] = {}
+        self._desaparecidos: list[dict] = []
+        self._version_previa = ""
+        self._claves_citas: list[str] = []
         self.activo: dict | None = None
         self.observaciones: tk.Text | None = None
         self._encabezado_abierto = True
@@ -1183,6 +1678,7 @@ class Verificador(tk.Tk):
         self.var_metadatos = tk.StringVar(value="")
         self.var_encabezado_resumen = tk.StringVar(value="")
         self.var_revisado = tk.StringVar(value="")
+        self.var_registro = tk.StringVar(value="")
         self.var_citas_sin_categoria = tk.StringVar(value="")
         self.var_guardado = tk.StringVar(value="")
         self.var_doc = tk.StringVar(value="")
@@ -1234,6 +1730,11 @@ class Verificador(tk.Tk):
 
         contadores = ttk.Frame(barra)
         contadores.grid(row=0, column=0, sticky="w")
+        ttk.Label(
+            contadores,
+            textvariable=self.var_registro,
+            font=("DejaVu Sans", 9, "bold"),
+        ).pack(anchor="w")
         for variable in (self.var_metadatos, self.var_unidades, self.var_puntos, self.var_citas):
             ttk.Label(contadores, textvariable=variable).pack(anchor="w")
 
@@ -1804,12 +2305,18 @@ class Verificador(tk.Tk):
         self._ids_referenciados.clear()
         self._codigos_validos = set()
         self.nomenclaturas = {}
+        self._registro_previo = {}
+        self._sync = {}
+        self._desaparecidos = []
+        self._version_previa = ""
+        self._claves_citas = []
         self.activo = None
         self._encabezado_abierto = True
         self._caja_encabezado = None
         self._cabecera_encabezado = None
         self._boton_encabezado = None
         self.var_encabezado_resumen.set("")
+        self.var_registro.set("")
         self.observaciones = None
         self.cargado = False
         self.contar()
@@ -1848,7 +2355,25 @@ class Verificador(tk.Tk):
         try:
             parsed = json.loads(parsed_path.read_text(encoding="utf-8"))
             extraido = json.loads(extra_path.read_text(encoding="utf-8"))
+            verificacion: dict = {}
+            ruta_verificacion = self._json_verificacion(documento)
+            if ruta_verificacion.exists():
+                try:
+                    verificacion = json.loads(
+                        ruta_verificacion.read_text(encoding="utf-8")
+                    )
+                except (OSError, json.JSONDecodeError):
+                    verificacion = {}
             self._limpiar()
+            self._registro_previo = migrar_registro(verificacion)
+            plan = plan_registro(
+                parsed, documento.name if documento else ""
+            )
+            comparacion = comparar_registro(plan, self._registro_previo)
+            self._sync = comparacion["sincronizacion"]
+            self._desaparecidos = comparacion["desaparecidos"]
+            versiones = comparacion["versiones_previas"]
+            self._version_previa = versiones[0] if len(versiones) == 1 else ""
             self._construir_filas(parsed)
             self._cargar_documento(extraido)
             self._reiniciar_panel_izquierdo()
@@ -1954,6 +2479,7 @@ class Verificador(tk.Tk):
         if not fila["editor"].edit_modified():
             return
         fila["editor"].edit_modified(False)
+        self._marcar_tocado(fila, ["texto"])
         self._actualizar_preview(fila)
         self._auto_incompleto(fila)
         self.contar()
@@ -1962,6 +2488,7 @@ class Verificador(tk.Tk):
         """Una corrección escrita sin casilla marcada pasa a ``incompleto``."""
         if "estado_cita" in fila or "editor" not in fila:
             return
+        self._marcar_tocado(fila, ["texto"])
         con_texto = bool(
             fila["editor"].get("1.0", "end-1c").strip()
             or fila["nota"].get().strip()
@@ -2077,14 +2604,25 @@ class Verificador(tk.Tk):
         fila["var_falso"] = var_falso
         fila["incompleto_auto"] = False
 
-    def _estado_cita(self, indice: int, cita: dict) -> dict:
+    def _estado_cita(
+        self, indice: int, cita: dict, clave_registro: str | None = None
+    ) -> dict:
         original = (cita.get("categoria") or "").strip()
         clave = nomenclatura_clave(original)
         decision = self.nomenclaturas.get(clave) or {}
         grupo = str(decision.get("grupo") or "").strip()
         if grupo == "ninguna":
             grupo = ""
-        pertenece = normalizar_pertenece_a(cita.get("pertenece_a"))
+        previo = (self._sync.get(clave_registro) or {}).get("entry") or {}
+        categoria_elegida = previo.get("categoria")
+        categoria_mostrada = categoria_efectiva(original, grupo)
+        if categoria_elegida not in (None, ""):
+            categoria_mostrada = (
+                categoria_ui(str(categoria_elegida)) or str(categoria_elegida)
+            )
+        pertenece = normalizar_pertenece_a(previo.get("pertenece_a"))
+        if not pertenece:
+            pertenece = normalizar_pertenece_a(cita.get("pertenece_a"))
         if not pertenece:
             pertenece = normalizar_pertenece_a(
                 (cita.get("alcance_nodo") or {}).get("codigo")
@@ -2093,19 +2631,24 @@ class Verificador(tk.Tk):
             "indice": indice,
             "cita": cita,
             "cruda": cita.get("cruda") or "",
+            "clave_registro": clave_registro,
             "var_correcto": tk.BooleanVar(value=False),
             "var_incompleto": tk.BooleanVar(value=False),
             "var_falso": tk.BooleanVar(value=False),
-            "categoria": categoria_efectiva(original, grupo),
+            "categoria": categoria_mostrada,
+            "categoria_elegida": categoria_elegida,
             "categoria_original": original,
             "categoria_agrupada": grupo,
             "clave_nomenclatura": clave,
             "pertenece": pertenece,
             "pertenece_invalidos": [],
-            "asociacion_incorrecta": False,
-            "correcto": "",
-            "nota": "",
-            "revision": "individual",
+            "asociacion_incorrecta": bool(previo.get("asociacion_incorrecta")),
+            "correcto": previo.get("correcto") or "",
+            "nota": previo.get("nota") or "",
+            "revision": previo.get("revision") or "individual",
+            "revision_origen": (
+                previo.get("revision_origen") or "declaracion_usuaria"
+            ),
             "filas": [],
             "incompleto_auto": False,
             "sugerencia_oculta": False,
@@ -2143,7 +2686,8 @@ class Verificador(tk.Tk):
             for nombre, variable in variables.items():
                 if nombre != cual:
                     variable.set(False)
-            fila["incompleto_auto"] = False
+        fila["incompleto_auto"] = False
+        self._marcar_tocado(fila, ["texto"])
         estado_cita = fila.get("estado_cita")
         if estado_cita is not None:
             estado_cita["revision"] = "individual"
@@ -2187,9 +2731,25 @@ class Verificador(tk.Tk):
             "falso": "#a34a4a",
             "sin_revisar": MUTED,
         }
-        self._pintar_fondo(fila["cuerpo"], fondos[estado])
-        fila["frame"].configure(highlightbackground=bordes[estado])
-        fila["barra"].configure(bg=ACCENT if self.activo is fila else bordes[estado])
+        fondo = fondos[estado]
+        borde = bordes[estado]
+        sincronizacion = fila.get("sync") or {}
+        status = sincronizacion.get("status")
+        if status in ("campo_nuevo", "cambiado", "nuevo"):
+            fondo = "#fbf6e8"
+            borde = "#d9c08a"
+        elif status == "heredado":
+            borde = "#a9c7ad"
+        elif status == "sin_dato":
+            borde = BORDER
+        self._pintar_fondo(fila["cuerpo"], fondo)
+        for widget, color in fila.get("badge_widgets") or []:
+            try:
+                widget.configure(bg=color)
+            except tk.TclError:
+                pass
+        fila["frame"].configure(highlightbackground=borde)
+        fila["barra"].configure(bg=ACCENT if self.activo is fila else borde)
         fila["estado_label"].configure(
             text=estado if estado != "sin_revisar" else "",
             fg=colores[estado],
@@ -2200,6 +2760,194 @@ class Verificador(tk.Tk):
                 campo.configure(state="disabled" if estado == "correcto" else "readonly")
             else:
                 campo.configure(state="disabled" if estado == "correcto" else "normal")
+
+    def _preparar_sync(
+        self,
+        fila: dict,
+        cuerpo: tk.Frame,
+        clave: str,
+        campos: list[str],
+        texto: str,
+    ) -> None:
+        sincronizacion = self._sync.get(clave) or {
+            "status": "sin_dato",
+            "pending": list(campos),
+            "nuevos": [],
+            "diff": None,
+            "entry": None,
+            "campos_previos": [],
+        }
+        fila["clave_registro"] = clave
+        fila["sync"] = sincronizacion
+        fila["campos_registro"] = list(campos)
+        fila["texto_registro"] = texto
+        fila["tocado"] = False
+        fila["auditado_extra"] = set()
+        fila["badge_widgets"] = []
+        self._crear_badges(cuerpo, fila, sincronizacion, campos)
+
+    def _crear_badges(
+        self,
+        cuerpo: tk.Frame,
+        fila: dict,
+        sincronizacion: dict,
+        campos: list[str],
+    ) -> None:
+        marco = tk.Frame(cuerpo, bg=BG_ROW)
+        marco.pack(fill="x", pady=(2, 0))
+        pendientes = set(sincronizacion.get("pending") or [])
+        nuevos = set(sincronizacion.get("nuevos") or [])
+        for campo in campos:
+            if campo in pendientes:
+                texto = f"{campo} · {'nuevo' if campo in nuevos else 'pendiente'}"
+                fondo, tinta = "#fff4e0", "#7a5a1f"
+            else:
+                texto = f"{campo} ✓"
+                fondo, tinta = "#e6f4ea", "#1e5b3a"
+            etiqueta = tk.Label(
+                marco,
+                text=texto,
+                bg=fondo,
+                fg=tinta,
+                font=("DejaVu Sans", 8),
+                padx=5,
+                pady=1,
+            )
+            etiqueta.pack(side="left", padx=(0, 4))
+            fila["badge_widgets"].append((etiqueta, fondo))
+
+        status = sincronizacion.get("status")
+        entry = sincronizacion.get("entry") or {}
+        version = entry.get("parser_version") or entry.get("heredado_de")
+        if status == "heredado":
+            texto_estado = (
+                f"heredado de v{version}" if version else "heredado"
+            )
+            fondo_estado, tinta_estado = "#e6f4ea", "#1e5b3a"
+        elif status == "cambiado":
+            texto_estado, fondo_estado, tinta_estado = (
+                "cambiado",
+                "#fff4e0",
+                "#7a5a1f",
+            )
+        elif status == "campo_nuevo":
+            texto_estado, fondo_estado, tinta_estado = (
+                "pendiente",
+                "#fff4e0",
+                "#7a5a1f",
+            )
+        elif status == "nuevo":
+            texto_estado, fondo_estado, tinta_estado = (
+                "nuevo",
+                "#fff4e0",
+                "#7a5a1f",
+            )
+        else:
+            texto_estado, fondo_estado, tinta_estado = (
+                "sin dato",
+                BG_HUE,
+                MUTED,
+            )
+        etiqueta_estado = tk.Label(
+            marco,
+            text=texto_estado,
+            bg=fondo_estado,
+            fg=tinta_estado,
+            font=("DejaVu Sans", 8, "bold"),
+            padx=5,
+            pady=1,
+        )
+        etiqueta_estado.pack(side="left", padx=(8, 0))
+        fila["badge_widgets"].append((etiqueta_estado, fondo_estado))
+
+        diff = sincronizacion.get("diff")
+        if diff:
+            fila_diff = tk.Frame(cuerpo, bg=BG_ROW)
+            fila_diff.pack(fill="x", pady=(1, 0))
+            for titulo, texto in (
+                ("antes", diff.get("antes") or ""),
+                ("ahora", diff.get("ahora") or ""),
+            ):
+                etiqueta = tk.Label(
+                    fila_diff,
+                    text=f"{titulo}: {texto}",
+                    bg=BG_ROW,
+                    fg="#8a6d2f" if titulo == "ahora" else MUTED,
+                    anchor="w",
+                    justify="left",
+                    wraplength=560,
+                    font=("DejaVu Sans", 8),
+                )
+                etiqueta.pack(fill="x")
+                fila["badge_widgets"].append((etiqueta, BG_ROW))
+
+    def _aplicar_veredicto(
+        self,
+        fila: dict,
+        entry: dict | None,
+        tipo: str,
+        estado_cita: dict | None = None,
+    ) -> None:
+        if not entry:
+            return
+        estado = entry.get("estado") or "sin_revisar"
+        fila["var_correcto"].set(estado == "correcto")
+        fila["var_incompleto"].set(estado == "incompleto")
+        fila["var_falso"].set(estado == "falso")
+        fila["revision"] = entry.get("revision") or "individual"
+        fila["revision_origen"] = (
+            entry.get("revision_origen") or "declaracion_usuaria"
+        )
+        editor = fila.get("editor")
+        nota = fila.get("nota")
+        if editor is not None:
+            editor.configure(state="normal")
+            editor.delete("1.0", "end")
+            if entry.get("correcto"):
+                editor.insert("1.0", entry["correcto"])
+            editor.edit_modified(False)
+        if nota is not None:
+            nota.delete(0, "end")
+            if entry.get("nota"):
+                nota.insert(0, entry["nota"])
+        if tipo == "unidad" and fila.get("tipo") is not None:
+            valor = entry.get("tipo_real")
+            if valor:
+                fila["tipo"].set(str(valor))
+        if tipo == "punto" and fila.get("unidad") is not None:
+            valor = entry.get("unidad_correcta")
+            if valor:
+                fila["unidad"].set(str(valor))
+        if tipo == "cita" and estado_cita is not None:
+            estado_cita["revision"] = fila["revision"]
+            estado_cita["revision_origen"] = fila["revision_origen"]
+
+    def _marcar_tocado(self, fila: dict, campos: list[str]) -> None:
+        fila["tocado"] = True
+        extra = fila.get("auditado_extra")
+        if extra is None:
+            extra = set()
+            fila["auditado_extra"] = extra
+        extra.update(campos)
+        sincronizacion = fila.get("sync")
+        if not sincronizacion:
+            return
+        entry = sincronizacion.get("entry") or {}
+        auditado = set(entry.get("auditado") or []) | extra
+        pendiente = [
+            campo
+            for campo in fila.get("campos_registro") or []
+            if campo not in auditado
+        ]
+        sincronizacion["pending"] = pendiente
+        if sincronizacion.get("status") in ("cambiado", "nuevo"):
+            sincronizacion["status"] = "campo_nuevo" if pendiente else "heredado"
+        elif sincronizacion.get("status") == "campo_nuevo" and not pendiente:
+            sincronizacion["status"] = "heredado"
+
+    def _marcar_tocado_cita(self, estado: dict, campos: list[str]) -> None:
+        for fila in estado.get("filas") or []:
+            self._marcar_tocado(fila, campos)
 
     def _crear_unidad(
         self, unidad: dict, numeros: list[str], sangria: int = 4
@@ -2215,6 +2963,13 @@ class Verificador(tk.Tk):
             cabecera += f' · "{titulo}"'
         cabecera_frame, cabecera_label, estado_label = self._cabecera(
             cuerpo, cabecera, titulo or cabecera, negrita=True
+        )
+        self._preparar_sync(
+            fila,
+            cuerpo,
+            f"unidad:{unidad.get('numero', '')}",
+            CAMPOS_REGISTRO["unidad"],
+            titulo or etiqueta,
         )
 
         controles = tk.Frame(cuerpo, bg=BG_ROW)
@@ -2280,6 +3035,8 @@ class Verificador(tk.Tk):
             widget.bind("<Button-1>", lambda _e, f=fila: self._activar(f))
         cabecera_label.bind("<Button-1>", lambda _e, f=fila: self._activar(f, True))
         self._enlazar_rueda(cuerpo)
+        self._aplicar_veredicto(fila, (fila.get("sync") or {}).get("entry"), "unidad")
+        self._aplicar_estado(fila)
 
     def _crear_punto(
         self, punto: dict, numeros: list[str], unidad: dict, sangria: int = 20
@@ -2291,6 +3048,13 @@ class Verificador(tk.Tk):
         cabecera = f'{codigo} · "{titulo}"'
         cabecera_frame, cabecera_label, estado_label = self._cabecera(
             cuerpo, cabecera, titulo or codigo
+        )
+        self._preparar_sync(
+            fila,
+            cuerpo,
+            f"punto:{codigo}",
+            CAMPOS_REGISTRO["punto"],
+            titulo,
         )
 
         controles = tk.Frame(cuerpo, bg=BG_ROW)
@@ -2385,6 +3149,8 @@ class Verificador(tk.Tk):
             widget.bind("<Button-1>", lambda _e, f=fila: self._activar(f))
         cabecera_label.bind("<Button-1>", lambda _e, f=fila: self._activar(f, True))
         self._enlazar_rueda(cuerpo)
+        self._aplicar_veredicto(fila, (fila.get("sync") or {}).get("entry"), "punto")
+        self._aplicar_estado(fila)
 
     def _crear_cita(self, estado: dict, sangria: int = 36) -> None:
         fila = self._fila_base(sangria)
@@ -2399,6 +3165,13 @@ class Verificador(tk.Tk):
         )
         cabecera_frame, cabecera_label, estado_label = self._cabecera(
             cuerpo, cabecera, cruda, tamano=9
+        )
+        self._preparar_sync(
+            fila,
+            cuerpo,
+            estado.get("clave_registro") or "",
+            CAMPOS_REGISTRO["cita"],
+            cruda,
         )
 
         controles = tk.Frame(cuerpo, bg=BG_ROW)
@@ -2614,6 +3387,9 @@ class Verificador(tk.Tk):
         for widget in (fila["frame"], cuerpo, cabecera_frame, cabecera_label):
             widget.bind("<Button-1>", lambda _e, f=fila: self._activar(f))
         self._enlazar_rueda(cuerpo)
+        self._aplicar_veredicto(
+            fila, (fila.get("sync") or {}).get("entry"), "cita", estado
+        )
         self._marcar_pertenece(estado)
         self._aplicar_estado(fila)
 
@@ -2623,6 +3399,7 @@ class Verificador(tk.Tk):
             return
         editor.edit_modified(False)
         estado["correcto"] = editor.get("1.0", "end-1c")
+        self._marcar_tocado_cita(estado, ["texto"])
         self._cita_auto_incompleto(estado)
 
     def _cita_nota_cambiada(self, estado: dict) -> None:
@@ -2630,6 +3407,7 @@ class Verificador(tk.Tk):
         if nota is None:
             return
         estado["nota"] = nota.get()
+        self._marcar_tocado_cita(estado, ["texto"])
         self._cita_auto_incompleto(estado)
 
     def _cita_categoria_cambiada(self, estado: dict) -> None:
@@ -2637,6 +3415,8 @@ class Verificador(tk.Tk):
         if combo is None:
             return
         estado["categoria"] = combo.get()
+        estado["categoria_elegida"] = combo.get()
+        self._marcar_tocado_cita(estado, ["categoria", "rotulo"])
         self.contar()
 
     def _texto_badge_nomenclatura(self, estado: dict) -> str:
@@ -2664,6 +3444,7 @@ class Verificador(tk.Tk):
             otro["categoria"] = categoria_efectiva(
                 otro.get("categoria_original"), grupo
             )
+            otro["categoria_elegida"] = grupo or None
             if otro.get("widget_categoria") is not None:
                 otro["widget_categoria"].set(otro["categoria"])
             if otro.get("widget_grupo") is not None:
@@ -2672,6 +3453,7 @@ class Verificador(tk.Tk):
                 otro["widget_badge"].configure(
                     text=self._texto_badge_nomenclatura(otro)
                 )
+            self._marcar_tocado_cita(otro, ["categoria", "rotulo"])
         self.contar()
         self.var_guardado.set(
             f"agrupación guardada: {clave} → {grupo or 'ninguna'}"
@@ -2689,12 +3471,14 @@ class Verificador(tk.Tk):
         if variable is not None:
             variable.set(formatear_pertenece_a(codigos))
         self._marcar_pertenece(estado)
+        self._marcar_tocado_cita(estado, ["punto_sugerido", "alcance"])
         self.var_guardado.set(
             f"propuesta copiada a pertenece a: {codigo} (revisá antes de guardar)"
         )
 
     def _descartar_sugerencia(self, estado: dict) -> None:
         estado["sugerencia_oculta"] = True
+        self._marcar_tocado_cita(estado, ["punto_sugerido"])
         widget = estado.get("widget_sugerencia")
         if widget is not None:
             widget.pack_forget()
@@ -2705,6 +3489,7 @@ class Verificador(tk.Tk):
             return
         estado["pertenece"] = normalizar_pertenece_a(variable.get())
         self._marcar_pertenece(estado)
+        self._marcar_tocado_cita(estado, ["alcance"])
 
     def _cita_pertenece_normalizada(self, estado: dict) -> None:
         variable = estado.get("widget_pertenece")
@@ -2713,6 +3498,7 @@ class Verificador(tk.Tk):
         estado["pertenece"] = normalizar_pertenece_a(variable.get())
         variable.set(formatear_pertenece_a(estado["pertenece"]))
         self._marcar_pertenece(estado)
+        self._marcar_tocado_cita(estado, ["alcance"])
 
     def _marcar_pertenece(self, estado: dict) -> list[str]:
         invalidos = [
@@ -2752,6 +3538,7 @@ class Verificador(tk.Tk):
         if variable is None:
             return
         estado["asociacion_incorrecta"] = bool(variable.get())
+        self._marcar_tocado_cita(estado, ["alcance"])
 
     def _sincronizar_cita(self, estado: dict) -> None:
         """Vuelca los widgets inline al estado antes de contar o guardar."""
@@ -3026,6 +3813,15 @@ class Verificador(tk.Tk):
             wraplength=560,
             font=("DejaVu Sans", 10),
         ).pack(fill="x", pady=(2, 0))
+        tipo_dato = datos.get("tipo")
+        if tipo_dato in ("equipo", "rechazada"):
+            base = "equipo" if tipo_dato == "equipo" else "citas_rechazadas"
+            clave_registro = f"encabezado:{base}:{datos.get('indice')}"
+        else:
+            clave_registro = f"encabezado:{datos.get('clave')}"
+        self._preparar_sync(
+            fila, cuerpo, clave_registro, ["texto"], texto
+        )
         if extra:
             tk.Label(
                 cuerpo,
@@ -3084,6 +3880,9 @@ class Verificador(tk.Tk):
         for widget in (fila["frame"], cuerpo, cab):
             widget.bind("<Button-1>", lambda _e, f=fila: self._activar(f))
         self._enlazar_rueda(cuerpo)
+        self._aplicar_veredicto(
+            fila, (fila.get("sync") or {}).get("entry"), "encabezado"
+        )
         self._aplicar_estado(fila)
 
     def _crear_encabezado(self, parsed: dict) -> None:
@@ -3249,6 +4048,7 @@ class Verificador(tk.Tk):
                 for subpunto in punto.get("subpuntos") or []:
                     self._codigos_validos.add(str(subpunto.get("codigo", "")))
         self._codigos_validos.discard("")
+        self._claves_citas = claves_citas(citas)
         self._ocurrencias = {}
         self._por_id = {}
         for indice, cita in enumerate(citas):
@@ -3257,7 +4057,7 @@ class Verificador(tk.Tk):
             self._ocurrencias[(identificador, codigo)] = indice
             self._por_id.setdefault(identificador, []).append(indice)
         for indice, cita in enumerate(citas):
-            self._estado_cita(indice, cita)
+            self._estado_cita(indice, cita, self._claves_citas[indice])
         self._ids_referenciados.clear()
 
         self._crear_encabezado(parsed)
@@ -3347,6 +4147,37 @@ class Verificador(tk.Tk):
         self._bloque("OBSERVACIONES")
         self._crear_observaciones()
         self._cerrar_seccion()
+
+        if self._desaparecidos:
+            self._nueva_seccion()
+            self._bloque("DESAPARECIDOS DEL REGISTRO")
+            for entrada in self._desaparecidos:
+                marco = tk.Frame(
+                    self._contenedor_actual or self.lienzo,
+                    bg="#fbefef",
+                    highlightthickness=1,
+                    highlightbackground="#d6a5a5",
+                )
+                marco.pack(fill="x", padx=(20, 4), pady=(0, 4))
+                tk.Label(
+                    marco,
+                    text=f"✕ {entrada.get('clave') or '(sin clave)'}",
+                    bg="#fbefef",
+                    fg="#a34a4a",
+                    anchor="w",
+                    font=("DejaVu Sans", 9, "bold"),
+                ).pack(fill="x", padx=8, pady=(4, 0))
+                tk.Label(
+                    marco,
+                    text=f"antes: {str(entrada.get('texto') or '')[:180]}",
+                    bg="#fbefef",
+                    fg="#8a1f1f",
+                    anchor="w",
+                    justify="left",
+                    wraplength=560,
+                    font=("DejaVu Sans", 8),
+                ).pack(fill="x", padx=8, pady=(1, 4))
+            self._cerrar_seccion()
 
         for marco in self._secciones:
             self._enlazar_rueda(marco)
@@ -3545,8 +4376,11 @@ class Verificador(tk.Tk):
         total = tm + tu + tp + tc
         porcentaje = round(100 * revisados / total) if total else 0
         self.var_revisado.set(f"revisado: {porcentaje} %")
-        sin_categoria = sum(1 for f in self.filas_citas if not f["categoria"].strip())
+        sin_categoria = sum(
+            1 for f in self.filas_citas if not (f.get("categoria_elegida") or "").strip()
+        )
         self.var_citas_sin_categoria.set(f"citas sin categoría: {sin_categoria}")
+        self._actualizar_resumen_registro()
         for fila in self.filas_unidades:
             etiqueta = fila.get("bib_label")
             if etiqueta is not None:
@@ -3555,6 +4389,64 @@ class Verificador(tk.Tk):
                         fila.get("bib_ids") or [], fila.get("bib_codigo")
                     )
                 )
+
+    def _actualizar_resumen_registro(self) -> None:
+        filas = (
+            list(self.filas_encabezado)
+            + list(self.filas_unidades)
+            + list(self.filas_puntos)
+            + [
+                fila
+                for estado in self.filas_citas
+                for fila in estado.get("filas") or []
+            ]
+        )
+        total = len(filas)
+        auditadas = 0
+        pendientes = 0
+        cambiados = 0
+        campos_nuevos = 0
+        nuevos = 0
+        for fila in filas:
+            sincronizacion = fila.get("sync") or {}
+            status = sincronizacion.get("status")
+            pendiente = bool(sincronizacion.get("pending"))
+            if status == "heredado" and not pendiente:
+                auditadas += 1
+                continue
+            pendientes += 1
+            if status == "cambiado":
+                cambiados += 1
+            elif status == "campo_nuevo":
+                campos_nuevos += 1
+            elif status == "nuevo":
+                nuevos += 1
+        desaparecidos = len(self._desaparecidos)
+        if (
+            total
+            and pendientes == 0
+            and desaparecidos == 0
+        ):
+            version = self._version_previa
+            if version:
+                self.var_registro.set(f"nada nuevo desde v{version}")
+            else:
+                self.var_registro.set("nada nuevo desde la versión previa")
+            return
+        porcentaje = round(100 * auditadas / total) if total else 0
+        sufijo = ""
+        if (
+            pendientes == 0
+            and nuevos == 0
+            and desaparecidos == 0
+            and total
+        ):
+            sufijo = f" · [{porcentaje}% auditado con v{PARSER_VERSION}]"
+        self.var_registro.set(
+            f"auditado {auditadas}/{total} · pendiente {pendientes} "
+            f"({cambiados} cambiados, {campos_nuevos} campos nuevos) · "
+            f"nuevos {nuevos} · desaparecidos {desaparecidos}{sufijo}"
+        )
 
     def _filas_visibles(self) -> list[dict]:
         if not hasattr(self, "lienzo"):
@@ -3623,72 +4515,155 @@ class Verificador(tk.Tk):
             nota = fila.get("nota", "")
         return estado_verificacion(self._estado_fila(fila), correcto, nota)
 
-    def _armar_encabezado(self) -> dict:
+    def _entrada_actual(
+        self,
+        fila: dict,
+        tipo: str,
+        texto: str,
+        campos: list[str],
+        estado_cita: dict | None = None,
+    ) -> dict:
+        soporte = fila
+        if estado_cita is not None:
+            soporte = estado_cita["filas"][0] if estado_cita.get("filas") else fila
+        previo = (soporte.get("sync") or {}).get("entry") if soporte else None
+        if "editor" in fila:
+            correcto = fila["editor"].get("1.0", "end-1c")
+            nota = fila["nota"].get()
+        else:
+            correcto = fila.get("correcto", "")
+            nota = fila.get("nota", "")
+        actual = {
+            "clave": (soporte.get("clave_registro") if soporte else None)
+            or fila.get("clave_registro")
+            or "",
+            "tipo": tipo,
+            "texto": texto,
+            "firma_texto": firma_texto(texto),
+            "campos": list(campos),
+            "estado": self._estado_para_json(fila),
+            "correcto": correcto,
+            "nota": nota,
+            "categoria": fila.get("categoria_elegida")
+            if estado_cita is not None
+            else fila.get("categoria"),
+            "pertenece_a": list(fila.get("pertenece") or [])
+            if estado_cita is not None
+            else [],
+            "asociacion_incorrecta": bool(fila.get("asociacion_incorrecta"))
+            if estado_cita is not None
+            else False,
+            "revision": (
+                estado_cita.get("revision")
+                if estado_cita is not None
+                else fila.get("revision", "individual")
+            ),
+            "revision_origen": (
+                estado_cita.get("revision_origen")
+                if estado_cita is not None
+                else fila.get("revision_origen", "declaracion_usuaria")
+            ),
+        }
+        tocado = bool(soporte.get("tocado")) if soporte else False
+        extra = soporte.get("auditado_extra") if soporte else set()
+        return fusionar_entrada(
+            previo,
+            actual,
+            tocado,
+            extra,
+            PARSER_VERSION,
+            PARSER_HASH,
+        )
+
+    def _armar_encabezado(self) -> tuple[dict, dict[str, dict]]:
         """Bloque firmable del encabezado, con los valores crudos del parser."""
         encabezado: dict = {}
+        entradas: dict[str, dict] = {}
         for fila in self.filas_encabezado:
             info = fila.get("encabezado") or {}
+            texto = fila.get("texto_registro") or ""
+            entrada = self._entrada_actual(
+                fila, "encabezado", texto, CAMPOS_REGISTRO["encabezado"]
+            )
+            entradas[entrada["clave"]] = entrada
             datos = {
+                "valor": info.get("valor"),
                 "estado": self._estado_para_json(fila),
                 "correcto": fila["editor"].get("1.0", "end-1c"),
                 "nota": fila["nota"].get(),
+                **entrada,
             }
             tipo = info.get("tipo")
             if tipo in ("equipo", "rechazada"):
                 clave = "equipo" if tipo == "equipo" else "citas_rechazadas"
-                encabezado.setdefault(clave, {})[str(info.get("indice"))] = {
-                    "valor": info.get("valor"),
-                    **datos,
-                }
+                encabezado.setdefault(clave, {})[str(info.get("indice"))] = datos
             else:
                 clave = info.get("clave")
                 if not clave:
                     continue
-                encabezado[clave] = {"valor": info.get("valor"), **datos}
-        return encabezado
+                encabezado[clave] = datos
+        return encabezado, entradas
 
     def _armar(self) -> dict:
-        encabezado = self._armar_encabezado()
-        unidades = [
-            {
-                "codigo": f["codigo"],
-                "parser": f["parser"],
-                "estado": self._estado_para_json(f),
-                "es_unidad": not f["var_falso"].get(),
-                "tipo_real": f["tipo"].get(),
-                "correcto": f["editor"].get("1.0", "end-1c"),
-                "nota": f["nota"].get(),
-            }
-            for f in self.filas_unidades
-        ]
-        puntos = [
-            {
-                "codigo": f["codigo"],
-                "parser": f["parser"],
-                "estado": self._estado_para_json(f),
-                "es_punto": not f["var_falso"].get(),
-                "unidad_correcta": f["unidad"].get(),
-                "correcto": f["editor"].get("1.0", "end-1c"),
-                "nota": f["nota"].get(),
-            }
-            for f in self.filas_puntos
-        ]
+        encabezado, entradas = self._armar_encabezado()
+        unidades = []
+        for f in self.filas_unidades:
+            entrada = self._entrada_actual(
+                f, "unidad", f.get("texto_registro") or "", ["texto"]
+            )
+            entradas[entrada["clave"]] = entrada
+            unidades.append(
+                {
+                    "codigo": f["codigo"],
+                    "parser": f["parser"],
+                    "estado": self._estado_para_json(f),
+                    "es_unidad": not f["var_falso"].get(),
+                    "tipo_real": f["tipo"].get(),
+                    "correcto": f["editor"].get("1.0", "end-1c"),
+                    "nota": f["nota"].get(),
+                    **entrada,
+                }
+            )
+        puntos = []
+        for f in self.filas_puntos:
+            entrada = self._entrada_actual(
+                f, "punto", f.get("texto_registro") or "", ["texto"]
+            )
+            entradas[entrada["clave"]] = entrada
+            puntos.append(
+                {
+                    "codigo": f["codigo"],
+                    "parser": f["parser"],
+                    "estado": self._estado_para_json(f),
+                    "es_punto": not f["var_falso"].get(),
+                    "unidad_correcta": f["unidad"].get(),
+                    "correcto": f["editor"].get("1.0", "end-1c"),
+                    "nota": f["nota"].get(),
+                    **entrada,
+                }
+            )
         bibliografia = []
         for f in self.filas_citas:
             self._sincronizar_cita(f)
-            categoria = categoria_json(f["categoria"])
-            if categoria is None and f["categoria"] not in ("", "no es cita"):
-                categoria = f["categoria"].strip() or None
+            entrada = self._entrada_actual(
+                f,
+                "cita",
+                f["cruda"],
+                CAMPOS_REGISTRO["cita"],
+                estado_cita=f,
+            )
+            entradas[entrada["clave"]] = entrada
             item = {
                 "indice": f["indice"],
                 "cruda": f["cruda"],
                 "estado": self._estado_para_json(f),
                 "revision": f["revision"],
-                "categoria": categoria,
+                "categoria": entrada.get("categoria"),
                 "pertenece_a": list(f["pertenece"]),
                 "asociacion_incorrecta": bool(f["asociacion_incorrecta"]),
                 "correcto": f["correcto"],
                 "nota": f["nota"],
+                **entrada,
             }
             rotulo = (f.get("cita") or {}).get("rotulo")
             if rotulo is not None:
@@ -3697,6 +4672,8 @@ class Verificador(tk.Tk):
         observaciones = (
             self.observaciones.get("1.0", "end-1c") if self.observaciones is not None else ""
         )
+        registro = dict(self._registro_previo)
+        registro.update(entradas)
         return construir_salida(
             self.documento.name if self.documento else "",
             self.proyecto,
@@ -3705,6 +4682,7 @@ class Verificador(tk.Tk):
             bibliografia,
             observaciones,
             encabezado=encabezado,
+            registro=registro,
         )
 
     def guardar(self) -> None:

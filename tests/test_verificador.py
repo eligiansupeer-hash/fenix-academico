@@ -18,7 +18,9 @@ from verificador import (  # noqa: E402
     categoria_es_conocida,
     categoria_json,
     categoria_ui,
+    claves_citas,
     coincidencias_documento,
+    comparar_registro,
     construir_salida,
     contadores,
     debe_scrollear_canvas,
@@ -26,13 +28,16 @@ from verificador import (  # noqa: E402
     estado_banda_codigo,
     estado_verificacion,
     etiqueta_encabezado,
+    firma_texto,
     formatear_pertenece_a,
+    fusionar_entrada,
     guardar_decision_nomenclatura,
     indice_busqueda,
     indice_documento,
     leer_decisiones_nomenclaturas,
     linea_con_margen,
     metadatos_para_panel,
+    migrar_registro,
     modulos_engine,
     nombre_titulo_coinciden,
     nomenclatura_clave,
@@ -42,6 +47,7 @@ from verificador import (  # noqa: E402
     normalizar_pertenece_a,
     pagina_en,
     parece_regex,
+    plan_registro,
     resumen_lente,
     texto_busqueda_encabezado,
     tipo_por_etiqueta,
@@ -103,6 +109,157 @@ def test_decisiones_nomenclatura_no_pisan_otras_claves(tmp_path):
     decisiones = leer_decisiones_nomenclaturas(ruta)
     assert "ESPECIAL" not in decisiones
     assert decisiones["ADICIONAL"]["grupo"] == "general"
+
+
+def _entrada_sintetica(clave, texto, campos, **extra):
+    entrada = {
+        "clave": clave,
+        "tipo": "unidad",
+        "texto": texto,
+        "firma_texto": firma_texto(texto),
+        "campos": campos,
+    }
+    entrada.update(extra)
+    return entrada
+
+
+def test_firma_texto_normaliza_mayusculas_tildes_y_espacios():
+    assert firma_texto("  Derecho   CIVIL ") == firma_texto("derecho civil")
+    assert firma_texto("acción") == firma_texto("ACCION")
+    assert firma_texto("") == firma_texto(None)
+
+
+def test_claves_citas_por_contenido_y_sufijo_para_repetidas():
+    claves = claves_citas([{"cruda": "Misma cita"}, {"cruda": " misma   CITA "}, {"cruda": "Otra"}])
+    base = f"cita:{firma_texto('Misma cita')}"
+    assert claves[0] == base
+    assert claves[1] == base + "#2"
+    assert claves[2].startswith("cita:")
+
+
+def test_plan_registro_define_campos_y_claves_estables():
+    parsed = {
+        "unidades": [
+            {
+                "numero": 1,
+                "titulo": "Unidad uno",
+                "puntos": [{"codigo": "1.1", "titulo": "Punto uno"}],
+            }
+        ],
+        "citas": [
+            {
+                "cruda": "Cita de prueba",
+                "categoria": "especial",
+                "alcance_nodo": {"codigo": "1.1"},
+                "rotulo": "ESPECIAL",
+                "punto_sugerido": "1.1",
+            }
+        ],
+    }
+    plan = plan_registro(parsed, "programa.pdf")
+    assert "unidad:1" in plan
+    assert "punto:1.1" in plan
+    cita = next(v for k, v in plan.items() if k.startswith("cita:"))
+    assert cita["campos"] == ["texto", "categoria", "alcance", "rotulo", "punto_sugerido"]
+    assert cita["clave"] == f"cita:{firma_texto('Cita de prueba')}"
+
+
+def test_migracion_marca_texto_y_categoria_solo_si_fue_elegida():
+    verificacion = {
+        "encabezado": {
+            "parser_version": {"valor": "2026-12-12.1", "estado": "falso"}
+        },
+        "bibliografia": [
+            {"cruda": "Sin categoría", "estado": "correcto", "categoria": None},
+            {"cruda": "Con categoría", "estado": "correcto", "categoria": "general"},
+        ],
+    }
+    registro = migrar_registro(verificacion)
+    sin_categoria = next(v for v in registro.values() if v["texto"] == "Sin categoría")
+    con_categoria = next(v for v in registro.values() if v["texto"] == "Con categoría")
+    assert sin_categoria["auditado"] == ["texto"]
+    assert con_categoria["auditado"] == ["texto", "categoria"]
+    assert sin_categoria["estado"] == "correcto"
+    assert sin_categoria["parser_version"] == "2026-12-12.1"
+    assert sin_categoria["heredado_de"] == "2026-12-12.1"
+
+
+def test_comparacion_heredado_campo_nuevo_cambiado_nuevo_y_desaparecido():
+    plan = {
+        "unidad:1": _entrada_sintetica("unidad:1", "Uno", ["texto"]),
+        "unidad:2": _entrada_sintetica("unidad:2", "Dos", ["texto", "extra"]),
+        "unidad:3": _entrada_sintetica("unidad:3", "Tres ahora", ["texto"]),
+        "unidad:4": _entrada_sintetica("unidad:4", "Cuatro", ["texto"]),
+    }
+    previo = {
+        "unidad:1": _entrada_sintetica(
+            "unidad:1", "Uno", ["texto"], auditado=["texto"], estado="correcto"
+        ),
+        "unidad:2": _entrada_sintetica(
+            "unidad:2", "Dos", ["texto"], auditado=["texto"], estado="correcto"
+        ),
+        "unidad:3": _entrada_sintetica(
+            "unidad:3", "Tres antes", ["texto"], auditado=["texto"], estado="correcto"
+        ),
+        "unidad:9": _entrada_sintetica(
+            "unidad:9", "Desaparecida", ["texto"], auditado=["texto"], estado="correcto"
+        ),
+    }
+    resultado = comparar_registro(plan, previo)
+    sync = resultado["sincronizacion"]
+    assert sync["unidad:1"]["status"] == "heredado"
+    assert sync["unidad:2"]["status"] == "campo_nuevo"
+    assert sync["unidad:2"]["pending"] == ["extra"]
+    assert sync["unidad:3"]["status"] == "cambiado"
+    assert sync["unidad:3"]["diff"]["antes"] == "Tres antes"
+    assert sync["unidad:3"]["diff"]["ahora"] == "Tres ahora"
+    assert sync["unidad:4"]["status"] == "nuevo"
+    assert [e["clave"] for e in resultado["desaparecidos"]] == ["unidad:9"]
+
+
+def test_fusionar_entrada_conserva_veredicto_si_no_se_toca():
+    previo = _entrada_sintetica(
+        "unidad:1",
+        "Texto",
+        ["texto"],
+        auditado=["texto"],
+        estado="correcto",
+        parser_version="v1",
+        heredado_de="v1",
+        correcto="",
+        nota="",
+    )
+    actual = _entrada_sintetica(
+        "unidad:1", "Texto", ["texto"], estado="sin_revisar"
+    )
+    actual.update({"correcto": "", "nota": "", "categoria": None, "pertenece_a": []})
+    fusionada = fusionar_entrada(previo, actual, False, set(), "v2", "hash2")
+    assert fusionada["estado"] == "correcto"
+    assert fusionada["parser_version"] == "v1"
+    assert fusionada["auditado"] == ["texto"]
+    assert fusionada["pendiente"] == []
+
+
+def test_fusionar_entrada_actualiza_solo_lo_tocado():
+    previo = _entrada_sintetica(
+        "unidad:1",
+        "Texto viejo",
+        ["texto"],
+        auditado=["texto"],
+        estado="correcto",
+        parser_version="v1",
+    )
+    actual = _entrada_sintetica(
+        "unidad:1", "Texto nuevo", ["texto"], estado="incompleto"
+    )
+    actual.update({"correcto": "corrección", "nota": "", "categoria": None, "pertenece_a": []})
+    intacta = fusionar_entrada(previo, actual, False, set(), "v2", "hash2")
+    assert intacta["firma_texto"] == previo["firma_texto"]
+    tocada = fusionar_entrada(previo, actual, True, {"texto"}, "v2", "hash2")
+    assert tocada["firma_texto"] == actual["firma_texto"]
+    assert tocada["estado"] == "incompleto"
+    assert tocada["parser_version"] == "v2"
+    assert tocada["auditado"] == ["texto"]
 
 
 def test_decision_ninguna_crea_el_archivo_sin_grupo(tmp_path):
