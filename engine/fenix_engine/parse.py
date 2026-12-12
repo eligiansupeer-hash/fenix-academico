@@ -18,7 +18,7 @@ from .segmentar import segmentar
 
 # Versión del parser. Cambiarla invalida todo caché: el verificador reprocesa
 # cuando ``work/parsed.json`` no tiene exactamente esta versión.
-PARSER_VERSION = "2026-12-12.2"
+PARSER_VERSION = "2026-12-12.3"
 
 # Huella del código de este archivo, calculada al importar. El verificador la
 # compara con la guardada en parsed.json para no auditar un código distinto.
@@ -220,26 +220,44 @@ _ROTULO_SECCION_BIB = re.compile(
     r"|DE\s+LA\s+UNIDAD(?:\s+TEM[AÁ]TICA)?|DE\s+LA\s+C[AÁ]TEDRA)$",
     re.IGNORECASE,
 )
-# Sub-rótulo de categoría dentro de un bloque de bibliografía. El texto original
-# se conserva como evidencia (`rotulo`); la categoría es la interpretación.
-# "ESPECIAL" es sinónimo de "complementaria" (lo declara el documento real).
-_CATEGORIA_POR_ROTULO = {
-    "general": "general",
-    "especial": "complementaria",
-    "especifica": "especifica",
-    "especificas": "especifica",
-    "complementaria": "complementaria",
-    "complementarias": "complementaria",
-    "obligatoria": "especifica",
-    "obligatorias": "especifica",
-    "basica": "especifica",
-    "basicas": "especifica",
+# Sub-rótulo de categoría dentro de un bloque de bibliografía. La categoría es
+# la palabra escrita por el profesor: no se traduce ni se interpreta. El texto
+# original se conserva como evidencia (`rotulo`).
+_CATEGORIAS_LITERALES = {
+    "general",
+    "especial",
+    "especifica",
+    "especificas",
+    "complementaria",
+    "complementarias",
+    "obligatoria",
+    "obligatorias",
+    "basica",
+    "basicas",
 }
 _PREFIJO_ROTULO_BIB = re.compile(
     r"^(?:bibliografia|referencias(?:\s+bibliograficas)?|lecturas)\s+"
 )
 # Bordes que no son parte del rótulo: viñeta, dos puntos, punto final.
 _BORDE_ROTULO = " \t-–—•*·.:;"
+
+# Pistas de ALCANCE que puede declarar un rótulo. No se deduce del significado
+# de la categoría: solo cuentan las palabras que nombran el nivel.
+_CUE_ALCANCE_CATEDRA = re.compile(
+    r"\bde\s+la\s+catedra\b|\bdel\s+programa\b|\bde\s+la\s+asignatura\b"
+)
+_CUE_ALCANCE_UNIDAD = re.compile(
+    r"\bde\s+la\s+unidad\b|\bde\s+la\s+bolilla\b|\bdel\s+modulo\b|\bdel\s+bloque\b"
+    r"|\bdel\s+tema\b|\bdel\s+eje\b|\bdel\s+nucleo\b|\bde\s+la\s+seccion\b"
+    r"|\bde\s+la\s+guia\b|\bunidad\s+(?:n\s*[°ºo\.]?\s*)?\d+\b"
+)
+# Un rótulo "general" no declara por sí solo el alcance cátedra: el mismo
+# adjetivo puede calificar la bibliografía de una unidad. Solo se usa cuando el
+# bloque está después de la última unidad del documento.
+_ROTULO_GENERAL = re.compile(
+    r"\bbibliografia\s+general\b|\breferencias\s+bibliograficas\s+generales\b"
+)
+
 
 # Prosa que cierra la bibliografía (no es una entrada: es el cierre del programa).
 _PROSA_FIN_BIB = re.compile(
@@ -430,14 +448,31 @@ _BIB_CALIFICADA = re.compile(
 )
 
 
-def categoria_de_rotulo(linea: str) -> str | None:
-    """Categoría declarada por el rótulo de bibliografía (None si no declara)."""
-    plano = normalizar(linea)
-    if any(k in plano for k in ("especific", "obligator", "basica", "de la catedra")):
-        return "especifica"
-    if any(k in plano for k in ("complementar", "de consulta", "ampliator")):
-        return "complementaria"
+def _categoria_exacta(texto: str) -> str | None:
+    """Categoría solo si el texto ES la palabra (sin buscar dentro de una URL)."""
+    plano = _PREFIJO_ROTULO_BIB.sub("", normalizar(texto))
+    return plano if plano in _CATEGORIAS_LITERALES else None
+
+
+def _categoria_literal(texto: str) -> str | None:
+    """Palabra de categoría tal como está escrita (normalizada), o None.
+
+    No hay sinónimos: ``ESPECIAL`` no es ``COMPLEMENTARIA``; ``OBLIGATORIA`` no
+    es ``ESPECÍFICA``. Si el rótulo no contiene una palabra de categoría, la
+    categoría es None y se conserva el texto en ``rotulo``.
+    """
+    exacta = _categoria_exacta(texto)
+    if exacta is not None:
+        return exacta
+    for token in re.findall(r"[a-z]+", normalizar(texto)):
+        if token in _CATEGORIAS_LITERALES:
+            return token
     return None
+
+
+def categoria_de_rotulo(linea: str) -> str | None:
+    """Categoría declarada literalmente por el rótulo (None si no declara)."""
+    return _categoria_literal(texto_de_rotulo(linea))
 
 
 def texto_de_rotulo(linea: str) -> str:
@@ -446,17 +481,17 @@ def texto_de_rotulo(linea: str) -> str:
 
 
 def rotulo_de_categoria(linea: str) -> tuple[str, str] | None:
-    """(categoría, rótulo original) si la línea es un sub-rótulo de categoría.
+    """(categoría literal, rótulo original) si la línea es un sub-rótulo.
 
     Solo dentro del bloque de bibliografía y solo si la línea ENTERA es corta
-    (≤ 4 palabras) y coincide con un rótulo conocido. Así "ESPECIAL" como línea
-    suelta cambia la categoría, pero una cita que empieza con esa palabra no.
+    (≤ 4 palabras) y contiene una palabra de categoría. Así ``ESPECIAL`` como
+    línea suelta cambia la categoría, pero una cita que empieza con esa palabra
+    no.
     """
     rotulo = texto_de_rotulo(linea)
     if not rotulo or len(rotulo.split()) > 4:
         return None
-    plano = _PREFIJO_ROTULO_BIB.sub("", normalizar(rotulo))
-    categoria = _CATEGORIA_POR_ROTULO.get(plano)
+    categoria = _categoria_exacta(rotulo)
     if categoria is None:
         return None
     return categoria, rotulo
@@ -471,6 +506,29 @@ _BIB_UNIDAD = re.compile(
     r"|REFERENCIAS(?:\s+BIBLIOGR[AÁ]FICAS)?)\s*:?\s*(.*)$",
     re.IGNORECASE,
 )
+
+
+def es_rotulo_bibliografia_unidad(linea: str) -> bool:
+    """¿La línea es un rótulo de lista, y no una cita que empieza igual?
+
+    El regex de ``_BIB_UNIDAD`` es deliberadamente amplio (acepta "Bibliografía
+    de lectura obligatoria"), pero también haría pasar un renglón de una cita
+    que empieza con "Lecturas…". Un rótulo real es corto o empieza con la
+    palabra "Bibliografía"; una mención con año, URL o texto largo no lo es.
+    """
+    if not _BIB_UNIDAD.fullmatch(linea):
+        return False
+    limpio = colapsar(linea)
+    plano = normalizar(limpio)
+    if "http" in plano or _ANIO.search(limpio):
+        return False
+    primera = plano.split()[0] if plano.split() else ""
+    if primera == "bibliografia":
+        return len(limpio) <= 200
+    if len(limpio) > 70:
+        return False
+    return not _DETECTOR_CITA.search(limpio)
+
 # Marcador explícito de punto dentro de la bibliografía: la línea es SOLO códigos
 # ("1.1.", "1.1. y 1.2.", "Punto 1.2", "Para 1.2", "Corresponde a 1.1").
 _CODIGO_PUNTO = r"\d{1,2}(?:\.\d{1,2}){1,3}\.?"
@@ -595,17 +653,32 @@ class Cita:
     puntos: list[str] = field(default_factory=list)
     # Nodo exacto al que pertenece la cita (punto, subpunto, bolilla, eje...).
     alcance_nodo: dict = field(default_factory=lambda: {"tipo": "general", "codigo": None})
-    # Categoría declarada por el rótulo: "especifica" | "complementaria" | "general".
+    # Categoría literal declarada por el rótulo: "general" | "especial" |
+    # "especifica" | "complementaria" | "obligatoria" | "basica" (singular o
+    # plural tal como se escribió), o None si no hay palabra de categoría.
     categoria: str | None = None
-    # Texto original del sub-rótulo que declaró la categoría ("GENERAL",
-    # "ESPECIAL"...). Es la evidencia; `categoria` es la interpretación.
+    # "literal" si la categoría sale de un rótulo del documento; None si no.
+    categoria_origen: str | None = None
+    # Texto original del rótulo que declaró la categoría ("GENERAL",
+    # "ESPECIAL"...). Es la evidencia, no una interpretación.
     rotulo: str | None = None
+    # Alcance por posición/contenido: "punto" | "subpunto" | "unidad" |
+    # "catedra" | "desconocido"; y su origen: "posicion" | "rotulo" | None.
+    alcance_origen: str | None = None
     # Señal informativa del reconciliador. NO es asignación: el punto real sale
     # de los marcadores explícitos de la bibliografía.
     punto_sugerido: str | None = None
     afinidad: float = 0.0
     global_ref: bool = False
     confianza: str = "alta"
+    # Contexto interno para calcular el alcance después de parsear. No se
+    # serializa: solo viaja con la cita durante el armado.
+    _linea: int = 0
+    _bloque: int | None = None
+    _bloque_linea: int | None = None
+    _bloque_texto: str = ""
+    _bloque_general: bool = False
+    _marcador: list[str] = field(default_factory=list)
 
 
 # --------------------------------------------------------------------------- #
@@ -1867,6 +1940,168 @@ def evaluar_calidad(
     }
 
 
+_TIPOS_UNIDAD_ALCANCE = {
+    "unidad", "bolilla", "eje", "nucleo", "modulo", "bloque", "tema",
+    "parte", "seccion", "capitulo", "guia", "taller",
+}
+
+
+def _texto_rotulo_compuesto(lineas: list[tuple[int, str]], idx: int) -> str:
+    """Rótulo de bibliografía con las líneas partidas por la extracción.
+
+    ``BIBLIOGRAFÍA`` / ``OBLIGATORIA`` / ``DE LA UNIDAD TEMÁTICA`` es un solo
+    rótulo aunque el PDF lo haya cortado. Se unen solo líneas cortas de
+    aspecto de rótulo; una cita o el texto narrativo cortan la unión.
+    """
+    partes = [lineas[idx][1].strip()]
+    for _, texto in lineas[idx + 1 : idx + 5]:
+        limpio = texto.strip()
+        if not limpio:
+            continue
+        if len(limpio) > 60 or _DETECTOR_CITA.search(limpio) or _ANIO.search(limpio):
+            break
+        if not (limpio.isupper() or _ROTULO_SECCION_BIB.fullmatch(limpio)):
+            break
+        partes.append(limpio)
+    return colapsar(" ".join(partes))
+
+
+def _siguiente_es_cita(lineas: list[tuple[int, str]], idx: int) -> bool:
+    """¿El sub-rótulo está seguido de citas reales (y no de narrativa)?
+
+    Un rótulo seguido de prosa es una mención: no declara categoría ni alcance.
+    Se ignoran las líneas vacías, los números de página sueltos y los
+    fragmentos del mismo rótulo partido por el PDF.
+    """
+    for _, texto in lineas[idx + 1 :]:
+        limpio = texto.strip()
+        if not limpio or limpio.isdigit():
+            continue
+        if len(limpio) <= 40 and limpio.isupper():
+            continue  # "DE LA UNIDAD TEMÁTICA": sigue el mismo rótulo
+        vineta = _VINETA_BIB.match(limpio)
+        if vineta is not None:
+            contenido = vineta.group(1).strip()
+            if not contenido:
+                continue  # viñeta separadora
+            if (
+                _ANIO_VALIDO.search(contenido)
+                or _DETECTOR_CITA.search(contenido)
+                or inicia_entrada_bibliografia(contenido)
+            ):
+                return True
+            return False
+        if inicia_entrada_bibliografia(limpio) or _DETECTOR_CITA.search(limpio):
+            return True
+        return bool(_ANIO_VALIDO.search(limpio) and len(limpio) > 20)
+    return False
+
+
+def _alcance_de_rotulo(texto: str) -> tuple[str, str] | None:
+    """Alcance que declara explícitamente el rótulo (si lo declara)."""
+    plano = normalizar(texto)
+    if _CUE_ALCANCE_CATEDRA.search(plano):
+        return "catedra", "rotulo"
+    if _CUE_ALCANCE_UNIDAD.search(plano):
+        return "unidad", "rotulo"
+    return None
+
+
+def _alcance_de_marcador(marcador: list[str]) -> str:
+    """Un marcador explícito de puntos fija el alcance en esos puntos."""
+    if not marcador:
+        return "desconocido"
+    if any(not _es_codigo_decimal(codigo) for codigo in marcador):
+        return "subpunto"
+    return "punto"
+
+
+def _alcance_por_posicion(
+    linea: int, general: bool, eventos: list[dict]
+) -> tuple[str, str | None]:
+    """Alcance según el nodo inmediatamente anterior al bloque de citas.
+
+    Solo se usa cuando el rótulo no declara el alcance. Nunca adivina: si no
+    hay una unidad o un punto antes del bloque, el alcance es ``desconocido``.
+    """
+    previos = [evento for evento in eventos if evento["linea"] < linea]
+    if not previos:
+        return "desconocido", None
+    previo = previos[-1]
+    posteriores = [evento for evento in eventos if evento["linea"] > linea]
+    siguiente = posteriores[0] if posteriores else None
+    hay_punto_despues = any(
+        evento["tipo"] in ("punto", "subpunto") for evento in posteriores
+    )
+
+    if previo["tipo"] == "unidad":
+        if general and not hay_punto_despues:
+            return "catedra", "posicion"
+        return "unidad", "posicion"
+
+    # El bloque está después de un punto/subpunto. Si sigue otro punto de la
+    # misma unidad, la lista es de ese punto concreto; si termina la unidad,
+    # pertenece a la unidad. Un rótulo "general" al final del documento es la
+    # bibliografía de la cátedra.
+    if (
+        siguiente is not None
+        and siguiente["tipo"] in ("punto", "subpunto")
+        and siguiente["unidad"] == previo["unidad"]
+    ):
+        return ("subpunto" if previo["tipo"] == "subpunto" else "punto"), "posicion"
+    if general and not hay_punto_despues:
+        return "catedra", "posicion"
+    return "unidad", "posicion"
+
+
+def _asignar_alcance(citas: list[Cita], eventos: list[dict]) -> None:
+    """Calcula ``alcance``/``alcance_origen`` después de parsear.
+
+    Dos ejes separados: la categoría es la palabra del profesor; el alcance es
+    el nivel al que aplica la lista. No se deduce una cosa de la otra.
+    """
+    bibliograficas = [cita for cita in citas if cita._bloque is not None]
+    raices: dict[int, Cita] = {}
+    for cita in bibliograficas:
+        raices.setdefault(cita._bloque, cita)
+
+    hay_marcadores = any(cita._marcador for cita in bibliograficas)
+    unico = len(raices) == 1 and not hay_marcadores
+    for raiz, muestra in raices.items():
+        bloque = [cita for cita in bibliograficas if cita._bloque == raiz]
+        texto = muestra._bloque_texto
+        cue = _alcance_de_rotulo(texto)
+        general = muestra._bloque_general or bool(_ROTULO_GENERAL.search(normalizar(texto)))
+        for cita in bloque:
+            if cita._marcador:
+                cita.alcance = _alcance_de_marcador(cita._marcador)
+                cita.alcance_origen = "posicion"
+            elif cue is not None:
+                cita.alcance, cita.alcance_origen = cue
+            elif unico:
+                # Un único bloque de citas, sin rótulo que declare el nivel.
+                cita.alcance, cita.alcance_origen = "catedra", "posicion"
+            else:
+                linea = muestra._bloque_linea or cita._linea
+                cita.alcance, cita.alcance_origen = _alcance_por_posicion(
+                    linea, general, eventos
+                )
+
+    # Citas inline: el alcance es el nodo en el que aparecen, no un bloque.
+    for cita in citas:
+        if cita._bloque is not None:
+            continue
+        tipo = cita.alcance_nodo.get("tipo")
+        if tipo == "punto":
+            cita.alcance, cita.alcance_origen = "punto", "posicion"
+        elif tipo == "subpunto":
+            cita.alcance, cita.alcance_origen = "subpunto", "posicion"
+        elif tipo in _TIPOS_UNIDAD_ALCANCE:
+            cita.alcance, cita.alcance_origen = "unidad", "posicion"
+        else:
+            cita.alcance, cita.alcance_origen = "desconocido", None
+
+
 def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     """paginas: [{"pagina": 1, "texto": "..."}] en orden."""
     lineas: list[tuple[int, str]] = []
@@ -1926,6 +2161,16 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     acumulador: _Acumulador | None = None
     pagina_actual = 1
     estilo = "UNIDADES_ESTANDAR"
+    # Nodos estructurales con su línea real. El alcance de la bibliografía se
+    # decide por posición contra esta lista, no por parecido de palabras.
+    eventos: list[dict] = []
+
+    def registrar_nodo(tipo: str, codigo: str, linea: int, numero_unidad: int) -> None:
+        if linea <= 0:
+            return
+        eventos.append(
+            {"tipo": tipo, "codigo": codigo, "linea": linea, "unidad": numero_unidad}
+        )
 
     def cerrar_item() -> None:
         nonlocal acumulador
@@ -1954,17 +2199,18 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         elif unidad is not None:
             unidad.cuerpo = colapsar(f"{unidad.cuerpo} {texto}")
 
-    def nuevo_punto_libre(texto: str) -> Punto:
+    def nuevo_punto_libre(texto: str, linea: int = 0) -> Punto:
         nonlocal punto, nodo_abierto
         codigo = f"{unidad.numero}.{len(unidad.puntos) + 1}" if unidad else "1.1"
         punto = Punto(codigo, "", pagina_actual, "")
         if unidad is not None:
             unidad.puntos.append(punto)
         nodo_abierto = {"tipo": "punto", "codigo": codigo}
+        registrar_nodo("punto", codigo, linea, unidad.numero if unidad else 0)
         abrir_item("libre", punto, texto)
         return punto
 
-    def nuevo_subpunto(codigo: str, texto: str) -> dict:
+    def nuevo_subpunto(codigo: str, texto: str, linea: int = 0) -> dict:
         nonlocal subpunto, nodo_abierto
         subpunto = {
             "codigo": codigo,
@@ -1978,6 +2224,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         if punto is not None:
             punto.subpuntos.append(subpunto)
         nodo_abierto = {"tipo": "subpunto", "codigo": codigo}
+        registrar_nodo("subpunto", codigo, linea, unidad.numero if unidad else 0)
         abrir_item("subpunto", subpunto, texto)
         return subpunto
 
@@ -1988,12 +2235,15 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         pagina: int,
         implicita: bool = False,
         tipo: str = "unidad",
+        linea: int = 0,
     ) -> Unidad:
         nonlocal unidad, nodo_abierto
         u = Unidad(numero, titulo or etiqueta, etiqueta, pagina, implicita, tipo_contenedor=tipo)
         unidades.append(u)
         nodo_abierto = nodo_unidad_de(u)
+        registrar_nodo("unidad", str(numero), linea, numero)
         return u
+
 
     # Bibliografía: las entradas ocupan varias líneas en el PDF. Se acumulan.
     bib_buffer: list[str] = []
@@ -2007,9 +2257,29 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     bib_categoria: str | None = None
     # Texto original del sub-rótulo vigente (evidencia de la categoría).
     bib_rotulo: str | None = None
+    # Bloque de citas para el eje de alcance. Un bloque empieza con un rótulo
+    # de bibliografía; los marcadores de punto no abren bloque, lo precisan.
+    bib_bloque = 0
+    bib_bloque_linea: int | None = None
+    bib_bloque_texto = ""
+    bib_bloque_general = False
+    bib_marcador: list[str] = []
+    bib_inicio_idx = 0
     # Cantidad de entradas ya volcadas: distingue la prosa de apertura de la de
     # cierre (el párrafo final del programa no es parte de ninguna cita).
     bib_vistas = 0
+
+    def abrir_bloque(linea_idx: int, texto: str, *, general: bool = False) -> None:
+        nonlocal bib_bloque, bib_bloque_linea, bib_bloque_texto, bib_bloque_general, bib_marcador
+        bib_bloque += 1
+        bib_bloque_linea = linea_idx
+        bib_bloque_texto = _texto_rotulo_compuesto(lineas, linea_idx)
+        bib_bloque_general = general
+        bib_marcador = []
+
+    def marcar_puntos(puntos: list[str]) -> None:
+        nonlocal bib_marcador
+        bib_marcador = list(puntos)
 
     def volcar_bib() -> None:
         nonlocal bib_buffer, bib_vistas
@@ -2027,9 +2297,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         if bib_alcance == "GENERAL" or bib_nodo.get("tipo") == "general":
             alcance_mapeo, puntos = "general", []
             nodo = {"tipo": "general", "codigo": None}
-            # El bloque general es "general" por defecto; un sub-rótulo
-            # ("ESPECIAL") puede cambiar la categoría sin cambiar el alcance.
-            categoria = bib_categoria or "general"
+            categoria = bib_categoria
         elif bib_puntos:
             alcance_mapeo, puntos = "punto", list(bib_puntos)
             nodo = {"tipo": "punto", "codigo": puntos[0] if puntos else None}
@@ -2047,6 +2315,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             bloque,
             bib_alcance,
             bib_unidad,
+
             puntos[0] if puntos else None,
             alcance_mapeo=alcance_mapeo,
             puntos=puntos,
@@ -2057,8 +2326,15 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         cita.fuente_id, cita.pagina = fuente_id, bib_pagina
         cita.alcance_nodo = nodo
         cita.categoria = categoria
+        cita.categoria_origen = "literal" if categoria is not None else None
         cita.rotulo = bib_rotulo if categoria is not None else None
         cita.confianza = "alta" if tiene_anio else "baja"
+        cita._linea = bib_inicio_idx
+        cita._bloque = bib_bloque or None
+        cita._bloque_linea = bib_bloque_linea
+        cita._bloque_texto = bib_bloque_texto
+        cita._bloque_general = bib_bloque_general
+        cita._marcador = list(bib_marcador)
         citas.append(cita)
         bib_vistas += 1
 
@@ -2076,8 +2352,9 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             subpunto = None
             bib_puntos = []
             bib_nodo = {"tipo": "general", "codigo": None}
-            bib_categoria = None
-            bib_rotulo = None
+            bib_categoria = categoria_de_rotulo(linea)
+            bib_rotulo = texto_de_rotulo(linea) if bib_categoria else None
+            abrir_bloque(idx, linea, general=True)
             continue
 
         # 1.5 Rótulo CALIFICADO ("Bibliografía específica", "de la unidad",
@@ -2094,19 +2371,24 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             bib_nodo = nodo_unidad_de(unidad)
             bib_categoria = categoria_de_rotulo(linea)
             bib_rotulo = texto_de_rotulo(linea) if bib_categoria else None
+            abrir_bloque(idx, linea)
             continue
 
         # 1.6 Rótulo suelto (posible rótulo partido por la extracción del PDF).
         # En mayúsculas es el rótulo de la unidad (o de la bibliografía general);
-        # si ya estamos leyendo bibliografía, es un subtítulo y no cambia alcance.
+        # si ya estamos leyendo bibliografía, abre una lista nueva: el rótulo
+        # del PDF no alcanza para heredar la categoría anterior.
         if _BIB_SOLA.fullmatch(linea):
             cerrar_item()
             if bib_buffer:
                 volcar_bib()
+            es_general = idx in bib_general_idx
+            abrir_bloque(idx, linea, general=es_general)
+            bib_categoria = None
+            bib_rotulo = None
             if estado in ("BIB_UNIDAD", "BIB_GENERAL"):
                 bib_puntos = []
                 continue
-            es_general = idx in bib_general_idx
             estado = "BIB_GENERAL" if es_general else "BIB_UNIDAD"
             punto = None
             subpunto = None
@@ -2114,8 +2396,6 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             bib_nodo = (
                 {"tipo": "general", "codigo": None} if es_general else nodo_unidad_de(unidad)
             )
-            bib_categoria = None
-            bib_rotulo = None
             continue
 
         # 2. Macro-contenedor (tabla CONTENEDORES)
@@ -2138,7 +2418,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             numero = a_entero(token, len(unidades) + 1)
             etiqueta = f"{nombre.upper()} {token.upper()}"
             estilo = nombre.upper()
-            unidad = nueva_unidad(numero, etiqueta, "", pagina, tipo=tipo)
+            unidad = nueva_unidad(numero, etiqueta, "", pagina, tipo=tipo, linea=idx)
             punto = None
             subpunto = None
             bib_puntos = []
@@ -2159,7 +2439,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 letra, titulo = ml.group(1), limpiar_titulo(ml.group(2))
                 numero = a_entero(letra, len(unidades) + 1)
                 unidad = nueva_unidad(
-                    numero, f"SECCIÓN {letra}", "", pagina, tipo="seccion"
+                    numero, f"SECCIÓN {letra}", "", pagina, tipo="seccion", linea=idx
                 )
                 punto = None
                 subpunto = None
@@ -2178,10 +2458,13 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             cerrar_item()
             if bib_buffer:
                 volcar_bib()
+            es_rotulo = es_rotulo_bibliografia_unidad(linea)
             if estado != "BIB_UNIDAD":
                 bib_nodo = nodo_actual()
-                bib_categoria = None
-                bib_rotulo = None
+            if es_rotulo:
+                bib_categoria = categoria_de_rotulo(linea)
+                bib_rotulo = texto_de_rotulo(linea) if bib_categoria else None
+                abrir_bloque(idx, linea)
             estado = "BIB_UNIDAD"
             bib_puntos = []
             punto = None
@@ -2246,7 +2529,9 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             subrotulo = rotulo_de_categoria(linea)
             if subrotulo is not None:
                 volcar_bib()
-                bib_categoria, bib_rotulo = subrotulo
+                # Un rótulo seguido de prosa es una mención: no declara nada.
+                if _siguiente_es_cita(lineas, idx):
+                    bib_categoria, bib_rotulo = subrotulo
                 continue
             if estado == "BIB_GENERAL" and es_titulo_general(linea):
                 continue
@@ -2261,6 +2546,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             if marcador:
                 volcar_bib()
                 bib_puntos = _CODIGO_EN_MARCADOR.findall(marcador.group("codes"))
+                marcar_puntos(bib_puntos)
                 bib_nodo = (
                     {"tipo": "punto", "codigo": bib_puntos[0]}
                     if bib_puntos
@@ -2332,18 +2618,19 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     continue
                 if punto is not None and _es_codigo_decimal(punto.codigo):
                     # "a)" debajo de un punto decimal es un subpunto, no un punto.
-                    nuevo_subpunto(f"{punto.codigo}.{letra}", cuerpo)
+                    nuevo_subpunto(f"{punto.codigo}.{letra}", cuerpo, idx)
                 else:
                     cerrar_item()
                     punto = Punto(f"{unidad.numero}.{letra}", "", pagina, "")
                     unidad.puntos.append(punto)
                     nodo_abierto = {"tipo": "punto", "codigo": punto.codigo}
+                    registrar_nodo("punto", punto.codigo, idx, unidad.numero)
                     abrir_item("punto", punto, cuerpo)
             elif decimal and unidad_decimal == unidad.numero:
                 if codigo_decimal and codigo_decimal.count(".") >= 2 and punto is not None and (
                     codigo_decimal.startswith(punto.codigo + ".")
                 ):
-                    nuevo_subpunto(codigo_decimal, decimal.group(2).strip())
+                    nuevo_subpunto(codigo_decimal, decimal.group(2).strip(), idx)
                 else:
                     cerrar_item()
                     repetido = any(p.codigo == codigo_decimal for p in unidad.puntos)
@@ -2353,6 +2640,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     punto = Punto(codigo_decimal, "", pagina, "")
                     unidad.puntos.append(punto)
                     nodo_abierto = {"tipo": "punto", "codigo": codigo_decimal}
+                    registrar_nodo("punto", codigo_decimal, idx, unidad.numero)
                     abrir_item("punto", punto, decimal.group(2).strip())
             else:
                 if acumulador is not None and acumulador.tipo == "unidad":
@@ -2366,7 +2654,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 ):
                     acumulador.partes.append(linea)
                 else:
-                    nuevo_punto_libre(linea)
+                    nuevo_punto_libre(linea, idx)
             continue
 
         # 7. Cita inline
@@ -2375,6 +2663,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             if cita:
                 cita.fuente_id, cita.pagina = fuente_id, pagina
                 cita.alcance_nodo = nodo_actual()
+                cita._linea = idx
                 tiene_anio = bool(_ANIO_VALIDO.search(cita.cruda))
                 if not tiene_anio and not _PARECE_ENTRADA.match(cita.cruda):
                     rechazadas.append(
@@ -2397,12 +2686,12 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     continue
                 pagina_actual = pagina
                 unidad = nueva_unidad(
-                    1, "UNIDAD 1", "Contenidos Analíticos Unidad 1", pagina, True
+                    1, "UNIDAD 1", "Contenidos Analíticos Unidad 1", pagina, True, linea=idx
                 )
             if codigo.count(".") >= 2 and punto is not None and codigo.startswith(
                 punto.codigo + "."
             ):
-                nuevo_subpunto(codigo, decimal.group(2).strip())
+                nuevo_subpunto(codigo, decimal.group(2).strip(), idx)
             else:
                 cerrar_item()
                 repetido = any(p.codigo == codigo for p in unidad.puntos)
@@ -2412,6 +2701,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 punto = Punto(codigo, "", pagina, "")
                 unidad.puntos.append(punto)
                 nodo_abierto = {"tipo": "punto", "codigo": codigo}
+                registrar_nodo("punto", codigo, idx, unidad.numero)
                 abrir_item("punto", punto, decimal.group(2).strip())
             estado = "CUERPO_PUNTO"
             continue
@@ -2439,6 +2729,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             punto = Punto(f"{unidad.numero}.{numero}", "", pagina, "")
             unidad.puntos.append(punto)
             nodo_abierto = {"tipo": "punto", "codigo": punto.codigo}
+            registrar_nodo("punto", punto.codigo, idx, unidad.numero)
             abrir_item("punto", punto, ordinal.group(3).strip())
             estado = "CUERPO_PUNTO"
             continue
@@ -2455,7 +2746,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     anotar_cuerpo(linea)
                 continue
             letra = sub.group(1).lower()
-            nuevo_subpunto(f"{punto.codigo}.{letra}", sub.group(2).strip())
+            nuevo_subpunto(f"{punto.codigo}.{letra}", sub.group(2).strip(), idx)
             estado = "CUERPO_PUNTO"
             continue
 
@@ -2476,9 +2767,9 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 if familia_letras:
                     continue
                 unidad = nueva_unidad(
-                    1, "UNIDAD 1", "Contenidos Analíticos Unidad 1", pagina, True
+                    1, "UNIDAD 1", "Contenidos Analíticos Unidad 1", pagina, True, linea=idx
                 )
-            nuevo_punto_libre(linea)
+            nuevo_punto_libre(linea, idx)
             estado = "CUERPO_PUNTO"
             if not tiene_contenedores:
                 estilo = "SUBTITULOS_TEMATICOS_LIBRES"
@@ -2490,7 +2781,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         if vineta:
             cerrar_item()
             if estado == "CONTENIDOS" and unidad is not None:
-                nuevo_punto_libre(vineta.group(1).strip())
+                nuevo_punto_libre(vineta.group(1).strip(), idx)
                 continue
             anotar_cuerpo(vineta.group(1).strip())
             continue
@@ -2509,7 +2800,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             if tipo_item == "unidad":
                 anotar_cuerpo(linea)
             elif estado == "CONTENIDOS" and unidad is not None:
-                nuevo_punto_libre(linea)
+                nuevo_punto_libre(linea, idx)
             else:
                 anotar_cuerpo(linea)
             continue
@@ -2547,6 +2838,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     unidades = unicas
 
     citas = _reconciliar(unidades, citas)
+    _asignar_alcance(citas, eventos)
     texto = " ".join(linea for _, linea in lineas)
     marcas = len(_ESTRUCTURA.findall(texto))
 
@@ -2669,7 +2961,10 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 "puntos": c.puntos,
                 "alcance_mapeo": c.alcance_mapeo,
                 "alcance_nodo": c.alcance_nodo,
+                "alcance": c.alcance,
+                "alcance_origen": c.alcance_origen,
                 "categoria": c.categoria,
+                "categoria_origen": c.categoria_origen,
                 "rotulo": c.rotulo,
                 "punto_sugerido": c.punto_sugerido,
                 "cruda": c.cruda,
@@ -2677,7 +2972,6 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 "titulo": c.titulo,
                 "anio": c.anio,
                 "paginas": list(c.paginas),
-                "alcance": c.alcance,
                 "global_ref": c.global_ref,
                 "confianza": c.confianza,
                 "afinidad": c.afinidad,

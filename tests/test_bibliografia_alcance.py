@@ -293,8 +293,9 @@ def test_categoria_segun_el_rotulo():
         "- Netto, José Paulo (1992). Capitalismo y trabajo social. Cortez.\n"
     )
     primera, segunda = r["citas"]
-    assert primera["categoria"] == "especifica"
-    assert segunda["categoria"] == "complementaria"
+    assert primera["categoria"] == "obligatoria"
+    # "de consulta" no es una palabra de categoría del documento: no se traduce.
+    assert segunda["categoria"] is None
     # las dos listas son de la unidad
     assert {c["alcance_nodo"]["tipo"] for c in r["citas"]} == {"unidad"}
     assert r["unidades"][0]["bibliografia_unidad"] == [primera["id"], segunda["id"]]

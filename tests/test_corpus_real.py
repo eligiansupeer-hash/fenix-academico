@@ -94,17 +94,22 @@ def test_derecho_bibliografia_general_no_de_la_ultima_bolilla():
 
 
 def test_derecho_subrotulos_general_y_especial():
-    """El bloque general del documento real trae dos sub-rótulos."""
+    """El bloque general del documento real trae dos sub-rótulos literales."""
     r = parsear(_paginas("derecho"), "F01")
     citas = r["citas"]
-    # 0-8 GENERAL, 9-59 ESPECIAL (= complementaria). El corte es ALTERINI.
+    # 0-8 GENERAL, 9-59 ESPECIAL. El corte es ALTERINI. ESPECIAL no se traduce.
     assert [c["categoria"] for c in citas[:9]] == ["general"] * 9
     assert [c["rotulo"] for c in citas[:9]] == ["GENERAL"] * 9
-    assert [c["categoria"] for c in citas[9:]] == ["complementaria"] * 51
+    assert [c["categoria"] for c in citas[9:]] == ["especial"] * 51
     assert [c["rotulo"] for c in citas[9:]] == ["ESPECIAL"] * 51
+    assert all(c["categoria_origen"] == "literal" for c in citas)
     assert citas[9]["cruda"].startswith("ALTERINI Atilio Aníbal")
     # El corte sigue siendo de alcance general: cambia la categoría, no el nodo.
     assert all(c["alcance_mapeo"] == "general" for c in citas)
+    # Un solo bloque de citas en todo el documento: alcance cátedra.
+    assert all(c["alcance"] == "catedra" for c in citas)
+    assert all(c["alcance_origen"] == "posicion" for c in citas)
+    assert not any(c["categoria"] == "complementaria" for c in citas)
 
 
 def test_contabilidad_bibliografia_sigue_siendo_de_unidad():
@@ -113,6 +118,10 @@ def test_contabilidad_bibliografia_sigue_siendo_de_unidad():
     # aprendizaje" que estaba después de la bibliografía. Mejor, no peor.
     assert len(r["citas"]) == 13
     assert all(c["alcance_mapeo"] == "unidad" for c in r["citas"])
+    # Sin rótulos de categoría: null. El alcance, por posición, es de unidad.
+    assert all(c["categoria"] is None for c in r["citas"])
+    assert all(c["categoria_origen"] is None for c in r["citas"])
+    assert all(c["alcance"] == "unidad" for c in r["citas"])
     assert r["tiene_general"] is False
     assert r["bibliografia_general"] == []
     puntos = [p for u in r["unidades"] for p in u["puntos"]]

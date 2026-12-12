@@ -55,7 +55,14 @@
           "pagina": { "type": "integer", "minimum": 1 },
           "texto_exacto": { "type": "string", "minLength": 12 },
           "verificada": { "type": "boolean" },
-          "alcance": { "enum": ["UNIDAD", "GENERAL", "INLINE"] },
+          "alcance": {
+            "enum": ["punto", "subpunto", "unidad", "catedra", "desconocido"],
+            "description": "Nivel al que aplica la cita, decidido por su posición o por un rótulo que lo declare; no se deduce de la categoría."
+          },
+          "alcance_origen": {
+            "enum": ["posicion", "rotulo", null],
+            "description": "posicion: el alcance sale del lugar del bloque en el documento; rotulo: un rótulo lo declara; null: no se pudo determinar."
+          },
           "alcance_mapeo": { "enum": ["punto", "unidad", "general"] },
           "alcance_nodo": {
             "type": "object",
@@ -74,8 +81,16 @@
           "punto": { "type": ["string", "null"] },
           "puntos": { "type": "array", "items": { "type": "string" } },
           "categoria": {
-            "enum": ["especifica", "complementaria", "general", null],
-            "description": "Categoría declarada por el rótulo de la bibliografía."
+            "enum": [
+              "general", "especial", "especifica", "especificas",
+              "complementaria", "complementarias", "obligatoria",
+              "obligatorias", "basica", "basicas", null
+            ],
+            "description": "Palabra de categoría escrita por el profesor, tal cual; no se traduce a sinónimos. null si el rótulo no declara una categoría."
+          },
+          "categoria_origen": {
+            "enum": ["literal", null],
+            "description": "literal: la categoría sale de un rótulo del documento; null: no hay rótulo de categoría."
           },
           "rotulo": {
             "type": ["string", "null"],

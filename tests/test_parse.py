@@ -53,7 +53,7 @@ def _parseado():
 def test_resultado_lleva_version_del_parser():
     r = _parseado()
     assert r["parser_version"] == PARSER_VERSION
-    assert PARSER_VERSION == "2026-12-12.2"
+    assert PARSER_VERSION == "2026-12-12.3"
 
 
 def test_parser_hash_es_sha256_del_archivo_actual():
@@ -115,7 +115,8 @@ def test_citas_con_alcance_y_pagina():
     r = _parseado()
     assert len(r["citas"]) == 4
     alcances = sorted(c["alcance"] for c in r["citas"])
-    assert alcances == ["GENERAL", "GENERAL", "UNIDAD", "UNIDAD"]
+    # Dos bloques: la bibliografía de la unidad 1 y la general final (cátedra).
+    assert alcances == ["catedra", "catedra", "unidad", "unidad"]
     assert all(c["pagina"] in (2, 3) for c in r["citas"])
     assert all(c["fuente_id"] == "F01" for c in r["citas"])
 
@@ -123,9 +124,9 @@ def test_citas_con_alcance_y_pagina():
 def test_citas_de_unidad_no_se_inventan_un_punto():
     """La bibliografía de unidad no pertenece a ningún punto por parecido."""
     r = _parseado()
-    de_unidad = [c for c in r["citas"] if c["alcance"] == "UNIDAD"]
+    de_unidad = [c for c in r["citas"] if c["alcance_mapeo"] == "unidad"]
     assert de_unidad
-    assert all(c["alcance_mapeo"] == "unidad" for c in de_unidad)
+    assert all(c["alcance"] == "unidad" for c in de_unidad)
     assert all(c["punto"] is None and c["puntos"] == [] for c in de_unidad)
     assert all(c["unidad"] == 1 for c in de_unidad)
     assert r["unidades"][0]["bibliografia_unidad"]

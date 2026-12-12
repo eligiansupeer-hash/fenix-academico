@@ -1,8 +1,8 @@
 """Sub-rótulos de categoría dentro de un bloque de bibliografía.
 
-El documento real (Derecho Civil I UNLP) parte la bibliografía general en dos
-sub-bloques: ``GENERAL`` y ``ESPECIAL``.  ``ESPECIAL`` es sinónimo de
-``complementaria``.  El rótulo original se conserva como evidencia.
+La categoría es la palabra que escribió el profesor: ``ESPECIAL`` no es
+``COMPLEMENTARIA`` y ``OBLIGATORIA`` no es ``ESPECÍFICA``.  El rótulo original
+se conserva como evidencia; la categoría no se traduce.
 """
 
 import json
@@ -42,10 +42,11 @@ def test_general_y_especial_cortan_en_la_cita_correcta():
         "- Montaño, Carlos (2000). La naturaleza del servicio social. Cortez.\n"
     )
     assert len(r["citas"]) == 3
-    assert _categorias(r) == ["general", "general", "complementaria"]
+    assert _categorias(r) == ["general", "general", "especial"]
     assert _rotulos(r) == ["GENERAL", "GENERAL", "ESPECIAL"]
     # El corte cae exactamente en la primera cita posterior al rótulo.
     assert r["citas"][2]["cruda"].startswith("Montaño")
+    assert all(c["categoria_origen"] == "literal" for c in r["citas"])
 
 
 def test_rotulo_no_se_normaliza():
@@ -90,11 +91,12 @@ def test_especial_con_texto_extra_no_es_rotulo():
         "- Carballeda, Alfredo (2002). La intervención en lo social. Paidós.\n"
     )
     # La línea no es un rótulo corto (5 palabras): no cambia la categoría.
+    # La cita hereda la categoría que declara el encabezado del bloque.
     assert _categorias(r) == ["general"]
-    assert _rotulos(r) == [None]
+    assert _rotulos(r) == ["BIBLIOGRAFÍA GENERAL"]
 
 
-# --- 3. Sinónimos -----------------------------------------------------------
+# --- 3. Categorías literales ------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -102,13 +104,18 @@ def test_especial_con_texto_extra_no_es_rotulo():
     [
         ("ESPECÍFICA", "especifica"),
         ("ESPECIFICA", "especifica"),
-        ("OBLIGATORIA", "especifica"),
-        ("BÁSICA", "especifica"),
+        ("ESPECÍFICAS", "especificas"),
+        ("OBLIGATORIA", "obligatoria"),
+        ("OBLIGATORIAS", "obligatorias"),
+        ("BÁSICA", "basica"),
+        ("BÁSICAS", "basicas"),
         ("COMPLEMENTARIA", "complementaria"),
-        ("ESPECIAL", "complementaria"),
+        ("COMPLEMENTARIAS", "complementarias"),
+        ("ESPECIAL", "especial"),
+        ("GENERAL", "general"),
     ],
 )
-def test_sinonimos_de_categoria(rotulo: str, categoria: str):
+def test_categorias_literales(rotulo: str, categoria: str):
     r = _p(
         "UNIDAD 1. DATOS\n"
         "CONTENIDOS\n"
@@ -119,28 +126,40 @@ def test_sinonimos_de_categoria(rotulo: str, categoria: str):
     )
     cita = r["citas"][0]
     assert cita["categoria"] == categoria
+    assert cita["categoria_origen"] == "literal"
     assert cita["rotulo"] == rotulo
 
 
-# --- 4. Sin sub-rótulos: comportamiento histórico ---------------------------
+# --- 4. Sin sub-rótulos: categoría null, alcance por posición --------------
 
 
-def test_sin_subrotulos_la_general_sigue_siendo_general():
+def test_sin_subrotulos_la_categoria_es_null():
     r = _p(
         "UNIDAD 1. DATOS\n"
         "CONTENIDOS\n"
         "1.1. Tema uno.\n"
-        "BIBLIOGRAFÍA GENERAL\n"
+        "BIBLIOGRAFÍA\n"
         "- Carballeda, Alfredo (2002). La intervención en lo social. Paidós.\n"
     )
-    assert _categorias(r) == ["general"]
-    assert _rotulos(r) == [None]
-    assert r["citas"][0]["alcance_mapeo"] == "general"
+    cita = r["citas"][0]
+    assert cita["categoria"] is None
+    assert cita["categoria_origen"] is None
+    assert cita["rotulo"] is None
+    assert cita["alcance_mapeo"] == "general"
+    # Un único bloque de citas en todo el documento es la bibliografía de cátedra.
+    assert cita["alcance"] == "catedra"
 
 
-def test_schema_del_contrato_declara_rotulo():
+def test_schema_del_contrato_declara_rotulo_y_categorias():
     schema = json.loads(
         (REPO / "contract" / "fenix.package.v1.schema.json").read_text(encoding="utf-8")
     )
     rotulo = schema["properties"]["citas"]["items"]["properties"]["rotulo"]
     assert rotulo["type"] == ["string", "null"]
+    categoria = schema["properties"]["citas"]["items"]["properties"]["categoria"]
+    assert "especial" in categoria["enum"]
+    assert "obligatoria" in categoria["enum"]
+    assert "basica" in categoria["enum"]
+    assert "especifica" in categoria["enum"]
+    assert "complementaria" in categoria["enum"]
+    assert None in categoria["enum"]
