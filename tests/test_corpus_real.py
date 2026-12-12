@@ -77,12 +77,14 @@ def test_contabilidad_captura_cuerpo_en_prosa():
 
 def test_derecho_bibliografia_general_no_de_la_ultima_bolilla():
     r = parsear(_paginas("derecho"), "F01")
-    assert len(r["citas"]) == 56
+    # 60 entradas reales: el parser viejo daba 56 porque cortaba entradas por
+    # salto de línea y fusionaba pares ("RIVERA/RAVINOVICH", los dos "CÓDIGO").
+    assert len(r["citas"]) == 60
     assert [c for c in r["citas"] if c["alcance_mapeo"] == "general"] == r["citas"]
     assert not any(c["alcance_mapeo"] == "unidad" for c in r["citas"])
     assert all(c["unidad"] == 0 for c in r["citas"])
     assert r["tiene_general"] is True
-    assert len(r["bibliografia_general"]) == 56
+    assert len(r["bibliografia_general"]) == 60
     assert all(u["bibliografia_unidad"] == [] for u in r["unidades"])
     puntos = [p for u in r["unidades"] for p in u["puntos"]]
     assert puntos

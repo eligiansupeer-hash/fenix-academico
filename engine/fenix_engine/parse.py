@@ -194,7 +194,163 @@ _PARECE_ENTRADA = re.compile(
     r"^[A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü'’\-]{1,30}"
     r"(?:\s+[A-Za-zÁÉÍÓÚÑÜáéíóúñü'’\-]+){0,4},\s*[A-ZÁÉÍÓÚÑÜ]"
 )
-_NUEVA_ENTRADA = re.compile(r"^\s*(?:[-•*]\s+|\[\d+\]\s+)")
+# Viñeta al inicio de una entrada de bibliografía. El contenido que sigue es la
+# entrada; una viñeta SOLA es un separador entre entradas (no una cita).
+# \uf0b7 es la viñeta de la fuente Symbol que usa PyMuPDF en varios PDFs.
+_VINETA_BIB = re.compile(r"^\s*[-–—•*➢➤⮚►■□▪▫·\uf0b7\uf0a7\uf0d8]\s*(.*)$")
+# Rótulos de sección dentro de la bibliografía: cierran la entrada abierta y no
+# se citan ("ESPECIAL" hoy se pegaba al final de la entrada anterior).
+_ROTULO_SECCION_BIB = re.compile(
+    r"^(?:GENERAL|ESPECIAL|ESPEC[IÍ]FICAS?|COMPLEMENTARIAS?|OBLIGATORIAS?"
+    r"|B[AÁ]SICAS?|DOCTRINA|JURISPRUDENCIA|FUENTES(?:\s+GENERALES)?"
+    r"|OBRAS\s+CITADAS|OTRAS\s+FUENTES"
+    r"|DE\s+LA\s+UNIDAD(?:\s+TEM[AÁ]TICA)?|DE\s+LA\s+C[AÁ]TEDRA)$",
+    re.IGNORECASE,
+)
+# Prosa que cierra la bibliografía (no es una entrada: es el cierre del programa).
+_PROSA_FIN_BIB = re.compile(
+    r"^(?:El\s+presente|La\s+presente|Se\s+hace\s+constar|Este\s+programa"
+    r"|Los\s+presentes|Cabe\s+(?:destacar|señalar)|Nota)\b",
+    re.IGNORECASE,
+)
+# Obras cuyo título arranca en mayúsculas sostenidas y sin coma (no son
+# apellidos, pero sí entradas bibliográficas legítimas).
+_ROTULOS_OBRA = {
+    "CÓDIGO", "CODIGO", "CÓDIGOS", "CODIGOS", "FUNDAMENTOS", "REVISTA", "REVISTAS",
+    "LEY", "LEYES", "DECRETO", "DECRETOS", "CONSTITUCIÓN", "CONSTITUCION",
+}
+# Palabras en mayúsculas que abren una sección, nunca una cita.
+_NO_APELLIDOS = {
+    "GENERAL", "ESPECIAL", "ESPECÍFICA", "ESPECIFICA", "ESPECÍFICAS", "ESPECIFICAS",
+    "COMPLEMENTARIA", "COMPLEMENTARIAS", "OBLIGATORIA", "OBLIGATORIAS", "BÁSICA",
+    "BASICA", "BÁSICAS", "BASICAS", "BIBLIOGRAFÍA", "BIBLIOGRAFIA", "REFERENCIAS",
+    "LECTURAS", "MATERIAL", "MATERIALES", "CONTENIDO", "CONTENIDOS", "OBJETIVOS",
+    "EVALUACIÓN", "EVALUACION", "UNIDAD", "UNIDADES", "TEMA", "TEMAS", "PARTE",
+    "PARTES", "SECCIÓN", "SECCION", "CAPÍTULO", "CAPITULO", "CRONOGRAMA", "ANEXO",
+    "APÉNDICE", "APENDICE", "PROGRAMA", "UNIVERSIDAD", "FACULTAD", "VIDEOS",
+    "NORMAS", "RESOLUCIONES", "JURISPRUDENCIA", "DOCTRINA", "OBRAS", "CITADAS",
+    "INTRODUCCIÓN", "INTRODUCCION", "CONCLUSIÓN", "CONCLUSION", "BLOQUE", "MÓDULO",
+    "MODULO", "EJE", "NÚCLEO", "NUCLEO", "TALLER", "GUÍA", "GUIA",
+}
+_NUMERALES_ROMANOS = {
+    "XVI", "XVII", "XVIII", "XIX", "XX", "XXI", "XXII", "XXIII", "XXIV", "XXV",
+}
+# "Apellido, Nombre" en Altas mixtas, con iniciales ("Hernández R., Dormido R.").
+_ENTRADA_MIXTA = re.compile(
+    r"^[A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü'’\-]{1,32}"
+    r"(?:\s+[A-Za-zÁÉÍÓÚÑÜáéíóúñü'’\.\-]+){0,5},\s*[A-ZÁÉÍÓÚÑÜ]"
+)
+
+
+def _es_palabra_mayusculas(token: str) -> bool:
+    """¿El token es una palabra en mayúsculas sostenidas (apellido / rótulo)?"""
+    letras = [c for c in token if c.isalpha()]
+    if len(letras) < 4 or not all(c.isupper() for c in letras):
+        return False
+    return all(c.isalpha() or c in "'’.-" for c in token)
+
+
+def _entrada_cerrada(texto: str) -> bool:
+    """¿La entrada acumulada parece terminada? (año, cifra o punto final).
+
+    Se usa solo para desambiguar un inicio de entrada en minúsculas/Altas
+    mixtas: si el texto anterior quedó colgado a mitad de palabra ("… López",
+    "… Ed."), la línea siguiente es continuación aunque parezca "Apellido, Nombre".
+    """
+    t = texto.rstrip()
+    if not t:
+        return True
+    if t[-1].isdigit():
+        return True
+    if t[-1] in ")]»”\"'":
+        return _entrada_cerrada(t.rstrip(")]»”\"'").rstrip())
+    if t[-1] not in ".!?":
+        return False
+    terminado = t.rstrip(".!?").rstrip()
+    if not terminado:
+        return False
+    palabra = normalizar(terminado.split()[-1]).strip(".,;:()[]")
+    if palabra in {"p", "pp"}:
+        return True
+    abreviaturas = (_ABREVIATURAS_CORTE - {"p", "pp"}) | {
+        "pág", "págs", "pag", "pags", "núm", "num", "nº", "no", "dra", "dr",
+    }
+    return palabra not in abreviaturas and len(palabra) > 1
+
+
+def _inicia_por_apellido_mayusculas(linea: str) -> bool:
+    """Entrada que arranca con APELLIDO EN MAYÚSCULAS (coma, dos puntos o nombre)."""
+    partes = linea.split(None, 1)
+    if not partes:
+        return False
+    token = partes[0].strip(".,:;()[]{}").upper()
+    if token in _NUMERALES_ROMANOS or token in _NO_APELLIDOS:
+        return False
+    if not _es_palabra_mayusculas(partes[0].strip(".,:;()[]{}")):
+        return False
+    resto = partes[1] if len(partes) > 1 else ""
+    # "BORDA, Guillermo" / "CROVI, Luis Daniel:" / "COMPAGNUCCI del CASO, Rubén"
+    if re.match(r"\s*[,:]", resto):
+        return True
+    if "," in linea[:45] or ":" in linea[:45]:
+        return True
+    # "RAVINOVICH-BERKMAN Ricardo D. “…”": apellido en mayúsculas + nombre,
+    # sin coma; se exige además título entrecomillado o año para no confundir
+    # una cabecera en mayúsculas ("VIDEOS DIDÁCTICOS") con una entrada.
+    if re.match(r"[A-ZÁÉÍÓÚÑÜ]", resto):
+        return bool(_ANIO.search(linea) or re.search(r"[“\"«»]", linea))
+    return False
+
+
+def _inicia_por_rotulo_obra(linea: str) -> bool:
+    partes = linea.split(None, 1)
+    if not partes:
+        return False
+    return partes[0].strip(".,:;()[]{}") in _ROTULOS_OBRA
+
+
+def inicia_entrada_bibliografia(linea: str, previo: str = "") -> bool:
+    """¿La línea abre una entrada nueva de bibliografía?
+
+    Regla del documento real: una entrada empieza con APELLIDO EN MAYÚSCULAS o
+    con un rótulo de obra en mayúsculas. El patrón viejo ("Apellido, Nombre" en
+    Altas mixtas) se conserva, pero solo si la entrada anterior está cerrada:
+    así "Olaciregui, TEA…" o "Rubinzal Culzoni, Santa Fe…" no parten una cita.
+    """
+    t = linea.strip()
+    if not t:
+        return False
+    if _inicia_por_rotulo_obra(t) or _inicia_por_apellido_mayusculas(t):
+        return True
+    if _ENTRADA_MIXTA.match(t) and "," in t[:40]:
+        # Un año entre paréntesis tras el nombre ("Kandel, Eric (2007)") es
+        # señal fuerte: no hace falta que la entrada anterior esté cerrada.
+        if _entrada_cerrada(previo) or re.search(r"\(\d{4}[a-z]?\)", t[:70]):
+            return True
+    return False
+
+
+def unir_lineas_bibliografia(lineas: list[str]) -> str:
+    """Une las líneas de UNA entrada sin cortar palabras ni URLs."""
+    texto = ""
+    for linea in lineas:
+        limpia = linea.strip()
+        if not limpia:
+            continue
+        if not texto:
+            texto = limpia
+            continue
+        previo = texto.rstrip()
+        # URL partida por el ancho de la página: se reconstruye sin espacio.
+        if re.search(r"https?://\S*$", previo):
+            texto = previo + limpia
+        # Palabra partida con guion al final de línea: se descarta el guion
+        # (pero ".-" es puntuación, no una palabra partida).
+        elif previo.endswith("-") and not previo.endswith(".-") and limpia[0].islower():
+            texto = previo[:-1] + limpia
+        else:
+            texto = previo + " " + limpia
+    return colapsar(texto)
 
 # Familia "A - Título" (secciones letradas, sin palabra contenedora).
 _LETRA_UNIDAD = re.compile(r"^\s*([A-Z])\s*[-–—]\s+(.+)$")
@@ -977,17 +1133,20 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     bib_nodo: dict = {"tipo": "general", "codigo": None}
     # Categoría que declara el rótulo de la lista en curso.
     bib_categoria: str | None = None
+    # Cantidad de entradas ya volcadas: distingue la prosa de apertura de la de
+    # cierre (el párrafo final del programa no es parte de ninguna cita).
+    bib_vistas = 0
 
     def volcar_bib() -> None:
-        nonlocal bib_buffer
+        nonlocal bib_buffer, bib_vistas
         if not bib_buffer:
             return
-        bloque = colapsar(" ".join(bib_buffer))
+        bloque = unir_lineas_bibliografia(bib_buffer)
         bib_buffer = []
         if len(bloque) < 12:
             return
         tiene_anio = bool(_ANIO_VALIDO.search(bloque))
-        parece = bool(_PARECE_ENTRADA.match(bloque))
+        parece = inicia_entrada_bibliografia(bloque)
         if not tiene_anio and not parece:
             rechazadas.append({"pagina": bib_pagina, "cruda": bloque, "motivo": "no_es_cita"})
             return
@@ -1024,6 +1183,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         cita.categoria = categoria
         cita.confianza = "alta" if tiene_anio else "baja"
         citas.append(cita)
+        bib_vistas += 1
 
     for idx, (pagina, cruda) in enumerate(lineas):
         linea = cruda.strip()
@@ -1217,19 +1377,40 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 )
                 continue
 
-        # 5. Bibliografía: se acumula por bloques, no línea por línea.
+        # 5. Bibliografía: se acumula UNA entrada por vez. La entrada empieza
+        # con APELLIDO EN MAYÚSCULAS / rótulo de obra y termina cuando empieza
+        # la siguiente: NO se corta cada 4 líneas ni se parte por una coma
+        # interna ("Olaciregui, TEA…", "Rubinzal Culzoni, Santa Fe…").
         if estado in ("BIB_UNIDAD", "BIB_GENERAL"):
             alcance = "GENERAL" if estado == "BIB_GENERAL" else "UNIDAD"
             numero = unidad.numero if (alcance == "UNIDAD" and unidad) else 0
-            if bib_buffer and (_NUEVA_ENTRADA.match(linea) or _PARECE_ENTRADA.match(linea)):
+            texto_entrada = linea
+            previo = unir_lineas_bibliografia(bib_buffer) if bib_buffer else ""
+            if (
+                _PROSA_FIN_BIB.match(linea)
+                and bib_vistas > 0
+                and (not bib_buffer or _entrada_cerrada(previo))
+            ):
+                volcar_bib()
+                estado = "POST_BIB"
+                continue
+            vineta = _VINETA_BIB.match(linea)
+            if vineta is not None:
+                contenido = vineta.group(1).strip()
+                if not contenido:
+                    # Viñeta sola: separador entre entradas.
+                    volcar_bib()
+                    continue
+                texto_entrada = contenido
+            if _ROTULO_SECCION_BIB.fullmatch(linea):
+                volcar_bib()
+                continue
+            if bib_buffer and inicia_entrada_bibliografia(texto_entrada, previo):
                 volcar_bib()
             if not bib_buffer:
                 bib_pagina = pagina
-            if len(bib_buffer) >= 4:
-                volcar_bib()
-                bib_pagina = pagina
             bib_alcance, bib_unidad = alcance, numero
-            bib_buffer.append(linea)
+            bib_buffer.append(texto_entrada)
             continue
 
         # 5.5 Límites de ítem: etiquetas administrativas o de sección.

@@ -296,7 +296,8 @@ def test_fixtures_sin_titulos_truncados(nombre):
 
 def test_fixtures_mantienen_reparto_de_citas():
     derecho = parsear(_paginas("derecho"), "F01")
-    assert len(derecho["citas"]) == 56
+    # 60 entradas reales: el corte por salto de línea producía 56 fragmentos.
+    assert len(derecho["citas"]) == 60
     assert all(c["alcance_mapeo"] == "general" for c in derecho["citas"])
     assert all(u["tipo_contenedor"] == "bolilla" for u in derecho["unidades"])
 
@@ -309,7 +310,8 @@ def test_fixtures_mantienen_reparto_de_citas():
     assert all(u["bibliografia_unidad"] for u in contabilidad["unidades"])
 
     programacion = parsear(_paginas("programacion"), "F01")
-    # 17: la 18 histórica era el pie de página institucional del PDF.
-    assert len(programacion["citas"]) == 17
+    # 16: la 17 histórica era el fragmento "Comen, Leiserson…" que ahora queda
+    # dentro de su entrada (y la 18 era el pie de página institucional del PDF).
+    assert len(programacion["citas"]) == 16
     assert all(c["alcance_mapeo"] == "general" for c in programacion["citas"])
     assert all(u["tipo_contenedor"] == "seccion" for u in programacion["unidades"])
