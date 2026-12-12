@@ -84,6 +84,53 @@
     },
     "bibliografia_general": { "type": "array", "items": { "type": "string" } },
     "tiene_general": { "type": "boolean" },
+    "metadatos": {
+      "type": "object",
+      "description": "Datos de la cátedra tal como figuran escritos en la portada. Un campo que no aparece queda en null: nunca se infiere.",
+      "required": [
+        "universidad", "facultad", "departamento", "carrera", "plan_estudios",
+        "asignatura", "catedra", "anio_documento", "regimen", "carga_horaria",
+        "equipo", "vigencia_declarada", "vigencia_origen"
+      ],
+      "properties": {
+        "universidad": { "type": ["string", "null"] },
+        "facultad": { "type": ["string", "null"] },
+        "departamento": { "type": ["string", "null"] },
+        "carrera": { "type": ["string", "null"] },
+        "plan_estudios": { "type": ["string", "null"] },
+        "asignatura": { "type": ["string", "null"] },
+        "catedra": { "type": ["string", "null"] },
+        "anio_documento": {
+          "type": ["string", "null"],
+          "description": "Año escrito en el documento (no la fecha del archivo)."
+        },
+        "regimen": {
+          "enum": ["anual", "cuatrimestral", "semestral", null]
+        },
+        "carga_horaria": { "type": ["string", "null"] },
+        "equipo": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["rol", "nombre"],
+            "properties": {
+              "rol": {
+                "enum": [
+                  "titular", "adjunto", "jefe_trabajos_practicos", "ayudante",
+                  "adscripto", "auxiliar_docente", "director", "codirector"
+                ]
+              },
+              "nombre": { "type": "string" }
+            }
+          }
+        },
+        "vigencia_declarada": { "type": ["string", "null"] },
+        "vigencia_origen": {
+          "enum": ["documento", "desconocida"],
+          "description": "documento: la vigencia está escrita; desconocida: no se declara."
+        }
+      }
+    },
     "unidades": {
       "type": "array",
       "items": {

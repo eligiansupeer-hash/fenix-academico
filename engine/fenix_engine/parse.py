@@ -163,6 +163,11 @@ _ORDINAL = re.compile(
 )
 _SUBPUNTO_LETRA = re.compile(r"^\s*([a-zA-Z])[\)\.\-]\s+(.+)$")
 _ITEM_LETRADO = re.compile(r"^\s*([a-zA-Z])\s*[\)\.\-—–]+\s*(.+)$")
+# Enumeración letrada inline: "a) ... b) ... c) ..." todo en el mismo párrafo.
+# No abre subpunto: es parte del título del punto.  El marcador siguiente va
+# precedido de espacio y de una letra distinta de la primera (no confunde
+# "a) único ítem" con una lista).
+_ENUMERACION_INLINE = re.compile(r"\s+[b-zA-Z]\)\s+\S")
 _CONTENIDOS = re.compile(r"^\s*CONTENIDOS?(?:\s+M[IÍ]NIMOS)?\s*:?\s*$", re.IGNORECASE)
 
 # Encabezados que CIERRAN la bibliografía (cronograma, actas, firmas...).
@@ -726,6 +731,545 @@ def _separar_temas(texto: str) -> list[str]:
 
 
 # --------------------------------------------------------------------------- #
+# Metadatos de la cátedra (portada)
+# --------------------------------------------------------------------------- #
+#
+# Todo sale de lo ESCRITO en las primeras páginas.  Si un dato no figura, el
+# campo queda en None: nunca se completa por el estilo del documento ni por la
+# fecha del archivo.  La vigencia solo se declara si el texto la declara.
+
+PAGINAS_METADATOS = 3
+
+ROLES_EQUIPO = (
+    "titular",
+    "adjunto",
+    "jefe_trabajos_practicos",
+    "ayudante",
+    "adscripto",
+    "auxiliar_docente",
+    "director",
+    "codirector",
+)
+
+# Valores que no son un dato: "sin especificar" no es una universidad.
+_SIN_DATO = {
+    "sin especificar", "no especifica", "no informado", "sin informar", "s/d",
+    "sd", "n/a", "na", "ninguno", "ninguna", "sin datos", "no consigna",
+}
+
+# Palabras que cierran el nombre de una entidad (Universidad / Facultad).
+_STOP_ENTIDAD = {
+    "facultad", "departamento", "carrera", "programa", "plan", "asignatura",
+    "materia", "equipo", "docente", "docentes", "introduccion", "presentacion",
+    "objetivos", "fundamentacion", "metodologia", "evaluacion", "contenidos",
+    "secretaria", "universidad", "republica", "codigo", "resuelve", "resolucion",
+    "dispone", "visto", "considerando", "ano", "anio", "horario", "horarios",
+    "carga", "credito", "regimen", "despliegue", "modalidad", "modo", "en", "el",
+    "los", "las", "esta", "este", "para", "por", "con", "se", "si", "asi", "todo",
+    "todos", "sus", "que", "area", "nivel", "tipo", "dr", "dra", "lic", "ing",
+    "mg", "ab", "prof", "profesor", "profesora", "esp", "arq",
+}
+_CONECTORES_ENTIDAD = {"de", "del", "la", "las", "los", "y", "e", "el"}
+
+_UNIVERSIDAD = re.compile(
+    r"(?i)\b(universidad\s+(?:nacional|cat[óo]lica|tecnol[óo]gica)\s+de\s+"
+    r"[^\n,;.:()–—|]{2,80})"
+)
+_FACULTAD = re.compile(r"(?i)\b(facultad\s+de\s+[^\n,;.:()–—|]{2,80})")
+
+_DEPARTAMENTO = re.compile(r"(?i)^departamento\s*:?\s*(?:de\s+)?(.+)$")
+_CARRERA = re.compile(r"(?i)^carreras?(?:\s*/\s*plan)?\s*:\s*(.*)$")
+_CARRERA_DE = re.compile(r"(?i)^carrera\s+de\s+(.+)$")
+_CARRERA_PROSA = re.compile(r"\bcarrera\s+de\s+([A-ZÁÉÍÓÚÑ][^,;.]{2,60})")
+_CARRERA_MAYUS = re.compile(r"\bcarrera\s+([A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ\s]{3,50})")
+_CARRERA_LINEA = re.compile(r"(?i)^(?:licenciatura|tecnicatura|profesorado)\s+en\s+.+$")
+_PLAN = re.compile(r"(?i)^plan(?:\s+de\s+estudios?)?\s*:?\s*(.+)$")
+_PLAN_ANIO = re.compile(r"\b((?:19|20)\d{2})\b")
+
+_ASIGNATURA = re.compile(
+    r"(?i)^(?:nombre\s+de\s+la\s+(?:asignatura|actividad\s+curricular)"
+    r"|asignatura)\b\s*:?\s*(.*)$"
+)
+_MATERIA = re.compile(r"(?i)^materia\b(?:\s+y\s+cuatr\.?)?\s*:\s*(.*)$")
+_ASIGNATURA_PROSA = re.compile(
+    r"(?i)\basignatura\b\s*(?::\s*[“\"']?|[“\"'])\s*"
+    r"([A-ZÁÉÍÓÚÑ][^,;.(]{2,60})"
+)
+_ASIGNATURA_ENTRE_COMILLAS = re.compile(
+    r"(?i)\basignatura\s+(?:de\s+)?[“\"']([^”\"']{2,70})[”\"']"
+)
+_PROGRAMA_ASIGNATURA = re.compile(
+    r"(?i)^programa\s+de\s+estudio(?:\s+y\s+(?:de\s+)?examen(?:\s+final)?)?\s+de\s+(.+)$"
+)
+_PROGRAMA_DE = re.compile(r"(?i)^programa\s+de\s+(?!estudio)(.+)$")
+_PROGRAMA_SOLO = re.compile(r"(?i)^programa\s+de\s*:?\s*$")
+_DE_LA_ASIGNATURA = re.compile(r"(?i)^de\s+la\s+asignatura\s*:?\s*$")
+
+_CATEDRA = re.compile(
+    r"(?i)\bc[áa]tedra\s*(?:n[º°o]\.?\s*)?:?\s*(\d{1,3}|[ivx]{1,4})\b"
+)
+
+_REGIMEN = re.compile(
+    r"(?i)^(?:r[ée]gimen(?:\s+de\s+cursada)?|despliegue"
+    r"|modalidad(?:\s*\([^)]*\))?)\s*:?\s*(.+)$"
+)
+_REGIMEN_PROSA = re.compile(
+    r"(?i)\b(?:desarrollo|despliegue|r[ée]gimen|modalidad)\s+(?:de\s+)?"
+    r"(anual|cuatrimestral|semestral)\b"
+)
+
+_CARGA_HORARIA = re.compile(
+    r"(?i)^(?:(?:cr[ée]dito|credito)\s+horario|carga\s+horaria"
+    r"|horas?\s+(?:totales|semanales)|hs\.?\s*semanales)\s*:?\s*(.*)$"
+)
+_CARGA_PROSA = re.compile(
+    r"(?i)((?:dos|tres|cuatro|cinco|seis|\d+|un[oa]?)\s+clases\s+semanales[^.,;]{0,80})"
+)
+
+_ANIO_LABEL = re.compile(
+    r"(?i)^(?:a[ñn]o(?:\s+(?:acad[ée]mico|lectivo|y\s+cuatrimestre))?)\s*:?\s*(.*)$"
+)
+_FECHA_LABEL = re.compile(r"(?i)^fecha(?:\s+actualizaci[óo]n)?\s*:?\s*(.*)$")
+_VIGENCIA = re.compile(r"(?i)\b(?:vigencia|per[íi]odo)\b([^.;\n]{0,120})")
+_VIGENCIA_ORDINAL = re.compile(
+    r"(?i)\b(\d{1,2}(?:er|do|ro|to|mo|vo|no|ra|da|ta|ma|va|na))\.\s+"
+)
+_VIGENCIA_RUIDO = re.compile(
+    r"(?i)c[óo]digo|ley\b|decreto|norma|entrada\s+en\s+vigencia"
+)
+
+_INICIO_EQUIPO = re.compile(
+    r"(?i)\b(?:equipo\s+(?:de\s+)?c[áa]tedra|profesores?\s+integrantes"
+    r"|composici[óo]n\s+del\s+equipo|plantel\s+docente)\b"
+)
+_FIN_EQUIPO = re.compile(
+    r"(?i)^(?:introducci[óo]n|fundamentaci[óo]n|objetivos?|contenidos?"
+    r"|programa\b|metodolog[íi]a|evaluaci[óo]n|cr[ée]dito\s+horario"
+    r"|carga\s+horaria|horarios?\b|r[ée]gimen|despliegue|a[ñn]o\b"
+    r"|presentaci[óo]n|competencias?|modalidad|bibliograf[íi]a)\b"
+)
+_ROL_EQUIPO = re.compile(
+    r"(?i)\b("
+    r"codirector(?:a|es)?|director(?:a|es)?"
+    r"|jef[ea]s?\s+de\s+trabajos?\s+pr[áa]cticos?"
+    r"(?:\s+con\s+funciones?\s+de\s+adjunt[oa]?)?"
+    r"|profesor(?:a|es)?\s+titular(?:es)?|prof\.?\s*titular(?:es)?|titular(?:es)?"
+    r"|profesor(?:a|es)?\s+adjunt[oa]s?|prof\.?\s*adjunt[oa]s?|adjunt[oa]s?"
+    r"|jefe\s+de\s+tp|jtp"
+    r"|ayudante[s]?"
+    r"|adscript[oa]s?|alumn[oa]\s+adscript[oa]"
+    r"|auxiliar(?:es)?\s+docentes?|atp(?:\s*\d+[ºo°]?)?"
+    r"|profesor(?:a|es)?\s+(?:responsable|a\s+cargo(?:\s+de\s+la\s+c[áa]tedra)?)"
+    r")\b\s*:?\s*(.*)$"
+)
+_TITULOS_NOMBRE = re.compile(
+    r"(?i)^(?:prof(?:esor(?:a|es)?)?\.?|dr(?:a)?\.?|lic\.?|ing\.?|mg\.?|ab\.?|esp\.?|arq\.?)\s+"
+)
+_SEPARADOR_NOMBRES = re.compile(r"\s*[-–—/;]\s*|\s+y\s+")
+
+
+def _limpiar_valor(valor: str | None) -> str | None:
+    """Recorta un valor de portada; lo que no es dato vuelve None."""
+    if valor is None:
+        return None
+    limpio = colapsar(str(valor))
+    limpio = limpio.strip(" \t-–—•·*:;,|")
+    limpio = limpio.strip("\"'“”‘’")
+    limpio = limpio.rstrip(" .;:,-–—")
+    if not limpio or normalizar(limpio) in _SIN_DATO:
+        return None
+    return limpio
+
+
+def _lineas_metadatos(paginas: list[dict], limite: int = PAGINAS_METADATOS) -> list[str]:
+    lineas: list[str] = []
+    for pagina in paginas[:limite]:
+        texto = str(pagina.get("texto") or "")
+        texto = texto.replace("\r\n", "\n").replace("\r", "\n")
+        for cruda in texto.split("\n"):
+            limpia = colapsar(cruda)
+            if limpia:
+                lineas.append(limpia)
+    return lineas
+
+
+def _nombre_entidad(candidato: str, maximo: int = 8) -> str | None:
+    """Nombre propio (Universidad, Facultad) hasta la primera palabra de corte."""
+    tokens = re.findall(r"[^\W\d_]+", candidato, re.UNICODE)
+    nombre: list[str] = []
+    for token in tokens[:maximo]:
+        if nombre and normalizar(token) in _STOP_ENTIDAD:
+            break
+        nombre.append(token)
+    while nombre and normalizar(nombre[-1]) in _CONECTORES_ENTIDAD:
+        nombre.pop()
+    return _limpiar_valor(" ".join(nombre))
+
+
+def _buscar_entidad(texto: str, patron: re.Pattern[str], maximo: int = 8) -> str | None:
+    encontrado = patron.search(texto)
+    return _nombre_entidad(encontrado.group(1), maximo) if encontrado else None
+
+
+def _extraer_departamento(lineas: list[str]) -> str | None:
+    for linea in lineas:
+        m = _DEPARTAMENTO.match(linea)
+        if not m:
+            continue
+        valor = re.split(r"\s*[;|]\s*|\s+[–—]\s+", m.group(1))[0]
+        limpio = _limpiar_valor(valor)
+        if limpio:
+            return limpio
+    return None
+
+
+def _limpiar_carrera(valor: str) -> str | None:
+    valor = re.sub(r"(?i)^de\s+", "", valor.strip())
+    valor = re.split(r"\s*[;|]\s*|\s+[–—]\s+|\s+-\s+|\s*\(", valor)[0]
+    valor = re.split(r"(?i)\s+del\s+|\s+de\s+la\s+carrera\b", valor)[0]
+    valor = re.sub(r"(?i)\s+plan\s+\d{4}\b.*$", "", valor)
+    valor = valor.split(",")[0].split(".")[0]
+    return _limpiar_valor(valor)
+
+
+def _extraer_carrera(lineas: list[str], texto: str) -> str | None:
+    for indice, linea in enumerate(lineas):
+        m = _CARRERA.match(linea)
+        if not m:
+            continue
+        valor = m.group(1).strip()
+        if not valor:
+            if indice + 1 < len(lineas) and not _es_etiqueta_metadato(lineas[indice + 1]):
+                valor = lineas[indice + 1]
+        if not valor or normalizar(valor) in {"plan", "carrera"}:
+            continue
+        limpio = _limpiar_carrera(valor)
+        if limpio and not normalizar(limpio).startswith("para "):
+            return limpio
+    for linea in lineas:
+        m = _CARRERA_DE.match(linea)
+        if m:
+            limpio = _limpiar_carrera(m.group(1))
+            if limpio:
+                return limpio
+    m = _CARRERA_PROSA.search(texto) or _CARRERA_MAYUS.search(texto)
+    if m:
+        limpio = _limpiar_carrera(m.group(1))
+        if limpio:
+            return limpio
+    for linea in lineas:
+        if _CARRERA_LINEA.match(linea):
+            return _limpiar_carrera(linea)
+    return None
+
+
+def _extraer_plan(lineas: list[str], texto: str) -> str | None:
+    for linea in lineas:
+        m = _PLAN.match(linea)
+        if not m:
+            continue
+        anio = _PLAN_ANIO.search(m.group(1))
+        if anio:
+            return anio.group(1)
+    m = re.search(r"(?i)\bplan\s+(?:de\s+estudios?\s+)?((?:19|20)\d{2})\b", texto)
+    return m.group(1) if m else None
+
+
+def _limpiar_asignatura(valor: str) -> str | None:
+    valor = re.sub(r"(?i)^de\s+la\s+asignatura\s+", "", valor)
+    valor = re.sub(r"(?i)\s+plan\s+\d{4}\b.*$", "", valor)
+    valor = re.split(r",|\s+[–—]\s+|\s+-\s+", valor)[0]
+    return _limpiar_valor(valor)
+
+
+def _es_etiqueta_metadato(linea: str) -> bool:
+    if (
+        _ASIGNATURA.match(linea)
+        or _MATERIA.match(linea)
+        or _CARRERA.match(linea)
+        or _REGIMEN.match(linea)
+        or _CARGA_HORARIA.match(linea)
+        or _ANIO_LABEL.match(linea)
+        or _FECHA_LABEL.match(linea)
+        or _DEPARTAMENTO.match(linea)
+    ):
+        return True
+    return bool(
+        re.match(
+            r"(?i)^(?:curso|equipo|cr[ée]dito|horarios?|plan\b|programa\b|"
+            r"n[úu]cleo|despliegue|r[ée]gimen|a[ñn]o|introducci[óo]n|"
+            r"fundamentaci[óo]n|objetivos?|contenidos?|bibliograf[íi]a)",
+            linea,
+        )
+    )
+
+
+def _extraer_asignatura(lineas: list[str], texto: str) -> str | None:
+    for indice, linea in enumerate(lineas):
+        m = _ASIGNATURA.match(linea) or _MATERIA.match(linea)
+        if not m:
+            continue
+        valor = m.group(1).strip()
+        if valor:
+            return _limpiar_asignatura(valor)
+        partes: list[str] = []
+        for siguiente in lineas[indice + 1 : indice + 3]:
+            if _es_etiqueta_metadato(siguiente):
+                break
+            if not re.match(r"[A-ZÁÉÍÓÚÑ0-9]", siguiente):
+                break
+            partes.append(siguiente)
+            if siguiente.endswith("."):
+                break
+        if partes:
+            return _limpiar_asignatura(" ".join(partes))
+    for indice, linea in enumerate(lineas):
+        m = _PROGRAMA_ASIGNATURA.match(linea)
+        if m:
+            return _limpiar_asignatura(m.group(1))
+        if _PROGRAMA_SOLO.match(linea) or _DE_LA_ASIGNATURA.match(linea):
+            partes = []
+            for siguiente in lineas[indice + 1 : indice + 3]:
+                if _es_etiqueta_metadato(siguiente):
+                    break
+                partes.append(siguiente)
+                if siguiente.endswith("."):
+                    break
+            if partes:
+                return _limpiar_asignatura(" ".join(partes))
+        m = _PROGRAMA_DE.match(linea)
+        if m:
+            return _limpiar_asignatura(m.group(1))
+    m = _ASIGNATURA_ENTRE_COMILLAS.search(texto)
+    if m:
+        return _limpiar_valor(m.group(1))
+    m = _ASIGNATURA_PROSA.search(texto)
+    if m:
+        return _limpiar_asignatura(m.group(1))
+    return None
+
+
+def _extraer_catedra(texto: str) -> str | None:
+    m = _CATEDRA.search(texto)
+    if not m:
+        return None
+    valor = m.group(1)
+    if normalizar(valor) in {"de", "del", "la"}:
+        return None
+    return _limpiar_valor(valor)
+
+
+def _normalizar_regimen(valor: str) -> str | None:
+    plano = normalizar(valor)
+    if "cuatrimestral" in plano:
+        return "cuatrimestral"
+    if "semestral" in plano:
+        return "semestral"
+    if "anual" in plano:
+        return "anual"
+    return None
+
+
+def _extraer_regimen(lineas: list[str], texto: str) -> str | None:
+    for linea in lineas:
+        m = _REGIMEN.match(linea)
+        if not m:
+            continue
+        regimen = _normalizar_regimen(m.group(1))
+        if regimen:
+            return regimen
+    m = _REGIMEN_PROSA.search(texto)
+    return _normalizar_regimen(m.group(1)) if m else None
+
+
+def _extraer_carga_horaria(lineas: list[str], texto: str) -> str | None:
+    for linea in lineas:
+        m = _CARGA_HORARIA.match(linea)
+        if not m:
+            continue
+        valor = _limpiar_valor(m.group(1))
+        if valor:
+            return valor
+    m = _CARGA_PROSA.search(texto)
+    return _limpiar_valor(m.group(1)) if m else None
+
+
+def _extraer_anio(lineas: list[str], texto: str) -> str | None:
+    for linea in lineas:
+        m = _ANIO_LABEL.match(linea) or _FECHA_LABEL.match(linea)
+        if not m:
+            continue
+        anio = _PLAN_ANIO.search(m.group(1))
+        if anio:
+            return anio.group(1)
+    for linea in lineas:
+        if re.fullmatch(r"(?:19|20)\d{2}", linea):
+            return linea
+    m = re.search(r"(?i)\ba[ñn]o\s+(?:acad[ée]mico\s+)?((?:19|20)\d{2})\b", texto)
+    return m.group(1) if m else None
+
+
+def _extraer_vigencia(
+    lineas: list[str], portada: list[str]
+) -> tuple[str | None, str]:
+    texto = _VIGENCIA_ORDINAL.sub(r"\1 ", " ".join(lineas))
+    declarada: str | None = None
+    for encontrado in _VIGENCIA.finditer(texto):
+        resto = encontrado.group(1)
+        contexto = texto[max(0, encontrado.start() - 60) : encontrado.end() + 80]
+        if not resto.strip() or _VIGENCIA_RUIDO.search(contexto):
+            continue  # "vigencia del Código" / "su vigencia": no declara período
+        if not _PLAN_ANIO.search(resto):
+            continue  # sin año no hay período verificable
+        resto = re.split(
+            r"(?i)\s+(?:clases?|carga|r[ée]gimen|modalidad(?:es)?|responsable"
+            r"|horarios?|equipo|docentes?|observaciones?)\s*:",
+            resto,
+        )[0]
+        valor = _limpiar_valor(f"vigencia{resto}")
+        if valor:
+            declarada = valor  # la última declaración es la vigente
+    if declarada:
+        return declarada, "documento"
+    for linea in lineas:
+        m = _ANIO_LABEL.match(linea)
+        if m and _PLAN_ANIO.search(m.group(1)):
+            return _limpiar_valor(m.group(1)), "documento"
+    # Un año suelto solo declara vigencia si cierra la portada (no una celda de tabla).
+    if portada and re.fullmatch(r"(?:19|20)\d{2}", portada[-1]):
+        return portada[-1], "documento"
+    return None, "desconocida"
+
+
+def _rol_canonico(etiqueta: str) -> str | None:
+    plano = normalizar(etiqueta)
+    if "codirector" in plano:
+        return "codirector"
+    if "director" in plano:
+        return "director"
+    if ("trabajos" in plano and "practic" in plano) or plano in {"jefe de tp", "jtp"}:
+        return "jefe_trabajos_practicos"
+    if "auxiliar" in plano or plano.startswith("atp"):
+        return "auxiliar_docente"
+    if "adscript" in plano:
+        return "adscripto"
+    if "ayudante" in plano:
+        return "ayudante"
+    if "adjunt" in plano:
+        return "adjunto"
+    if "titular" in plano or "responsable" in plano or "a cargo" in plano:
+        return "titular"
+    return None
+
+
+def _limpiar_nombre(nombre: str) -> str | None:
+    limpio = colapsar(nombre).strip(" \t-–—•·*;,")
+    previo = None
+    while previo != limpio:
+        previo = limpio
+        limpio = _TITULOS_NOMBRE.sub("", limpio).strip()
+    limpio = limpio.strip(" .,;:-–—")
+    if not limpio or len(limpio) < 3 or normalizar(limpio) in _SIN_DATO:
+        return None
+    plano = normalizar(limpio)
+    if ":" in limpio or "funcion" in plano or "cargo" in plano:
+        return None
+    if not re.search(r"[^\W\d_]", limpio):
+        return None
+    return limpio
+
+
+_NOMBRE_TABLA = {
+    "bloque", "mat", "fisica", "quimica", "informatica", "total", "horas",
+    "carga", "area", "tipificacion", "nivel", "semestre", "ano", "cb", "tb", "ta",
+}
+
+
+def _parece_nombre(linea: str) -> bool:
+    if ":" in linea:
+        return False
+    if re.fullmatch(r"[\d\s\-–—.]+", linea):
+        return False
+    palabras = re.findall(r"[A-ZÁÉÍÓÚÑ][a-záéíóúñü]{1,}", linea)
+    if len(palabras) < 2:
+        return False
+    return not any(normalizar(palabra) in _NOMBRE_TABLA for palabra in palabras)
+
+
+def _agregar_nombres(
+    equipo: list[dict], vistos: set[tuple[str, str]], rol: str, valor: str
+) -> None:
+    for parte in _SEPARADOR_NOMBRES.split(valor):
+        nombre = _limpiar_nombre(parte)
+        if nombre is None:
+            continue
+        clave = (rol, normalizar(nombre))
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+        equipo.append({"rol": rol, "nombre": nombre})
+
+
+def _extraer_equipo(lineas: list[str]) -> list[dict]:
+    equipo: list[dict] = []
+    vistos: set[tuple[str, str]] = set()
+    activo = False
+    rol_abierto: str | None = None
+    presupuesto = 0
+    for linea in lineas:
+        if not activo:
+            if _INICIO_EQUIPO.search(linea):
+                activo = True
+                presupuesto = 16
+            else:
+                continue
+        if presupuesto <= 0:
+            break
+        presupuesto -= 1
+        if _FIN_EQUIPO.match(linea) and not _ROL_EQUIPO.search(linea):
+            break
+        rol_match = _ROL_EQUIPO.search(linea)
+        if rol_match:
+            rol = _rol_canonico(rol_match.group(1))
+            rol_abierto = rol
+            valor = rol_match.group(2).strip()
+            # "con funciones de adjunto: NOMBRES": el rótulo anidado no es nombre.
+            if ":" in valor:
+                valor = valor.rsplit(":", 1)[1].strip()
+            if rol and valor:
+                _agregar_nombres(equipo, vistos, rol, valor)
+            continue
+        if rol_abierto and _parece_nombre(linea):
+            _agregar_nombres(equipo, vistos, rol_abierto, linea)
+    return equipo
+
+
+def extraer_metadatos(
+    paginas: list[dict], limite: int = PAGINAS_METADATOS
+) -> dict:
+    """Metadatos de la cátedra desde la portada.  Lo que no está escrito, None."""
+    lineas = _lineas_metadatos(paginas, limite)
+    portada = _lineas_metadatos(paginas, 1)
+    texto = " ".join(lineas)
+    vigencia, vigencia_origen = _extraer_vigencia(lineas, portada)
+    return {
+        "universidad": _buscar_entidad(texto, _UNIVERSIDAD),
+        "facultad": _buscar_entidad(texto, _FACULTAD),
+        "departamento": _extraer_departamento(lineas),
+        "carrera": _extraer_carrera(lineas, texto),
+        "plan_estudios": _extraer_plan(lineas, texto),
+        "asignatura": _extraer_asignatura(lineas, texto),
+        "catedra": _extraer_catedra(texto),
+        "anio_documento": _extraer_anio(lineas, texto),
+        "regimen": _extraer_regimen(lineas, texto),
+        "carga_horaria": _extraer_carga_horaria(lineas, texto),
+        "equipo": _extraer_equipo(lineas),
+        "vigencia_declarada": vigencia,
+        "vigencia_origen": vigencia_origen,
+    }
+
+
+# --------------------------------------------------------------------------- #
 # Acumulación por párrafo
 # --------------------------------------------------------------------------- #
 
@@ -884,6 +1428,16 @@ def _es_item(linea: str) -> bool:
         or _SUBPUNTO_LETRA.fullmatch(linea)
         or _LETRA_UNIDAD.fullmatch(linea)
     )
+
+
+def _enumeracion_inline(linea: str) -> bool:
+    """¿La línea letrada trae más ítems (b), c)...) dentro del mismo párrafo?
+
+    Una enumeración escrita dentro del párrafo del punto es parte del título;
+    solo abre subpunto cuando empieza un bloque nuevo (renglón propio tras un
+    salto, viñeta o sangría explícita).
+    """
+    return bool(_ENUMERACION_INLINE.search(linea))
 
 
 # --------------------------------------------------------------------------- #
@@ -1432,6 +1986,13 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             if letrado:
                 letra = letrado.group(1).lower()
                 cuerpo = letrado.group(2).strip()
+                if _enumeracion_inline(linea):
+                    # "a) ... b) ..." dentro del párrafo: sigue el título.
+                    if acumulador is not None:
+                        acumulador.partes.append(linea)
+                    else:
+                        anotar_cuerpo(linea)
+                    continue
                 if punto is not None and _es_codigo_decimal(punto.codigo):
                     # "a)" debajo de un punto decimal es un subpunto, no un punto.
                     nuevo_subpunto(f"{punto.codigo}.{letra}", cuerpo)
@@ -1548,6 +2109,14 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         # 9. Subpunto alfabético
         sub = _SUBPUNTO_LETRA.fullmatch(linea)
         if sub and punto is not None:
+            if _enumeracion_inline(linea):
+                # Enumeración a) b) c) dentro del párrafo del punto: es título,
+                # no un bloque de subpuntos.
+                if acumulador is not None:
+                    acumulador.partes.append(linea)
+                else:
+                    anotar_cuerpo(linea)
+                continue
             letra = sub.group(1).lower()
             nuevo_subpunto(f"{punto.codigo}.{letra}", sub.group(2).strip())
             estado = "CUERPO_PUNTO"
@@ -1709,6 +2278,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     return {
         "tipo_documento": tipo_doc,
         "calidad": calidad,
+        "metadatos": extraer_metadatos(paginas),
         "fuente_rectora": fuente_id,
         "estilo_jerarquia": estilo,
         "bibliografia_general": bibliografia_general,
