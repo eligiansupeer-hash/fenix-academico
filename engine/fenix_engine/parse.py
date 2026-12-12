@@ -18,7 +18,7 @@ from .segmentar import segmentar
 
 # Versión del parser. Cambiarla invalida todo caché: el verificador reprocesa
 # cuando ``work/parsed.json`` no tiene exactamente esta versión.
-PARSER_VERSION = "2026-12-12.5"
+PARSER_VERSION = "2026-12-12.6"
 
 # Huella del código de este archivo, calculada al importar. El verificador la
 # compara con la guardada en parsed.json para no auditar un código distinto.
@@ -756,6 +756,13 @@ _CONTINUACION_BIB = re.compile(
     r"|Madrid\b|Buenos\s+Aires\b|Bs\.\s*As\.|M[ée]xico\b|Barcelona\b|C\.A\.B\.A\b"
     r"|Argentina\b|En\s+[A-ZÁÉÍÓÚÑ]|[-–—]|\d)"
 )
+# Pie editorial sin listas de lugares: "España: McGraw-Hill", "Buenos Aires:
+# Paidós", "Ed. Paidós: ...". Una palabra (1 a 3) capitalizada seguida de dos
+# puntos y texto es continuación de la entrada abierta.
+_PIE_EDITORIAL = re.compile(
+    r"^\s*(?:[A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü'’\.\-]{0,24}\s+){0,2}"
+    r"[A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü'’\.\-]{0,24}:\s+\S"
+)
 # Un título de sección en MAYÚSCULAS no abre punto. El documento numera sus
 # secciones con el mismo esquema que los puntos, así que la forma de la línea
 # (todo mayúsculas) es la única señal disponible.
@@ -830,9 +837,35 @@ def numero_de_entrada(linea: str) -> tuple[str | None, str]:
     return " y ".join(codigos), resto
 
 
+def _es_rotulo_de_lista(linea: str) -> bool:
+    """¿La línea es un rótulo de lista o de sección (no un pie editorial)?"""
+    return bool(
+        _BIB_UNIDAD.fullmatch(linea)
+        or _BIB_GENERAL.fullmatch(linea)
+        or _BIB_SOLA.fullmatch(linea)
+        or _CONTENIDOS.fullmatch(linea)
+        or _CONTENIDOS_TEMATICOS.fullmatch(linea)
+        or es_bloque_objetivos(linea)
+    )
+
+
 def es_continuacion_bibliografia(linea: str) -> bool:
-    """¿La línea continúa la entrada abierta aunque empiece en mayúscula?"""
-    return bool(linea.strip()) and bool(_CONTINUACION_BIB.match(linea))
+    """¿La línea continúa la entrada abierta aunque empiece en mayúscula?
+
+    Además de la lista de editoriales/lugares, cualquier pie editorial
+    ``Palabra:`` (``España:``, ``Buenos Aires:``, ``Ed. Paidós:``) continúa la
+    entrada. La excepción son un autor nuevo y un rótulo de lista conocido.
+    """
+    t = linea.strip()
+    if not t:
+        return False
+    if _CONTINUACION_BIB.match(t):
+        return True
+    if not _PIE_EDITORIAL.match(t):
+        return False
+    if _PARECE_ENTRADA.match(t) or _DETECTOR_CITA.match(t) or _ENTRADA_MIXTA.match(t):
+        return False
+    return not _es_rotulo_de_lista(t)
 
 
 def es_entrada_numerada(linea: str) -> bool:

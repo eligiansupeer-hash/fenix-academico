@@ -140,6 +140,32 @@ def test_prosa_administrativa_no_es_cita():
     assert not any("OTRAS ASIGNATURAS" in c["cruda"] for c in r["citas"])
 
 
+def test_pie_editorial_espana_continua_la_cita_de_corbetta():
+    """p5: la línea `España:…` pertenece a Corbetta, con sus dos rangos."""
+    r = _p(
+        "UNIDAD 1. DATOS\n"
+        "BIBLIOGRAFÍA\n"
+        "Corbetta, P. (2007). Metodología y técnicas de investigación social. "
+        "Edición revisada.\n"
+        "España: McGraw-Hill/ Interamericana. Pp. 7-20; 23-28.\n"
+    )
+    corbetta = [c for c in r["citas"] if "Corbetta" in c["cruda"]]
+    assert len(corbetta) == 1
+    assert "España: McGraw-Hill/ Interamericana. Pp. 7-20; 23-28." in corbetta[0]["cruda"]
+    assert corbetta[0]["paginas"] == [7, 20]
+
+
+def test_rotulo_bibliografia_no_es_pie_editorial():
+    """`Bibliografía:` es un rótulo de lista, no la continuación de la cita."""
+    r = _p(
+        "UNIDAD 1. DATOS\n"
+        "Corbetta, P. (2007). Metodología y técnicas de investigación social.\n"
+        "Bibliografía:\n"
+    )
+    assert len(r["citas"]) == 1
+    assert "Bibliografía:" not in r["citas"][0]["cruda"]
+
+
 def test_parrafo_que_empieza_en_minuscula_no_abre_punto():
     r = _p(
         "UNIDAD 1. DATOS\n"

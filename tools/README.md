@@ -63,6 +63,28 @@ contenido** en el conjunto nuevo:
 
 Nunca se compara una cita por índice.
 
+## Verdad negativa en unidades y puntos: por texto, no por código
+
+Una fila `falso` + `individual` afirma que **ese texto no debe existir**. Se
+busca el texto guardado en `parser` contra **todas** las filas nuevas del
+mismo tipo, con la normalización habitual. El código no identifica la entrada:
+pudo reutilizarse para un ítem legítimo distinto.
+
+| Situación | Clase | ¿Falla? |
+|---|---|---|
+| el texto no aparece en ninguna fila | `ok_ausente` | no |
+| el texto sigue exacto en una fila | `difiere` | **sí** (la causa dice en qué código) |
+| el texto aparece dentro de una fila más larga | `presente_dentro_de` | **sí** (la causa dice en qué código y muestra el fragmento) |
+
+Ejemplo: si `punto 1.3` se marcó como falso porque el parser mostraba el
+título de la unidad, y el parser corregido ahora tiene un `1.3` legítimo con
+otro texto, la verdad negativa pasa (`ok_ausente`). Que exista un `1.3`
+distinto es correcto.
+
+Las citas mantienen su regla propia: como la UI las recorta a 90 caracteres,
+una verdad negativa que aparece dentro de una cita más larga no se considera
+un defecto; solo falla si sigue existiendo como cita suelta.
+
 ## Salidas
 
 `--regresion` muestra la cobertura real y la tabla de siempre:
@@ -94,7 +116,7 @@ Códigos de salida de `--aceptacion`:
 | Código | Significado |
 |---|---|
 | `0` | todas las filas con verdad humana coinciden (`ok`, `ok_prefijo`, `ok_ausente` o `parser_largo`) |
-| `1` | alguna verdad humana da `parser_corto` o `difiere` |
+| `1` | alguna verdad humana da `parser_corto`, `difiere` o `presente_dentro_de` |
 | `2` | alguna verdad humana no se pudo comparar (documento faltante, error de parseo/lectura, fila sin par) |
 
 En `--regresion` el código es `1` si hay algún `parser_corto`, `difiere`,
@@ -109,6 +131,7 @@ todo lo comparable coincide.
 | `parser_corto` | el parser es prefijo de la revisión: cortó el ítem | **sí** |
 | `parser_largo` | la revisión es prefijo del parser, o incluye el ítem siguiente / texto de más | no |
 | `difiere` | no encaja; se muestran 60 caracteres alrededor de la primera diferencia | **sí** |
+| `presente_dentro_de` | verdad negativa que sigue dentro de una fila más larga | **sí** |
 | `sin_comparar` | había verdad pero no se pudo comparar | sí (doc. faltante/error) |
 | `sin_verdad` | no hay texto humano ni snapshot | no |
 | `desconocida` | firmada sin registro de revisión | no |

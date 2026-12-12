@@ -466,6 +466,116 @@ def test_verdad_negativa_ausente_pasa_aunque_el_texto_aparezca_dentro(tmp_path, 
     assert resultado.exit_code == 0
 
 
+def test_verdad_negativa_codigo_reutilizado_con_otro_texto_es_ok_ausente(
+    tmp_path, monkeypatch
+):
+    revision = _revision_con_punto(
+        estado="falso",
+        correcto="",
+        parser="ORGANIZACIÓN Y SECUENCIA DE LOS CONTENIDOS Objetivos de la unidad",
+        revision="individual",
+    )
+    parsed = {
+        "unidades": [
+            {
+                "numero": 1,
+                "titulo": "x",
+                "puntos": [
+                    {
+                        "codigo": "1.3",
+                        "titulo": "Algunas antinomias ¿superadas?: investigación "
+                        "cuantitativa vs investigación cualitativa",
+                    }
+                ],
+            }
+        ],
+        "citas": [],
+    }
+    revisiones, corpus = _preparar_corpus(tmp_path, revision, monkeypatch, parsed)
+
+    resultado = aceptacion.ejecutar(
+        revisiones, corpus, aceptacion.MODO_ACEPTACION
+    )
+    fila = resultado.documentos[0].filas[0]
+    assert fila.negativa is True
+    assert fila.clasificacion == "ok_ausente"
+    assert resultado.documentos[0].puntos.ausentes == 1
+    assert resultado.exit_code == 0
+
+
+def test_verdad_negativa_que_sigue_presente_difiere_aunque_cambie_el_codigo(
+    tmp_path, monkeypatch
+):
+    revision = _revision_con_punto(
+        estado="falso",
+        correcto="",
+        parser="La investigación como proceso y la noción de diseño",
+        revision="individual",
+    )
+    parsed = {
+        "unidades": [
+            {
+                "numero": 1,
+                "titulo": "x",
+                "puntos": [
+                    {
+                        "codigo": "9.9",
+                        "titulo": "La investigación como proceso y la noción "
+                        "de diseño",
+                    }
+                ],
+            }
+        ],
+        "citas": [],
+    }
+    revisiones, corpus = _preparar_corpus(tmp_path, revision, monkeypatch, parsed)
+
+    resultado = aceptacion.ejecutar(
+        revisiones, corpus, aceptacion.MODO_ACEPTACION
+    )
+    fila = resultado.documentos[0].filas[0]
+    assert fila.clasificacion == "difiere"
+    assert "9.9" in fila.causa
+    assert resultado.exit_code == 1
+
+
+def test_verdad_negativa_contenida_en_fila_mas_larga_es_presente_dentro_de(
+    tmp_path, monkeypatch
+):
+    revision = _revision_con_punto(
+        estado="falso",
+        correcto="",
+        parser="El proceso de la investigación social",
+        revision="individual",
+    )
+    parsed = {
+        "unidades": [
+            {
+                "numero": 1,
+                "titulo": "x",
+                "puntos": [
+                    {
+                        "codigo": "2.1",
+                        "titulo": "El proceso de la investigación social "
+                        "cuantitativa: fases y momentos",
+                    }
+                ],
+            }
+        ],
+        "citas": [],
+    }
+    revisiones, corpus = _preparar_corpus(tmp_path, revision, monkeypatch, parsed)
+
+    resultado = aceptacion.ejecutar(
+        revisiones, corpus, aceptacion.MODO_ACEPTACION
+    )
+    fila = resultado.documentos[0].filas[0]
+    assert fila.clasificacion == "presente_dentro_de"
+    assert "2.1" in fila.causa
+    assert resultado.documentos[0].puntos.dentro == 1
+    assert resultado.exit_code == 1
+
+
 def test_pasada1_aporta_la_verdad_humana_cuando_el_json_no_la_tiene(tmp_path):
     base = {
         "documento": "doc.pdf",

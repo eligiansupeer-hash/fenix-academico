@@ -94,6 +94,7 @@ DESCONOCIDA = "desconocida"
 SIN_VERDAD = "sin_verdad"
 
 CLASES_OK = ("ok", "ok_prefijo", "ok_ausente", "parser_largo")
+CLASES_FALLO = ("parser_corto", "difiere", "presente_dentro_de")
 
 
 @dataclass
@@ -120,6 +121,7 @@ class Resumen:
     cortos: int = 0
     largos: int = 0
     difieren: int = 0
+    dentro: int = 0
     comparables: int = 0
     sin_comparar: int = 0
     verdad_humana: int = 0
@@ -154,6 +156,8 @@ class Resumen:
             self.largos += 1
         elif clasificacion == "difiere":
             self.difieren += 1
+        elif clasificacion == "presente_dentro_de":
+            self.dentro += 1
         elif clasificacion == "sin_comparar":
             self.sin_comparar += 1
         if clasificacion in (
@@ -163,6 +167,7 @@ class Resumen:
             "parser_corto",
             "parser_largo",
             "difiere",
+            "presente_dentro_de",
         ):
             self.comparables += 1
 
@@ -175,6 +180,7 @@ class Resumen:
             "cortos",
             "largos",
             "difieren",
+            "dentro",
             "comparables",
             "sin_comparar",
             "verdad_humana",
@@ -207,13 +213,18 @@ class ResultadoDocumento:
                 return True
             return any(
                 fila.verdad == VERDAD_HUMANA
-                and fila.clasificacion in ("parser_corto", "difiere", "sin_comparar")
+                and fila.clasificacion in (*CLASES_FALLO, "sin_comparar")
                 for fila in self.filas
             )
         if self.estado in ("error", "faltante"):
             return True
         for resumen in (self.unidades, self.puntos, self.citas):
-            if resumen.cortos or resumen.difieren or not resumen.cantidad_ok:
+            if (
+                resumen.cortos
+                or resumen.difieren
+                or resumen.dentro
+                or not resumen.cantidad_ok
+            ):
                 return True
         return False
 
@@ -242,7 +253,7 @@ class ResultadoGlobal:
         ]
         if any(fila.clasificacion == "sin_comparar" for fila in humanas):
             return 2
-        if any(fila.clasificacion in ("parser_corto", "difiere") for fila in humanas):
+        if any(fila.clasificacion in CLASES_FALLO for fila in humanas):
             return 1
         return 0
 
@@ -412,9 +423,13 @@ def _resolver_verdad(
         return None, DESCONOCIDA, "firmada sin registro de revisión", False
     if estado == "sin_revisar":
         return None, SIN_VERDAD, "sin revisar y sin texto de la usuaria", False
+    if estado == "incompleto":
+        # Ítem que existe pero cuya extracción quedó corta. Si hay texto en
+        # ``correcto`` ya se resolvió arriba; sin texto no hay verdad que comparar.
+        return None, SIN_VERDAD, "incompleta y sin texto de la usuaria", False
     return None, SIN_VERDAD, (
         f"estado {estado or 'sin estado'} sin texto de la usuaria"
-    )
+    ), False
 
 
 def _verdad_item(fila: dict, campo: str, modo: str = MODO_REGRESION):
@@ -475,6 +490,39 @@ def _agregar_sin_comparar(
     resumen.agregar(tipo_verdad, tipo_verdad)
 
 
+def _comparar_verdad_negativa(
+    verdad: str, actuales: list[tuple[str, str]]
+) -> tuple[str, str]:
+    """Verifica que el texto de una verdad negativa ya no exista.
+
+    ``actuales`` son pares ``(codigo, texto)`` de **todas** las filas nuevas
+    del mismo tipo.  El código no identifica la entrada marcada como falsa:
+    pudo reutilizarse para otro ítem legítimo, así que solo importa el texto.
+
+    - texto ausente de todas las filas → ``ok_ausente``;
+    - texto exacto en una fila → ``difiere``;
+    - texto contenido en una fila más larga → ``presente_dentro_de``.
+    """
+    verdad_norm = normalizar(verdad)
+    if not verdad_norm:
+        return "difiere", "texto vacío en la revisión"
+    for codigo, texto in actuales:
+        actual_norm = normalizar(texto)
+        if not actual_norm:
+            continue
+        referencia = codigo or "una fila sin código"
+        if actual_norm == verdad_norm:
+            return "difiere", (
+                f"la entrada marcada «falso» sigue en el parser como {referencia}"
+            )
+        if verdad_norm in actual_norm:
+            return "presente_dentro_de", (
+                "la entrada marcada «falso» sigue presente dentro de "
+                f"{referencia}: «{texto[:90]}»"
+            )
+    return "ok_ausente", "la entrada marcada «falso» ya no está"
+
+
 def comparar_unidades(
     revision: list[dict], parsed: dict, modo: str = MODO_REGRESION
 ) -> tuple[Resumen, list[Fila]]:
@@ -490,27 +538,24 @@ def comparar_unidades(
                 filas, resumen, "unidad", codigo, estado, tipo_verdad, causa
             )
             continue
+        if negativa:
+            pares = [
+                (str(item.get("numero") or ""), str(item.get("titulo") or ""))
+                for item in actuales
+            ]
+            clasificacion, causa = _comparar_verdad_negativa(verdad, pares)
+            filas.append(
+                Fila(
+                    "unidad", codigo, estado, clasificacion, causa,
+                    esperado=verdad, verdad=tipo_verdad, negativa=True,
+                )
+            )
+            resumen.agregar(clasificacion, tipo_verdad)
+            continue
         actual, _, coincide_codigo = _elegir_actual(
             codigo, indice, actuales, lambda item: item.get("numero")
         )
-        if negativa:
-            if actual is not None:
-                filas.append(
-                    Fila(
-                        "unidad", codigo, estado, "difiere",
-                        "la entrada marcada «falso» sigue en el parser",
-                        verdad=tipo_verdad, negativa=True,
-                    )
-                )
-            else:
-                filas.append(
-                    Fila(
-                        "unidad", codigo, estado, "ok_ausente",
-                        "la entrada marcada «falso» ya no está",
-                        verdad=tipo_verdad, negativa=True,
-                    )
-                )
-        elif actual is None:
+        if actual is None:
             filas.append(
                 Fila(
                     "unidad", codigo, estado, "difiere",
@@ -567,27 +612,24 @@ def comparar_puntos(
                 filas, resumen, "punto", codigo, estado, tipo_verdad, causa
             )
             continue
+        if negativa:
+            pares = [
+                (str(item.get("codigo") or ""), str(item.get("titulo") or ""))
+                for item in actuales
+            ]
+            clasificacion, causa = _comparar_verdad_negativa(verdad, pares)
+            filas.append(
+                Fila(
+                    "punto", codigo, estado, clasificacion, causa,
+                    esperado=verdad, verdad=tipo_verdad, negativa=True,
+                )
+            )
+            resumen.agregar(clasificacion, tipo_verdad)
+            continue
         actual, _, coincide_codigo = _elegir_actual(
             codigo, indice, actuales, lambda item: item.get("codigo")
         )
-        if negativa:
-            if actual is not None:
-                filas.append(
-                    Fila(
-                        "punto", codigo, estado, "difiere",
-                        "la entrada marcada «falso» sigue en el parser",
-                        verdad=tipo_verdad, negativa=True,
-                    )
-                )
-            else:
-                filas.append(
-                    Fila(
-                        "punto", codigo, estado, "ok_ausente",
-                        "la entrada marcada «falso» ya no está",
-                        verdad=tipo_verdad, negativa=True,
-                    )
-                )
-        elif actual is None:
+        if actual is None:
             filas.append(
                 Fila(
                     "punto", codigo, estado, "difiere",
@@ -1161,8 +1203,9 @@ def imprimir_aceptacion(resultado: ResultadoGlobal) -> None:
     ok = sum(1 for fila in humanas if fila.clasificacion in CLASES_OK)
     prefijos = sum(1 for fila in humanas if fila.clasificacion == "ok_prefijo")
     ausentes = sum(1 for fila in humanas if fila.clasificacion == "ok_ausente")
-    fallan = sum(
-        1 for fila in humanas if fila.clasificacion in ("parser_corto", "difiere")
+    fallan = sum(1 for fila in humanas if fila.clasificacion in CLASES_FALLO)
+    dentro = sum(
+        1 for fila in humanas if fila.clasificacion == "presente_dentro_de"
     )
     sin_comparar = sum(1 for fila in humanas if fila.clasificacion == "sin_comparar")
     extra = ""
@@ -1170,6 +1213,8 @@ def imprimir_aceptacion(resultado: ResultadoGlobal) -> None:
         extra += f" · {prefijos} ok_prefijo"
     if ausentes:
         extra += f" · {ausentes} ok_ausente"
+    if dentro:
+        extra += f" · {dentro} presente_dentro_de"
     if fallan:
         extra += f" · {fallan} fallan"
     if sin_comparar:
@@ -1184,7 +1229,7 @@ def imprimir_aceptacion(resultado: ResultadoGlobal) -> None:
     fallidas = [
         fila
         for fila in humanas
-        if fila.clasificacion in ("parser_corto", "difiere", "sin_comparar")
+        if fila.clasificacion in (*CLASES_FALLO, "sin_comparar")
     ]
     for fila in fallidas:
         print(
@@ -1201,7 +1246,7 @@ def imprimir_tabla(resultado: ResultadoGlobal) -> None:
     cabecera = (
         f"{'documento':<{ancho}} | {'unidades ok/total':>17} | "
         f"{'puntos ok/total':>15} | {'citas ok/total':>14} | "
-        f"{'cortos':>6} | {'largos':>6} | {'difieren':>8}"
+        f"{'cortos':>6} | {'largos':>6} | {'difieren':>8} | {'dentro':>6}"
     )
     print(cabecera)
     print("-" * len(cabecera))
@@ -1213,12 +1258,17 @@ def imprimir_tabla(resultado: ResultadoGlobal) -> None:
             + documento.puntos.difieren
             + documento.citas.difieren
         )
+        dentro = (
+            documento.unidades.dentro
+            + documento.puntos.dentro
+            + documento.citas.dentro
+        )
         print(
             f"{documento.documento:<{ancho}} | "
             f"{_texto_resumen(documento.unidades):>17} | "
             f"{_texto_resumen(documento.puntos):>15} | "
             f"{_texto_resumen(documento.citas):>14} | "
-            f"{cortos:>6} | {largos:>6} | {difieren:>8}"
+            f"{cortos:>6} | {largos:>6} | {difieren:>8} | {dentro:>6}"
         )
     unidades, puntos, citas = _totales(resultado.documentos)
     print("-" * len(cabecera))
@@ -1227,7 +1277,8 @@ def imprimir_tabla(resultado: ResultadoGlobal) -> None:
         f"{_texto_resumen(puntos):>15} | {_texto_resumen(citas):>14} | "
         f"{unidades.cortos + puntos.cortos + citas.cortos:>6} | "
         f"{unidades.largos + puntos.largos + citas.largos:>6} | "
-        f"{unidades.difieren + puntos.difieren + citas.difieren:>8}"
+        f"{unidades.difieren + puntos.difieren + citas.difieren:>8} | "
+        f"{unidades.dentro + puntos.dentro + citas.dentro:>6}"
     )
 
 
@@ -1251,7 +1302,7 @@ def imprimir_tabla_aceptacion(resultado: ResultadoGlobal) -> None:
         fallan = sum(
             1
             for f in humanas
-            if f.clasificacion in ("parser_corto", "difiere", "sin_comparar")
+            if f.clasificacion in (*CLASES_FALLO, "sin_comparar")
         )
         resumenes = (documento.unidades, documento.puntos, documento.citas)
         firmadas = sum(resumen.desconocidas for resumen in resumenes)
@@ -1270,7 +1321,13 @@ def imprimir_detalle(resultado: ResultadoGlobal) -> None:
             fila
             for fila in documento.filas
             if fila.clasificacion
-            in ("parser_corto", "parser_largo", "difiere", "sin_comparar")
+            in (
+                "parser_corto",
+                "parser_largo",
+                "difiere",
+                "presente_dentro_de",
+                "sin_comparar",
+            )
         ]
         cantidades = [
             (tipo, resumen)
@@ -1318,9 +1375,12 @@ def _resultado_a_dict(resultado: ResultadoGlobal) -> dict:
                 1 for fila in humanas if fila.clasificacion == "ok_ausente"
             ),
             "fallan": sum(
+                1 for fila in humanas if fila.clasificacion in CLASES_FALLO
+            ),
+            "presente_dentro_de": sum(
                 1
                 for fila in humanas
-                if fila.clasificacion in ("parser_corto", "difiere")
+                if fila.clasificacion == "presente_dentro_de"
             ),
             "sin_comparar": sum(
                 1 for fila in humanas if fila.clasificacion == "sin_comparar"
