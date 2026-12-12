@@ -49,6 +49,7 @@ from verificador import (  # noqa: E402
     parece_regex,
     plan_registro,
     resumen_lente,
+    resumir_registro,
     texto_busqueda_encabezado,
     tipo_por_etiqueta,
 )
@@ -260,6 +261,65 @@ def test_fusionar_entrada_actualiza_solo_lo_tocado():
     assert tocada["estado"] == "incompleto"
     assert tocada["parser_version"] == "v2"
     assert tocada["auditado"] == ["texto"]
+
+
+def test_resumen_registro_campos_y_porcentaje_coherentes():
+    filas = [
+        {
+            "campos_registro": ["texto"],
+            "sync": {"status": "heredado", "pending": []},
+        }
+        for _ in range(119)
+    ]
+    filas += [
+        {
+            "campos_registro": [
+                "texto",
+                "categoria",
+                "alcance",
+                "rotulo",
+                "punto_sugerido",
+            ],
+            "sync": {
+                "status": "campo_nuevo",
+                "pending": [
+                    "categoria",
+                    "alcance",
+                    "rotulo",
+                    "punto_sugerido",
+                ],
+            },
+        }
+        for _ in range(60)
+    ]
+    resumen = resumir_registro(filas, desaparecidos=0)
+    assert resumen["total"] == 179
+    assert resumen["auditadas"] == 119
+    assert resumen["pendientes"] == 60
+    assert resumen["porcentaje"] == 66
+    assert resumen["porcentaje"] == round(
+        100 * resumen["auditadas"] / resumen["total"]
+    )
+    assert (
+        resumen["campos_auditados"] + resumen["campos_pendientes"]
+        == resumen["campos_total"]
+    )
+    assert resumen["campos_total"] == 119 + 60 * 5
+
+
+def test_resumen_registro_con_desaparecidos_no_llega_al_cien():
+    filas = [
+        {
+            "campos_registro": ["texto"],
+            "sync": {"status": "heredado", "pending": []},
+        }
+    ]
+    resumen = resumir_registro(filas, desaparecidos=1)
+    assert resumen["desaparecidos"] == 1
+    assert resumen["pendientes"] == 0
+    # La barra superior no muestra 100% si hay desaparecidos. El porcentaje
+    # de filas auditadas sigue siendo el mismo que la barra.
+    assert resumen["porcentaje"] == 100
 
 
 def test_decision_ninguna_crea_el_archivo_sin_grupo(tmp_path):

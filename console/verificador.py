@@ -1099,6 +1099,52 @@ def fusionar_entrada(
 
 
 
+def resumir_registro(filas: list[dict], desaparecidos: int = 0) -> dict:
+    """Resumen único para la barra superior y la inferior.
+
+    ``porcentaje`` es la proporción de filas completamente auditadas, la
+    misma base que muestra ``auditado X/Y``. Además lleva el conteo de campos
+    para comprobar que auditados + pendientes cubren el total.
+    """
+    total = len(filas)
+    auditadas = 0
+    cambiados = 0
+    campos_nuevos = 0
+    nuevos = 0
+    campos_total = 0
+    campos_pendientes = 0
+    for fila in filas:
+        sincronizacion = fila.get("sync") or {}
+        status = sincronizacion.get("status")
+        pending = list(sincronizacion.get("pending") or [])
+        campos = list(fila.get("campos_registro") or [])
+        campos_total += len(campos)
+        campos_pendientes += sum(1 for campo in campos if campo in pending)
+        if status == "heredado" and not pending:
+            auditadas += 1
+            continue
+        if status == "cambiado":
+            cambiados += 1
+        elif status == "campo_nuevo":
+            campos_nuevos += 1
+        elif status == "nuevo":
+            nuevos += 1
+    pendientes = total - auditadas
+    return {
+        "total": total,
+        "auditadas": auditadas,
+        "pendientes": pendientes,
+        "cambiados": cambiados,
+        "campos_nuevos": campos_nuevos,
+        "nuevos": nuevos,
+        "desaparecidos": desaparecidos,
+        "campos_total": campos_total,
+        "campos_pendientes": campos_pendientes,
+        "campos_auditados": campos_total - campos_pendientes,
+        "porcentaje": round(100 * auditadas / total) if total else 0,
+    }
+
+
 def linea_con_margen(linea: int, atras: int = 3) -> int:
     """Línea que debe quedar arriba para ver la coincidencia 3 líneas abajo.
 
@@ -1679,6 +1725,7 @@ class Verificador(tk.Tk):
         self.var_encabezado_resumen = tk.StringVar(value="")
         self.var_revisado = tk.StringVar(value="")
         self.var_registro = tk.StringVar(value="")
+        self.var_desaparecidos = tk.StringVar(value="")
         self.var_citas_sin_categoria = tk.StringVar(value="")
         self.var_guardado = tk.StringVar(value="")
         self.var_doc = tk.StringVar(value="")
@@ -1741,6 +1788,11 @@ class Verificador(tk.Tk):
         derecha = ttk.Frame(barra)
         derecha.grid(row=0, column=1, sticky="e")
         ttk.Label(derecha, textvariable=self.var_revisado).pack(anchor="e")
+        ttk.Label(
+            derecha,
+            textvariable=self.var_desaparecidos,
+            foreground="#a34a4a",
+        ).pack(anchor="e")
         ttk.Label(
             derecha, textvariable=self.var_citas_sin_categoria, style="Muted.TLabel"
         ).pack(anchor="e")
@@ -2317,6 +2369,7 @@ class Verificador(tk.Tk):
         self._boton_encabezado = None
         self.var_encabezado_resumen.set("")
         self.var_registro.set("")
+        self.var_desaparecidos.set("")
         self.observaciones = None
         self.cargado = False
         self.contar()
@@ -4351,36 +4404,36 @@ class Verificador(tk.Tk):
         tu, cu, iu, fu, su = self._resumen(self.filas_unidades)
         tp, cp, ip, fp, sp = self._resumen(self.filas_puntos)
         tc, cc, ic, fc, sc = self._resumen(self.filas_citas)
+        resumen, pendientes_bloque = self._actualizar_resumen_registro()
+
+        def sufijo(bloque: str) -> str:
+            cantidad = pendientes_bloque.get(bloque, 0)
+            return f" · {cantidad} con campos pendientes" if cantidad else ""
+
         self.var_metadatos.set(
             f"Metadatos {tm} total · {cm} correctos · {im} incompletos · "
-            f"{fm} falsos · {sm} sin revisar"
+            f"{fm} falsos · {sm} sin revisar{sufijo('metadatos')}"
         )
         self.var_encabezado_resumen.set(
-            f"metadatos {tm} · {cm + im + fm} revisados"
+            f"metadatos {tm} · {cm + im + fm} revisados{sufijo('metadatos')}"
         )
         self.var_unidades.set(
             f"Unidades {tu} total · {cu} correctos · {iu} incompletos · "
-            f"{fu} falsos · {su} sin revisar"
+            f"{fu} falsos · {su} sin revisar{sufijo('unidades')}"
         )
         self.var_puntos.set(
             f"Puntos {tp} total · {cp} correctos · {ip} incompletos · "
-            f"{fp} falsos · {sp} sin revisar"
+            f"{fp} falsos · {sp} sin revisar{sufijo('puntos')}"
         )
         self.var_citas.set(
             f"Citas {tc} total · {cc} correctos · {ic} incompletos · "
-            f"{fc} falsos · {sc} sin revisar"
+            f"{fc} falsos · {sc} sin revisar{sufijo('citas')}"
         )
-        revisados = (
-            cm + im + fm + cu + iu + fu + cp + ip + fp + cc + ic + fc
-        )
-        total = tm + tu + tp + tc
-        porcentaje = round(100 * revisados / total) if total else 0
-        self.var_revisado.set(f"revisado: {porcentaje} %")
+        self.var_revisado.set(f"revisado: {resumen['porcentaje']} %")
         sin_categoria = sum(
             1 for f in self.filas_citas if not (f.get("categoria_elegida") or "").strip()
         )
         self.var_citas_sin_categoria.set(f"citas sin categoría: {sin_categoria}")
-        self._actualizar_resumen_registro()
         for fila in self.filas_unidades:
             etiqueta = fila.get("bib_label")
             if etiqueta is not None:
@@ -4390,41 +4443,37 @@ class Verificador(tk.Tk):
                     )
                 )
 
-    def _actualizar_resumen_registro(self) -> None:
-        filas = (
-            list(self.filas_encabezado)
-            + list(self.filas_unidades)
-            + list(self.filas_puntos)
-            + [
+    def _actualizar_resumen_registro(self) -> tuple[dict, dict[str, int]]:
+        bloques = {
+            "metadatos": list(self.filas_encabezado),
+            "unidades": list(self.filas_unidades),
+            "puntos": list(self.filas_puntos),
+            "citas": [
                 fila
                 for estado in self.filas_citas
                 for fila in estado.get("filas") or []
-            ]
+            ],
+        }
+        filas = [fila for bloque in bloques.values() for fila in bloque]
+        resumen = resumir_registro(filas, len(self._desaparecidos))
+        pendientes_bloque = {
+            nombre: sum(
+                1
+                for fila in bloque
+                if (fila.get("sync") or {}).get("pending")
+            )
+            for nombre, bloque in bloques.items()
+        }
+        desaparecidos = resumen["desaparecidos"]
+        self.var_desaparecidos.set(
+            f"· {desaparecidos} desaparecida"
+            + ("s" if desaparecidos != 1 else "")
+            if desaparecidos
+            else ""
         )
-        total = len(filas)
-        auditadas = 0
-        pendientes = 0
-        cambiados = 0
-        campos_nuevos = 0
-        nuevos = 0
-        for fila in filas:
-            sincronizacion = fila.get("sync") or {}
-            status = sincronizacion.get("status")
-            pendiente = bool(sincronizacion.get("pending"))
-            if status == "heredado" and not pendiente:
-                auditadas += 1
-                continue
-            pendientes += 1
-            if status == "cambiado":
-                cambiados += 1
-            elif status == "campo_nuevo":
-                campos_nuevos += 1
-            elif status == "nuevo":
-                nuevos += 1
-        desaparecidos = len(self._desaparecidos)
         if (
-            total
-            and pendientes == 0
+            resumen["total"]
+            and resumen["pendientes"] == 0
             and desaparecidos == 0
         ):
             version = self._version_previa
@@ -4432,21 +4481,25 @@ class Verificador(tk.Tk):
                 self.var_registro.set(f"nada nuevo desde v{version}")
             else:
                 self.var_registro.set("nada nuevo desde la versión previa")
-            return
-        porcentaje = round(100 * auditadas / total) if total else 0
+            return resumen, pendientes_bloque
         sufijo = ""
         if (
-            pendientes == 0
-            and nuevos == 0
+            resumen["pendientes"] == 0
+            and resumen["nuevos"] == 0
             and desaparecidos == 0
-            and total
+            and resumen["total"]
         ):
-            sufijo = f" · [{porcentaje}% auditado con v{PARSER_VERSION}]"
+            sufijo = (
+                f" · [{resumen['porcentaje']}% auditado con v{PARSER_VERSION}]"
+            )
         self.var_registro.set(
-            f"auditado {auditadas}/{total} · pendiente {pendientes} "
-            f"({cambiados} cambiados, {campos_nuevos} campos nuevos) · "
-            f"nuevos {nuevos} · desaparecidos {desaparecidos}{sufijo}"
+            f"auditado {resumen['auditadas']}/{resumen['total']} · "
+            f"pendiente {resumen['pendientes']} "
+            f"({resumen['cambiados']} cambiados, "
+            f"{resumen['campos_nuevos']} campos nuevos) · "
+            f"nuevos {resumen['nuevos']} · desaparecidos {desaparecidos}{sufijo}"
         )
+        return resumen, pendientes_bloque
 
     def _filas_visibles(self) -> list[dict]:
         if not hasattr(self, "lienzo"):
