@@ -130,19 +130,46 @@ def test_resolver_documento_ignora_mayusculas_y_prefiere_pdf(tmp_path):
     assert elegido.suffix.lower() == ".pdf"
 
 
-def _revision_con_punto(*, estado, correcto, parser="Texto del parser"):
+def _revision_con_punto(
+    *, estado, correcto, parser="Texto del parser", revision=None
+):
+    fila = {
+        "codigo": "1.1",
+        "parser": parser,
+        "estado": estado,
+        "correcto": correcto,
+    }
+    if revision is not None:
+        fila["revision"] = revision
     return {
         "documento": "doc.pdf",
         "unidades": [],
-        "puntos": [
-            {
-                "codigo": "1.1",
-                "parser": parser,
-                "estado": estado,
-                "correcto": correcto,
-            }
-        ],
+        "puntos": [fila],
         "bibliografia": [],
+    }
+
+
+def _revision_con_cita(
+    *,
+    estado,
+    cruda="BORDA, Guillermo A. Tratado",
+    correcto="",
+    revision=None,
+    indice=5,
+):
+    fila = {
+        "indice": indice,
+        "cruda": cruda,
+        "estado": estado,
+        "correcto": correcto,
+    }
+    if revision is not None:
+        fila["revision"] = revision
+    return {
+        "documento": "doc.pdf",
+        "unidades": [],
+        "puntos": [],
+        "bibliografia": [fila],
     }
 
 
@@ -159,38 +186,87 @@ def _preparar_corpus(tmp_path, revision, monkeypatch, parsed):
     return revisiones, corpus
 
 
-def test_correcto_vacio_es_snapshot_en_regresion_y_sin_verdad_en_aceptacion():
-    fila = {"estado": "correcto", "parser": "TEXTO GUARDADO", "correcto": ""}
-
-    texto, tipo, _ = aceptacion._verdad_item(fila, "parser", aceptacion.MODO_REGRESION)
-    assert (texto, tipo) == ("TEXTO GUARDADO", aceptacion.SNAPSHOT)
-
-    texto, tipo, causa = aceptacion._verdad_item(
-        fila, "parser", aceptacion.MODO_ACEPTACION
+def test_correcto_masiva_es_snapshot():
+    fila = {
+        "estado": "correcto",
+        "revision": "masiva",
+        "parser": "TEXTO GUARDADO",
+        "correcto": "",
+    }
+    texto, tipo, _, negativa = aceptacion._verdad_item(fila, "parser")
+    assert (texto, tipo, negativa) == (
+        "TEXTO GUARDADO",
+        aceptacion.SNAPSHOT,
+        False,
     )
+
+
+def test_correcto_sin_revision_es_desconocida():
+    fila = {"estado": "correcto", "parser": "TEXTO GUARDADO", "correcto": ""}
+    texto, tipo, causa, _ = aceptacion._verdad_item(fila, "parser")
     assert texto is None
-    assert tipo == aceptacion.SIN_VERDAD
-    assert "correcto" in causa
+    assert tipo == aceptacion.DESCONOCIDA
+    assert "sin registro" in causa
+
+
+def test_correcto_individual_sin_texto_es_verdad_humana():
+    fila = {
+        "estado": "correcto",
+        "revision": "individual",
+        "parser": "TEXTO FIRMADO",
+        "correcto": "",
+    }
+    texto, tipo, _, negativa = aceptacion._verdad_item(fila, "parser")
+    assert (texto, tipo, negativa) == (
+        "TEXTO FIRMADO",
+        aceptacion.VERDAD_HUMANA,
+        False,
+    )
 
 
 def test_correcto_lleno_es_verdad_humana_en_los_dos_modos():
     fila = {"estado": "sin_revisar", "parser": "VIEJO", "correcto": "TEXTO HUMANO"}
     for modo in (aceptacion.MODO_REGRESION, aceptacion.MODO_ACEPTACION):
-        texto, tipo, _ = aceptacion._verdad_item(fila, "parser", modo)
+        texto, tipo, _, _ = aceptacion._verdad_item(fila, "parser", modo)
         assert (texto, tipo) == ("TEXTO HUMANO", aceptacion.VERDAD_HUMANA)
 
 
-def test_nunca_usa_parser_o_cruda_como_verdad_si_estado_es_falso_o_sin_revisar():
+def test_falso_individual_es_verdad_humana_negativa():
+    cita = {
+        "estado": "falso",
+        "revision": "individual",
+        "cruda": "AR/DOC/3797/2014.",
+        "correcto": "",
+    }
+    texto, tipo, _, negativa = aceptacion._verdad_cita(cita)
+    assert (texto, tipo, negativa) == (
+        "AR/DOC/3797/2014.",
+        aceptacion.VERDAD_HUMANA,
+        True,
+    )
+
+
+def test_falso_individual_con_texto_correcto_sigue_siendo_negativa():
+    cita = {
+        "estado": "falso",
+        "revision": "individual",
+        "cruda": "AR/DOC/3797/2014.",
+        "correcto": "PEREZ, Juan. Otra cita completa.",
+    }
+    texto, tipo, _, negativa = aceptacion._verdad_cita(cita)
+    assert (texto, tipo, negativa) == (
+        "AR/DOC/3797/2014.",
+        aceptacion.VERDAD_HUMANA,
+        True,
+    )
+
+
+def test_falso_o_sin_revisar_sin_revision_no_usan_parser_como_verdad():
     for estado in ("falso", "sin_revisar"):
         fila = {"estado": estado, "parser": "VIEJO", "correcto": ""}
-        texto, tipo, _ = aceptacion._verdad_item(fila, "parser", aceptacion.MODO_REGRESION)
+        texto, tipo, _, _ = aceptacion._verdad_item(fila, "parser")
         assert texto is None
-        assert tipo == aceptacion.SIN_VERDAD
-
-        cita = {"estado": estado, "cruda": "BORDA", "correcto": ""}
-        texto, tipo, _ = aceptacion._verdad_cita(cita, aceptacion.MODO_REGRESION)
-        assert texto is None
-        assert tipo == aceptacion.SIN_VERDAD
+        assert tipo in (aceptacion.DESCONOCIDA, aceptacion.SIN_VERDAD)
 
 
 def test_aceptacion_exit_0_si_la_verdad_humana_coincide(tmp_path, monkeypatch):
@@ -247,7 +323,9 @@ def test_aceptacion_exit_2_si_una_verdad_humana_no_se_puede_comparar(tmp_path, m
 
 
 def test_aceptacion_no_cuenta_snapshots_como_aprobados(tmp_path, monkeypatch):
-    revision = _revision_con_punto(estado="correcto", correcto="", parser="BASE")
+    revision = _revision_con_punto(
+        estado="correcto", correcto="", parser="BASE", revision="masiva"
+    )
     parsed = {"unidades": [{"numero": 1, "titulo": "x", "puntos": [
         {"codigo": "1.1", "titulo": "OTRO"}]}], "citas": []}
     revisiones, corpus = _preparar_corpus(tmp_path, revision, monkeypatch, parsed)
@@ -259,7 +337,133 @@ def test_aceptacion_no_cuenta_snapshots_como_aprobados(tmp_path, monkeypatch):
     assert regresion.exit_code == 1
     assert aceptacion_modo.exit_code == 0
     assert aceptacion_modo.documentos[0].puntos.verdad_humana == 0
-    assert aceptacion_modo.documentos[0].puntos.sin_verdad == 1
+    assert aceptacion_modo.documentos[0].puntos.snapshots == 1
+
+
+def test_aceptacion_reporta_firmadas_sin_registro(tmp_path, monkeypatch):
+    revision = _revision_con_punto(estado="correcto", correcto="")
+    parsed = {"unidades": [{"numero": 1, "titulo": "x", "puntos": [
+        {"codigo": "1.1", "titulo": "Texto del parser"}]}], "citas": []}
+    revisiones, corpus = _preparar_corpus(tmp_path, revision, monkeypatch, parsed)
+
+    resultado = aceptacion.ejecutar(
+        revisiones, corpus, aceptacion.MODO_ACEPTACION
+    )
+    assert resultado.exit_code == 0
+    assert resultado.documentos[0].puntos.desconocidas == 1
+    assert resultado.documentos[0].puntos.verdad_humana == 0
+
+
+def test_informe_aceptacion_muestra_tres_columnas(tmp_path, monkeypatch, capsys):
+    revision = _revision_con_punto(estado="correcto", correcto="")
+    parsed = {"unidades": [{"numero": 1, "titulo": "x", "puntos": [
+        {"codigo": "1.1", "titulo": "Texto del parser"}]}], "citas": []}
+    revisiones, corpus = _preparar_corpus(tmp_path, revision, monkeypatch, parsed)
+
+    resultado = aceptacion.ejecutar(
+        revisiones, corpus, aceptacion.MODO_ACEPTACION
+    )
+    aceptacion.imprimir_aceptacion(resultado)
+    salida = capsys.readouterr().out
+    assert "verdad humana" in salida
+    assert "firmadas s/registro" in salida
+    assert "sin verdad" in salida
+    assert "⚠ muestra insuficiente" in salida
+
+
+def test_cita_se_compara_por_contenido_y_no_por_indice(tmp_path, monkeypatch):
+    revision = _revision_con_cita(
+        estado="correcto",
+        revision="individual",
+        cruda="BORDA, Guillermo A. Tratado",
+        indice=5,
+    )
+    parsed = {
+        "unidades": [],
+        "citas": [
+            {"cruda": "BORDA, Guillermo A. Tratado de Derecho Civil"},
+            {"cruda": "OTRA COSA COMPLETAMENTE DISTINTA"},
+        ],
+    }
+    revisiones, corpus = _preparar_corpus(tmp_path, revision, monkeypatch, parsed)
+
+    resultado = aceptacion.ejecutar(
+        revisiones, corpus, aceptacion.MODO_ACEPTACION
+    )
+    fila = resultado.documentos[0].filas[0]
+    assert fila.clasificacion == "ok_prefijo"
+    assert resultado.exit_code == 0
+
+
+def test_cita_ok_prefijo_cuando_la_verdad_es_prefijo_truncado(tmp_path, monkeypatch):
+    revision = _revision_con_cita(
+        estado="correcto",
+        revision="individual",
+        cruda="CIFUENTES Santos, Elementos de Derecho Civil",
+    )
+    parsed = {
+        "unidades": [],
+        "citas": [
+            {
+                "cruda": "CIFUENTES Santos, Elementos de Derecho Civil, "
+                "Parte general, Buenos Aires, Astrea, 1999"
+            }
+        ],
+    }
+    revisiones, corpus = _preparar_corpus(tmp_path, revision, monkeypatch, parsed)
+
+    resultado = aceptacion.ejecutar(
+        revisiones, corpus, aceptacion.MODO_ACEPTACION
+    )
+    assert resultado.documentos[0].citas.prefijos == 1
+    assert resultado.exit_code == 0
+
+
+def test_verdad_negativa_que_sigue_existiendo_falla(tmp_path, monkeypatch):
+    revision = _revision_con_cita(
+        estado="falso",
+        revision="individual",
+        cruda="AR/DOC/3797/2014.",
+    )
+    parsed = {
+        "unidades": [],
+        "citas": [{"cruda": "AR/DOC/3797/2014."}],
+    }
+    revisiones, corpus = _preparar_corpus(tmp_path, revision, monkeypatch, parsed)
+
+    resultado = aceptacion.ejecutar(
+        revisiones, corpus, aceptacion.MODO_ACEPTACION
+    )
+    fila = resultado.documentos[0].filas[0]
+    assert fila.negativa is True
+    assert fila.clasificacion == "difiere"
+    assert "sigue como cita suelta" in fila.causa
+    assert resultado.exit_code == 1
+
+
+def test_verdad_negativa_ausente_pasa_aunque_el_texto_aparezca_dentro(tmp_path, monkeypatch):
+    revision = _revision_con_cita(
+        estado="falso",
+        revision="individual",
+        cruda="AR/DOC/3797/2014.",
+    )
+    parsed = {
+        "unidades": [],
+        "citas": [
+            {
+                "cruda": "PEREZ, Juan. La reforma del Código Civil, "
+                "AR/DOC/3797/2014., Buenos Aires, 2015"
+            }
+        ],
+    }
+    revisiones, corpus = _preparar_corpus(tmp_path, revision, monkeypatch, parsed)
+
+    resultado = aceptacion.ejecutar(
+        revisiones, corpus, aceptacion.MODO_ACEPTACION
+    )
+    fila = resultado.documentos[0].filas[0]
+    assert fila.clasificacion == "ok_ausente"
+    assert resultado.exit_code == 0
 
 
 def test_pasada1_aporta_la_verdad_humana_cuando_el_json_no_la_tiene(tmp_path):
@@ -306,7 +510,13 @@ def test_pasada1_no_convierte_en_snapshot_una_fila_que_marco_falso(tmp_path):
         "unidades": [],
         "puntos": [],
         "bibliografia": [
-            {"indice": 0, "cruda": "BORDA", "estado": "correcto", "correcto": ""}
+            {
+                "indice": 0,
+                "cruda": "BORDA",
+                "estado": "correcto",
+                "revision": "individual",
+                "correcto": "",
+            }
         ],
     }
     pasada = {
@@ -314,7 +524,13 @@ def test_pasada1_no_convierte_en_snapshot_una_fila_que_marco_falso(tmp_path):
         "unidades": [],
         "puntos": [],
         "bibliografia": [
-            {"indice": 0, "cruda": "BORDA", "estado": "falso", "correcto": ""}
+            {
+                "indice": 0,
+                "cruda": "BORDA",
+                "estado": "falso",
+                "revision": "individual",
+                "correcto": "",
+            }
         ],
     }
     revisiones = tmp_path / "revisiones"
@@ -329,9 +545,8 @@ def test_pasada1_no_convierte_en_snapshot_una_fila_que_marco_falso(tmp_path):
     [(_, datos)] = aceptacion.cargar_revisiones(revisiones)
     fila = datos["bibliografia"][0]
     assert fila["estado"] == "falso"
-    texto, tipo, _ = aceptacion._verdad_cita(fila, aceptacion.MODO_REGRESION)
-    assert texto is None
-    assert tipo == aceptacion.SIN_VERDAD
+    texto, tipo, _, negativa = aceptacion._verdad_cita(fila)
+    assert (texto, tipo, negativa) == ("BORDA", aceptacion.VERDAD_HUMANA, True)
 
 
 def test_comparar_revision_clasifica_los_casos_conocidos(tmp_path, monkeypatch):
@@ -341,7 +556,13 @@ def test_comparar_revision_clasifica_los_casos_conocidos(tmp_path, monkeypatch):
     revision = {
         "documento": "doc.pdf",
         "unidades": [
-            {"codigo": "1", "parser": "BOLILLA I", "estado": "correcto", "correcto": ""}
+            {
+                "codigo": "1",
+                "parser": "BOLILLA I",
+                "estado": "correcto",
+                "revision": "masiva",
+                "correcto": "",
+            }
         ],
         "puntos": [
             {
@@ -368,6 +589,7 @@ def test_comparar_revision_clasifica_los_casos_conocidos(tmp_path, monkeypatch):
                 "indice": 0,
                 "cruda": "BORDA, Guillermo",
                 "estado": "correcto",
+                "revision": "masiva",
                 "correcto": "",
             }
         ],
@@ -401,5 +623,6 @@ def test_comparar_revision_clasifica_los_casos_conocidos(tmp_path, monkeypatch):
     assert resultado.puntos.cortos == 1
     assert resultado.puntos.largos == 1
     assert resultado.puntos.difieren == 0
-    assert resultado.citas.largos == 1
+    assert resultado.citas.prefijos == 1
+    assert resultado.citas.largos == 0
     assert resultado.fallo is True

@@ -21,63 +21,87 @@ python tools/aceptacion.py --corpus ~/Desktop/corpus-programas
   `programas-revision` y en `programas-para-comentar` (solo lectura). Si hay
   PDF y DOCX con el mismo nombre base, se prefiere el PDF.
 
-## Verdad humana vs. snapshot
+## Verdad humana, snapshot y firmadas sin registro
 
-Cada fila se clasifica por el origen de su verdad:
+Cada fila se clasifica por el origen de su verdad y por el campo `revision`
+que dejó la interfaz:
 
 | Origen | Cuándo | ¿Es evidencia de corrección? |
 |---|---|---|
-| `verdad_humana` | la fila tiene texto en `correcto` | **sí** |
-| `snapshot` | modo regresión, `estado = correcto` y `correcto` vacío: se usa el `parser`/`cruda` guardado | no, es la salida histórica del parser |
-| `sin_verdad` | `falso`, `sin_revisar` sin texto, o cualquier fila sin `correcto` en modo aceptación | no |
+| `verdad_humana` | hay texto en `correcto`, o `estado = correcto` con `revision = individual` | **sí** |
+| `verdad_humana` negativa | `estado = falso` con `revision = individual`: esa entrada **no** debe existir en el parseo nuevo | **sí** (negativa) |
+| `snapshot` | `revision = masiva`: se confirmó en bloque, sin lectura ítem por ítem; se usa el `parser`/`cruda` guardado | no |
+| `desconocida` | `estado = correcto` y `revision` ausente (firmada sin registro) | no: se informa aparte y no entra en la cobertura |
+| `sin_verdad` | `sin_revisar` sin texto, o `falso` sin revisión individual | no |
 
-El campo `parser`/`cruda` **nunca** se usa como verdad cuando `estado` es
-`falso` o `sin_revisar`. Si el `.json` y el `.pasada1` tienen la misma fila
-con distinto `estado`, gana la que tenga `correcto` no vacío; si ninguna lo
-tiene, vale el estado del `.pasada1` (así un `falso` corregido no se degrada
-a snapshot). El informe dice cuántas filas aportó el `.pasada1`.
+`estado = correcto` + `revision = individual` significa que la persona leyó y
+firmó **ese texto concreto**; no es circular: es una confirmación explícita
+sobre una cadena. En una fila `falso` + `individual`, el texto de `correcto`
+describe el reemplazo y la verdad negativa se verifica contra
+`parser`/`cruda`: esa entrada no debe seguir existiendo. El campo
+`parser`/`cruda` **nunca** se usa como verdad positiva en filas `falso` o
+`sin_revisar` sin registro individual. Las unidades y los puntos históricos no
+tienen `revision`: se cuentan como `firmadas sin registro`, con columna
+propia, y no se descartan en silencio.
 
-## Modos
+Si el `.json` y el `.pasada1` tienen la misma fila con distinto `estado`, gana
+la que tenga `correcto` no vacío; si ninguna lo tiene, vale el estado del
+`.pasada1` (así un `falso` corregido no se degrada a snapshot del parser). El
+informe dice cuántas filas aportó el `.pasada1`.
 
-### `--regresion` (por defecto)
+## Citas: comparación por contenido
 
-Compara el parseo nuevo contra el parseo guardado (`parser`/`cruda`) de las
-filas que no tienen texto humano. Detecta que un cambio rompió algo. El
-informe muestra la cobertura real, por ejemplo:
+La segmentación cambia con el parser (por ejemplo, 56 → 60 citas), así que el
+`indice` viejo ya no identifica la misma cita. Las citas se buscan **por
+contenido** en el conjunto nuevo:
+
+- verdad positiva exacta → `ok`;
+- verdad recortada por la UI (90 caracteres) o con un resto de línea pegado
+  al principio → `ok_prefijo`, si está contenida en alguna cita nueva;
+- verdad negativa (`falso`) → `ok_ausente` si ya no existe como cita suelta;
+  si sigue existiendo suelta → `difiere`.
+
+Nunca se compara una cita por índice.
+
+## Salidas
+
+`--regresion` muestra la cobertura real y la tabla de siempre:
 
 ```
-REGRESIÓN · referencia: parser/cruda guardados (no es verdad humana) · 150 filas · 22 con verdad humana
-  unidades: 16 ok · 0 con verdad humana · 16 snapshot · 0 sin verdad
+REGRESIÓN · referencia: parser/cruda guardados (no es verdad humana) · 150 filas · 78 con verdad humana · 68 firmadas sin registro · 1 snapshot
+  unidades: 0 ok · 0 con verdad humana · 0 snapshot · 16 firmadas sin registro · 0 sin verdad
+  puntos: 22 ok · 22 con verdad humana · 0 snapshot · 52 firmadas sin registro · 0 sin verdad
+  citas: 57 ok · 56 con verdad humana · 1 snapshot · 0 firmadas sin registro · 3 sin verdad
 ```
 
-Código de salida: `1` si hay algún `parser_corto`, `difiere`, diferencia de
-cantidad, documento faltante o error de lectura/parseo; `0` si todo lo
-comparable coincide.
-
-### `--aceptacion`
-
-Solo las filas con `correcto` no vacío son verdad. Las demás son
-`sin_verdad`: no se comparan ni cuentan como aprobadas. La primera línea es
-inequívoca:
+`--aceptacion` solo cuenta las filas con verdad humana y muestra tres
+columnas explícitas:
 
 ```
-ACEPTACIÓN: 22 filas con verdad humana · 22 ok · cobertura 22/150 (15%) · 1 parser_largo
-⚠ muestra insuficiente para afirmar aceptación
+ACEPTACIÓN: 78 filas con verdad humana · 78 ok · cobertura 78/150 (52%) · 46 ok_prefijo · 7 ok_ausente
+tipo      | verdad humana | firmadas s/registro | sin verdad | snapshot
+unidades  |             0 |                  16 |          0 |        0
+puntos    |            22 |                  52 |          0 |        0
+citas     |            56 |                   0 |          3 |        1
 ```
 
-La advertencia aparece cuando la muestra humana cubre menos del 50 % de las
-filas: un verde con cobertura baja no autoriza a decir que el parser es
-correcto en general.
+Si la muestra humana cubre menos del 50 % de las filas aparece
+`⚠ muestra insuficiente para afirmar aceptación`: un verde con cobertura baja
+no autoriza a decir que el parser es correcto en general.
 
-Códigos de salida:
+Códigos de salida de `--aceptacion`:
 
 | Código | Significado |
 |---|---|
-| `0` | todas las filas con verdad humana coinciden (`ok` o `parser_largo`) |
+| `0` | todas las filas con verdad humana coinciden (`ok`, `ok_prefijo`, `ok_ausente` o `parser_largo`) |
 | `1` | alguna verdad humana da `parser_corto` o `difiere` |
 | `2` | alguna verdad humana no se pudo comparar (documento faltante, error de parseo/lectura, fila sin par) |
 
-## Clasificación
+En `--regresion` el código es `1` si hay algún `parser_corto`, `difiere`,
+diferencia de cantidad, documento faltante o error de lectura/parseo; `0` si
+todo lo comparable coincide.
+
+## Clasificación de ítems (unidades y puntos)
 
 | Clase | Significado | ¿Rompe el gate de regresión? |
 |---|---|---|
@@ -86,17 +110,13 @@ Códigos de salida:
 | `parser_largo` | la revisión es prefijo del parser, o incluye el ítem siguiente / texto de más | no |
 | `difiere` | no encaja; se muestran 60 caracteres alrededor de la primera diferencia | **sí** |
 | `sin_comparar` | había verdad pero no se pudo comparar | sí (doc. faltante/error) |
-| `sin_verdad` | no hay texto humano (o es snapshot, en aceptación) | no |
+| `sin_verdad` | no hay texto humano ni snapshot | no |
+| `desconocida` | firmada sin registro de revisión | no |
 
 La normalización quita separadores `──── pág. N/M ────`, unifica comillas y
 guiones tipográficos, colapsa espacios, quita la numeración copiada al
 principio (`5.-`, `2-`, `a)`) y la puntuación final. No borra palabras ni
 reordena.
-
-Las citas históricas se guardaron recortadas a 60 caracteres (o como
-fragmento de una línea del PDF). Por eso una cita correcta suele dar
-`parser_largo` y no `ok`: la revisión es solo el comienzo de la cita actual.
-Se informa como `largo`, nunca como defecto silencioso.
 
 ## Cantidad y salida
 

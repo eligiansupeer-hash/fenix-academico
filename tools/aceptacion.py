@@ -90,7 +90,10 @@ MODO_ACEPTACION = "aceptacion"
 
 VERDAD_HUMANA = "verdad_humana"
 SNAPSHOT = "snapshot"
+DESCONOCIDA = "desconocida"
 SIN_VERDAD = "sin_verdad"
+
+CLASES_OK = ("ok", "ok_prefijo", "ok_ausente", "parser_largo")
 
 
 @dataclass
@@ -105,19 +108,24 @@ class Fila:
     esperado: str = ""
     actual: str = ""
     verdad: str = SIN_VERDAD
+    negativa: bool = False
 
 
 @dataclass
 class Resumen:
     total: int = 0
     ok: int = 0
+    prefijos: int = 0
+    ausentes: int = 0
     cortos: int = 0
     largos: int = 0
     difieren: int = 0
     comparables: int = 0
     sin_comparar: int = 0
     verdad_humana: int = 0
+    humanas_ok: int = 0
     snapshots: int = 0
+    desconocidas: int = 0
     sin_verdad: int = 0
     cantidad_revision: int = 0
     cantidad_actual: int = 0
@@ -126,12 +134,20 @@ class Resumen:
     def agregar(self, clasificacion: str, verdad: str = SIN_VERDAD) -> None:
         if verdad == VERDAD_HUMANA:
             self.verdad_humana += 1
+            if clasificacion in CLASES_OK:
+                self.humanas_ok += 1
         elif verdad == SNAPSHOT:
             self.snapshots += 1
+        elif verdad == DESCONOCIDA:
+            self.desconocidas += 1
         else:
             self.sin_verdad += 1
         if clasificacion == "ok":
             self.ok += 1
+        elif clasificacion == "ok_prefijo":
+            self.prefijos += 1
+        elif clasificacion == "ok_ausente":
+            self.ausentes += 1
         elif clasificacion == "parser_corto":
             self.cortos += 1
         elif clasificacion == "parser_largo":
@@ -140,20 +156,31 @@ class Resumen:
             self.difieren += 1
         elif clasificacion == "sin_comparar":
             self.sin_comparar += 1
-        if clasificacion in ("ok", "parser_corto", "parser_largo", "difiere"):
+        if clasificacion in (
+            "ok",
+            "ok_prefijo",
+            "ok_ausente",
+            "parser_corto",
+            "parser_largo",
+            "difiere",
+        ):
             self.comparables += 1
 
     def absorber(self, otro: Resumen) -> None:
         for campo in (
             "total",
             "ok",
+            "prefijos",
+            "ausentes",
             "cortos",
             "largos",
             "difieren",
             "comparables",
             "sin_comparar",
             "verdad_humana",
+            "humanas_ok",
             "snapshots",
+            "desconocidas",
             "sin_verdad",
         ):
             setattr(self, campo, getattr(self, campo) + getattr(otro, campo))
@@ -279,66 +306,112 @@ def clasificar(esperado: str, actual: str) -> tuple[str, str]:
     return "difiere", _detalle_diferencia(revision, parser)
 
 
-def _coincide_fragmento(revision: str, parser: str, palabras_max: int = 8) -> bool:
-    """¿La revisión y la cita comparten un fragmento significativo?
+def _prefijo_comun(uno: str, otro: str) -> int:
+    limite = min(len(uno), len(otro))
+    for indice in range(limite):
+        if uno[indice] != otro[indice]:
+            return indice
+    return limite
 
-    Las revisiones históricas guardaron la cita recortada a 60 caracteres o
-    una porción de la línea del PDF.  A veces la revisión trae texto de la
-    línea anterior pegado al principio ("atela/ ZANNONI...").  En ese caso
-    se busca un sufijo de la revisión que sea prefijo de la cita actual.
+
+def _cita_contiene(verdad_norm: str, actual_norm: str) -> bool:
+    """¿La verdad firmada está en la cita nueva?
+
+    Las citas se guardaron recortadas a 90 caracteres, así que la verdad es
+    un prefijo.  A veces trae pegado un resto de la línea anterior
+    (``atela/ ZANNONI...``): se prueban sufijos de la verdad hasta que uno
+    quede contenido en la cita nueva.  Nunca se acepta que la cita nueva sea
+    solo un fragmento de la verdad.
     """
-    if not revision or not parser:
+    if not verdad_norm or not actual_norm:
         return False
-    if revision in parser or parser in revision:
+    if verdad_norm in actual_norm:
         return True
-    palabras = revision.split()
-    for inicio in range(1, min(palabras_max, len(palabras))):
+    palabras = verdad_norm.split()
+    for inicio in range(1, min(8, len(palabras))):
         sufijo = " ".join(palabras[inicio:])
-        if len(sufijo) >= 20 and (parser.startswith(sufijo) or sufijo in parser):
+        if len(sufijo) >= 20 and sufijo in actual_norm:
             return True
     return False
 
 
-def clasificar_cita(esperado: str, actual: str) -> tuple[str, str]:
-    """Como ``clasificar``, pero tolera los fragmentos históricos de citas.
+def _comparar_cita_contenido(
+    verdad: str, actuales: list[dict], negativa: bool = False
+) -> tuple[str, str]:
+    """Compara una cita por contenido, nunca por ``indice``.
 
-    Las revisiones viejas guardaron la cita recortada (60 caracteres) o una
-    porción de la línea del PDF.  Si el texto de la revisión y el de la cita
-    actual comparten el fragmento, se informa ``parser_largo``: hay texto de
-    más, no un defecto del parser.  Nunca se marca ``ok`` por contención.
+    La segmentación cambió (p. ej. 56 → 60 citas), así que el índice viejo no
+    identifica la misma cita.  Una verdad positiva pasa si está contenida en
+    alguna cita nueva (``ok`` exacta, ``ok_prefijo`` recortada).  Una verdad
+    negativa (``falso``) pasa solo si esa entrada ya no existe como cita
+    suelta.
     """
-    clasificacion, causa = clasificar(esperado, actual)
-    if clasificacion != "difiere":
-        return clasificacion, causa
-    revision = normalizar(esperado)
-    parser = normalizar(actual)
-    if _coincide_fragmento(revision, parser):
-        return "parser_largo", "la revisión contiene la cita con texto de más"
-    return clasificacion, causa
+    verdad_norm = normalizar(verdad)
+    pares = [
+        (normalizar(str(cita.get("cruda") or "")), str(cita.get("cruda") or ""))
+        for cita in actuales
+    ]
+    if not verdad_norm:
+        return "difiere", "texto vacío en la revisión"
+    if negativa:
+        for norm, cruda in pares:
+            if norm and (norm == verdad_norm or norm.startswith(verdad_norm)):
+                return "difiere", (
+                    "la entrada marcada «falso» sigue como cita suelta: "
+                    f"«{cruda[:90]}»"
+                )
+        return "ok_ausente", "la entrada marcada «falso» ya no existe como cita"
+    for norm, _ in pares:
+        if norm == verdad_norm:
+            return "ok", ""
+    for norm, _ in pares:
+        if _cita_contiene(verdad_norm, norm):
+            return "ok_prefijo", "la verdad está contenida en una cita nueva"
+    mejor = max(pares, key=lambda par: _prefijo_comun(verdad_norm, par[0]), default=None)
+    if mejor and mejor[0]:
+        return "difiere", _detalle_diferencia(verdad_norm, mejor[0])
+    return "difiere", "no hay citas en el parser"
 
 
 def _resolver_verdad(
     fila: dict, campo: str, modo: str
-) -> tuple[str | None, str, str]:
-    """Devuelve ``(texto, tipo_de_verdad, causa)`` para una fila.
+) -> tuple[str | None, str, str, bool]:
+    """Devuelve ``(texto, tipo, causa, negativa)`` para una fila.
 
-    ``verdad_humana`` solo cuando la usuaria escribió algo en ``correcto``.
-    ``snapshot`` solo en modo regresión y solo si la fila fue marcada como
-    ``correcto``: en ese caso la referencia es la salida histórica del
-    parser, que sirve para detectar regresiones pero no es verdad humana.
-
-    El campo ``parser``/``cruda`` **nunca** se usa como verdad en filas
-    ``falso`` o ``sin_revisar``.
+    - ``estado = falso`` + ``revision = individual`` → verdad humana
+      negativa: esa entrada **no** debe existir en el parseo nuevo.  Si hay
+      texto en ``correcto``, describe el reemplazo y no se usa como cadena.
+    - ``correcto`` con texto escrito → verdad humana (lo escribió la
+      persona), salvo ``revision = masiva``, que es snapshot.
+    - ``estado = correcto`` + ``revision = individual`` → verdad humana: la
+      persona leyó y firmó ese texto concreto (``parser``/``cruda``).
+    - ``revision = masiva`` → snapshot: se confirmó en bloque, sin lectura
+      ítem por ítem.
+    - ``estado = correcto`` o ``falso`` sin ``revision`` → ``desconocida``:
+      firmada sin registro; se informa aparte y no se usa como verdad.
     """
     estado = str(fila.get("estado") or "").strip()
     correcto = str(fila.get("correcto") or "").strip()
+    revision = str(fila.get("revision") or "").strip().lower()
+    if estado == "falso":
+        if revision == "individual":
+            # La entrada marcada como falsa no debe existir; ``correcto``,
+            # si lo hay, describe el reemplazo, no la cadena a verificar.
+            return str(fila.get(campo) or "").strip(), VERDAD_HUMANA, "", True
+        return None, DESCONOCIDA, "marcada falsa sin registro de revisión", False
     if correcto:
-        return correcto, VERDAD_HUMANA, ""
-    if modo == MODO_ACEPTACION:
-        return None, SIN_VERDAD, "sin texto de la usuaria en «correcto»"
+        if revision == "masiva":
+            return correcto, SNAPSHOT, "", False
+        return correcto, VERDAD_HUMANA, "", False
     if estado == "correcto":
         guardado = str(fila.get(campo) or "").strip()
-        return guardado, SNAPSHOT, ""
+        if revision == "individual":
+            return guardado, VERDAD_HUMANA, "", False
+        if revision == "masiva":
+            return guardado, SNAPSHOT, "", False
+        return None, DESCONOCIDA, "firmada sin registro de revisión", False
+    if estado == "sin_revisar":
+        return None, SIN_VERDAD, "sin revisar y sin texto de la usuaria", False
     return None, SIN_VERDAD, (
         f"estado {estado or 'sin estado'} sin texto de la usuaria"
     )
@@ -350,6 +423,12 @@ def _verdad_item(fila: dict, campo: str, modo: str = MODO_REGRESION):
 
 def _verdad_cita(fila: dict, modo: str = MODO_REGRESION):
     return _resolver_verdad(fila, "cruda", modo)
+
+
+def _se_compara(tipo_verdad: str, modo: str) -> bool:
+    return tipo_verdad == VERDAD_HUMANA or (
+        tipo_verdad == SNAPSHOT and modo == MODO_REGRESION
+    )
 
 
 def _elegir_actual(
@@ -374,25 +453,26 @@ def _elegir_actual(
     return None, -1, False
 
 
-def _elegir_cita(indice: int, verdad: str, actuales: list[dict]) -> dict | None:
-    revision = normalizar(verdad)
-    if not revision:
-        return actuales[indice] if 0 <= indice < len(actuales) else None
-    candidatos: list[int] = []
-    for posicion, cita in enumerate(actuales):
-        parser = normalizar(str(cita.get("cruda") or ""))
-        if _coincide_fragmento(revision, parser):
-            candidatos.append(posicion)
-    if candidatos:
-        return actuales[min(candidatos, key=lambda pos: abs(pos - indice))]
-    return actuales[indice] if 0 <= indice < len(actuales) else None
-
-
 def _marcar_cantidad(resumen: Resumen, revisados: int, actuales: int) -> None:
     resumen.cantidad_revision = revisados
     resumen.cantidad_actual = actuales
     if resumen.comparables and revisados != actuales:
         resumen.cantidad_ok = False
+
+
+def _agregar_sin_comparar(
+    filas: list[Fila],
+    resumen: Resumen,
+    tipo_fila: str,
+    codigo: str,
+    estado: str,
+    tipo_verdad: str,
+    causa: str,
+) -> None:
+    filas.append(
+        Fila(tipo_fila, codigo, estado, tipo_verdad, causa, verdad=tipo_verdad)
+    )
+    resumen.agregar(tipo_verdad, tipo_verdad)
 
 
 def comparar_unidades(
@@ -404,17 +484,33 @@ def comparar_unidades(
     for indice, fila in enumerate(revision):
         codigo = str(fila.get("codigo") or "")
         estado = str(fila.get("estado") or "")
-        verdad, tipo_verdad, causa = _verdad_item(fila, "parser", modo)
-        if verdad is None:
-            filas.append(
-                Fila("unidad", codigo, estado, SIN_VERDAD, causa, verdad=tipo_verdad)
+        verdad, tipo_verdad, causa, negativa = _verdad_item(fila, "parser", modo)
+        if verdad is None or not _se_compara(tipo_verdad, modo):
+            _agregar_sin_comparar(
+                filas, resumen, "unidad", codigo, estado, tipo_verdad, causa
             )
-            resumen.agregar(SIN_VERDAD, tipo_verdad)
             continue
         actual, _, coincide_codigo = _elegir_actual(
             codigo, indice, actuales, lambda item: item.get("numero")
         )
-        if actual is None:
+        if negativa:
+            if actual is not None:
+                filas.append(
+                    Fila(
+                        "unidad", codigo, estado, "difiere",
+                        "la entrada marcada «falso» sigue en el parser",
+                        verdad=tipo_verdad, negativa=True,
+                    )
+                )
+            else:
+                filas.append(
+                    Fila(
+                        "unidad", codigo, estado, "ok_ausente",
+                        "la entrada marcada «falso» ya no está",
+                        verdad=tipo_verdad, negativa=True,
+                    )
+                )
+        elif actual is None:
             filas.append(
                 Fila(
                     "unidad", codigo, estado, "difiere",
@@ -465,17 +561,33 @@ def comparar_puntos(
     for indice, fila in enumerate(revision):
         codigo = str(fila.get("codigo") or "")
         estado = str(fila.get("estado") or "")
-        verdad, tipo_verdad, causa = _verdad_item(fila, "parser", modo)
-        if verdad is None:
-            filas.append(
-                Fila("punto", codigo, estado, SIN_VERDAD, causa, verdad=tipo_verdad)
+        verdad, tipo_verdad, causa, negativa = _verdad_item(fila, "parser", modo)
+        if verdad is None or not _se_compara(tipo_verdad, modo):
+            _agregar_sin_comparar(
+                filas, resumen, "punto", codigo, estado, tipo_verdad, causa
             )
-            resumen.agregar(SIN_VERDAD, tipo_verdad)
             continue
         actual, _, coincide_codigo = _elegir_actual(
             codigo, indice, actuales, lambda item: item.get("codigo")
         )
-        if actual is None:
+        if negativa:
+            if actual is not None:
+                filas.append(
+                    Fila(
+                        "punto", codigo, estado, "difiere",
+                        "la entrada marcada «falso» sigue en el parser",
+                        verdad=tipo_verdad, negativa=True,
+                    )
+                )
+            else:
+                filas.append(
+                    Fila(
+                        "punto", codigo, estado, "ok_ausente",
+                        "la entrada marcada «falso» ya no está",
+                        verdad=tipo_verdad, negativa=True,
+                    )
+                )
+        elif actual is None:
             filas.append(
                 Fila(
                     "punto", codigo, estado, "difiere",
@@ -525,36 +637,29 @@ def comparar_citas(
             indice = posicion
         codigo = f"B{indice + 1}"
         estado = str(fila.get("estado") or "")
-        verdad, tipo_verdad, causa = _verdad_cita(fila, modo)
-        if verdad is None:
-            filas.append(
-                Fila("cita", codigo, estado, SIN_VERDAD, causa, verdad=tipo_verdad)
+        verdad, tipo_verdad, causa, negativa = _verdad_cita(fila, modo)
+        if verdad is None or not _se_compara(tipo_verdad, modo):
+            _agregar_sin_comparar(
+                filas, resumen, "cita", codigo, estado, tipo_verdad, causa
             )
-            resumen.agregar(SIN_VERDAD, tipo_verdad)
             continue
-        actual = _elegir_cita(indice, verdad, actuales)
-        if actual is None:
-            filas.append(
-                Fila(
-                    "cita", codigo, estado, "difiere",
-                    "la cita no está en el parser", verdad=tipo_verdad,
-                )
+        # Las citas se buscan por contenido: el índice viejo ya no identifica
+        # la misma cita cuando cambia la segmentación.
+        clasificacion, causa = _comparar_cita_contenido(verdad, actuales, negativa)
+        filas.append(
+            Fila(
+                "cita",
+                codigo,
+                estado,
+                clasificacion,
+                causa,
+                verdad,
+                "",
+                tipo_verdad,
+                negativa,
             )
-        else:
-            clasificacion, causa = clasificar_cita(verdad, str(actual.get("cruda") or ""))
-            filas.append(
-                Fila(
-                    "cita",
-                    codigo,
-                    estado,
-                    clasificacion,
-                    causa,
-                    verdad,
-                    str(actual.get("cruda") or ""),
-                    tipo_verdad,
-                )
-            )
-        resumen.agregar(filas[-1].clasificacion, tipo_verdad)
+        )
+        resumen.agregar(clasificacion, tipo_verdad)
     # La cantidad de citas no se usa como gate: las revisiones históricas
     # guardaron fragmentos y la segmentación puede variar sin cambiar el texto.
     resumen.cantidad_revision = len(revision)
@@ -571,11 +676,24 @@ def _fila_no_disponible(
     modo: str,
 ) -> Fila:
     estado = str(fila.get("estado") or "")
-    _, tipo_verdad, _ = _resolver_verdad(fila, campo, modo)
-    if tipo_verdad == SIN_VERDAD:
-        return Fila(tipo, codigo, estado, SIN_VERDAD, causa, verdad=SIN_VERDAD)
-    # La fila tenía verdad (humana o snapshot) pero no se pudo comparar.
-    return Fila(tipo, codigo, estado, "sin_comparar", causa, verdad=tipo_verdad)
+    _, tipo_verdad, _, negativa = _resolver_verdad(fila, campo, modo)
+    if not _se_compara(tipo_verdad, modo):
+        return Fila(
+            tipo, codigo, estado, tipo_verdad, causa,
+            verdad=tipo_verdad, negativa=negativa,
+        )
+    # La fila tenía verdad comparable pero no se pudo comparar.
+    return Fila(
+        tipo, codigo, estado, "sin_comparar", causa,
+        verdad=tipo_verdad, negativa=negativa,
+    )
+
+
+def _resumen_de_filas(filas: list[Fila]) -> Resumen:
+    resumen = Resumen(total=len(filas))
+    for fila in filas:
+        resumen.agregar(fila.clasificacion, fila.verdad)
+    return resumen
 
 
 def _filas_no_disponibles(
@@ -709,9 +827,9 @@ def comparar_revision(
             documento,
             None,
             "faltante",
-            resumen_unidades,
-            resumen_puntos,
-            resumen_citas,
+            _resumen_de_filas(unidades),
+            _resumen_de_filas(puntos),
+            _resumen_de_filas(citas),
             [*unidades, *puntos, *citas],
             [f"documento no encontrado: {documento}"],
             modo,
@@ -729,9 +847,9 @@ def comparar_revision(
             documento,
             str(archivo),
             "error",
-            resumen_unidades,
-            resumen_puntos,
-            resumen_citas,
+            _resumen_de_filas(unidades),
+            _resumen_de_filas(puntos),
+            _resumen_de_filas(citas),
             [*unidades, *puntos, *citas],
             [f"error de parseo de {archivo.name}: {exc}"],
             modo,
@@ -936,8 +1054,12 @@ def ejecutar(
     return ResultadoGlobal(documentos, modo=modo)
 
 
+def _aprobadas(resumen: Resumen) -> int:
+    return resumen.ok + resumen.prefijos + resumen.ausentes
+
+
 def _texto_resumen(resumen: Resumen) -> str:
-    return f"{resumen.ok}/{resumen.total}" if resumen.total else "-"
+    return f"{_aprobadas(resumen)}/{resumen.total}" if resumen.total else "-"
 
 
 def _totales(documentos: list[ResultadoDocumento]) -> tuple[Resumen, Resumen, Resumen]:
@@ -955,10 +1077,15 @@ def _totales(documentos: list[ResultadoDocumento]) -> tuple[Resumen, Resumen, Re
 
 
 def _cobertura_tipo(nombre: str, resumen: Resumen) -> str:
+    aprobadas = _aprobadas(resumen) + resumen.largos
+    humanas = f"{resumen.verdad_humana} con verdad humana"
+    if resumen.humanas_ok != resumen.verdad_humana:
+        humanas += f" ({resumen.humanas_ok} ok)"
     partes = [
-        f"{resumen.ok} ok",
-        f"{resumen.verdad_humana} con verdad humana",
+        f"{aprobadas} ok",
+        humanas,
         f"{resumen.snapshots} snapshot",
+        f"{resumen.desconocidas} firmadas sin registro",
         f"{resumen.sin_verdad} sin verdad",
     ]
     if resumen.sin_comparar:
@@ -983,13 +1110,47 @@ def imprimir_cabecera_regresion(resultado: ResultadoGlobal) -> None:
     unidades, puntos, citas = _totales(resultado.documentos)
     total = unidades.total + puntos.total + citas.total
     humanas = unidades.verdad_humana + puntos.verdad_humana + citas.verdad_humana
+    firmadas = (
+        unidades.desconocidas + puntos.desconocidas + citas.desconocidas
+    )
+    snapshots = unidades.snapshots + puntos.snapshots + citas.snapshots
     print(
         "REGRESIÓN · referencia: parser/cruda guardados (no es verdad humana) · "
-        f"{total} filas · {humanas} con verdad humana"
+        f"{total} filas · {humanas} con verdad humana · {firmadas} firmadas sin "
+        f"registro · {snapshots} snapshot"
     )
     print(f"  {_cobertura_tipo('unidades', unidades)}")
     print(f"  {_cobertura_tipo('puntos', puntos)}")
     print(f"  {_cobertura_tipo('citas', citas)}")
+
+
+def _cobertura_aceptacion_tabla(
+    unidades: Resumen, puntos: Resumen, citas: Resumen
+) -> None:
+    cabecera = (
+        f"{'tipo':<9} | {'verdad humana':>13} | {'firmadas s/registro':>19} | "
+        f"{'sin verdad':>10} | {'snapshot':>8}"
+    )
+    print(cabecera)
+    print("-" * len(cabecera))
+    for nombre, resumen in (
+        ("unidades", unidades),
+        ("puntos", puntos),
+        ("citas", citas),
+    ):
+        print(
+            f"{nombre:<9} | {resumen.verdad_humana:>13} | "
+            f"{resumen.desconocidas:>19} | {resumen.sin_verdad:>10} | "
+            f"{resumen.snapshots:>8}"
+        )
+    print("-" * len(cabecera))
+    print(
+        f"{'TOTAL':<9} | "
+        f"{unidades.verdad_humana + puntos.verdad_humana + citas.verdad_humana:>13} | "
+        f"{unidades.desconocidas + puntos.desconocidas + citas.desconocidas:>19} | "
+        f"{unidades.sin_verdad + puntos.sin_verdad + citas.sin_verdad:>10} | "
+        f"{unidades.snapshots + puntos.snapshots + citas.snapshots:>8}"
+    )
 
 
 def imprimir_aceptacion(resultado: ResultadoGlobal) -> None:
@@ -997,17 +1158,18 @@ def imprimir_aceptacion(resultado: ResultadoGlobal) -> None:
     total = unidades.total + puntos.total + citas.total
     humanas = _humanas(resultado)
     cantidad = len(humanas)
-    ok = sum(
-        1 for fila in humanas if fila.clasificacion in ("ok", "parser_largo")
-    )
-    largos = sum(1 for fila in humanas if fila.clasificacion == "parser_largo")
+    ok = sum(1 for fila in humanas if fila.clasificacion in CLASES_OK)
+    prefijos = sum(1 for fila in humanas if fila.clasificacion == "ok_prefijo")
+    ausentes = sum(1 for fila in humanas if fila.clasificacion == "ok_ausente")
     fallan = sum(
         1 for fila in humanas if fila.clasificacion in ("parser_corto", "difiere")
     )
     sin_comparar = sum(1 for fila in humanas if fila.clasificacion == "sin_comparar")
     extra = ""
-    if largos:
-        extra += f" · {largos} parser_largo"
+    if prefijos:
+        extra += f" · {prefijos} ok_prefijo"
+    if ausentes:
+        extra += f" · {ausentes} ok_ausente"
     if fallan:
         extra += f" · {fallan} fallan"
     if sin_comparar:
@@ -1018,11 +1180,7 @@ def imprimir_aceptacion(resultado: ResultadoGlobal) -> None:
     )
     if not total or cantidad * 2 < total:
         print("⚠ muestra insuficiente para afirmar aceptación")
-    print(
-        f"  unidades: {unidades.verdad_humana} con verdad humana de "
-        f"{unidades.total} filas · puntos: {puntos.verdad_humana} de "
-        f"{puntos.total} · citas: {citas.verdad_humana} de {citas.total}"
-    )
+    _cobertura_aceptacion_tabla(unidades, puntos, citas)
     fallidas = [
         fila
         for fila in humanas
@@ -1079,40 +1237,30 @@ def imprimir_notas_merge(resultado: ResultadoGlobal) -> None:
             print(nota)
 
 
-def _celda_humana(documento: ResultadoDocumento, tipo: str) -> str:
-    filas = [
-        fila
-        for fila in documento.filas
-        if fila.tipo == tipo and fila.verdad == VERDAD_HUMANA
-    ]
-    if not filas:
-        return "-"
-    ok = sum(1 for fila in filas if fila.clasificacion in ("ok", "parser_largo"))
-    return f"{ok}/{len(filas)}"
-
-
 def imprimir_tabla_aceptacion(resultado: ResultadoGlobal) -> None:
     ancho = max(24, max((len(d.documento) for d in resultado.documentos), default=0))
     cabecera = (
-        f"{'documento':<{ancho}} | {'unidades':>9} | {'puntos':>7} | "
-        f"{'citas':>7} | {'cobertura':>9} | {'fallan':>6}"
+        f"{'documento':<{ancho}} | {'vh':>4} | {'s/registro':>10} | "
+        f"{'s/verdad':>8} | {'snapshot':>8} | {'ok':>4} | {'fallan':>6}"
     )
     print(cabecera)
     print("-" * len(cabecera))
     for documento in resultado.documentos:
         humanas = [f for f in documento.filas if f.verdad == VERDAD_HUMANA]
-        total = len(documento.filas)
+        ok = sum(1 for f in humanas if f.clasificacion in CLASES_OK)
         fallan = sum(
             1
             for f in humanas
             if f.clasificacion in ("parser_corto", "difiere", "sin_comparar")
         )
+        resumenes = (documento.unidades, documento.puntos, documento.citas)
+        firmadas = sum(resumen.desconocidas for resumen in resumenes)
+        sin_verdad = sum(resumen.sin_verdad for resumen in resumenes)
+        snapshots = sum(resumen.snapshots for resumen in resumenes)
         print(
-            f"{documento.documento:<{ancho}} | "
-            f"{_celda_humana(documento, 'unidad'):>9} | "
-            f"{_celda_humana(documento, 'punto'):>7} | "
-            f"{_celda_humana(documento, 'cita'):>7} | "
-            f"{f'{len(humanas)}/{total}':>9} | {fallan:>6}"
+            f"{documento.documento:<{ancho}} | {len(humanas):>4} | "
+            f"{firmadas:>10} | {sin_verdad:>8} | {snapshots:>8} | "
+            f"{ok:>4} | {fallan:>6}"
         )
 
 
@@ -1121,7 +1269,8 @@ def imprimir_detalle(resultado: ResultadoGlobal) -> None:
         no_ok = [
             fila
             for fila in documento.filas
-            if fila.clasificacion not in ("ok", SIN_VERDAD)
+            if fila.clasificacion
+            in ("parser_corto", "parser_largo", "difiere", "sin_comparar")
         ]
         cantidades = [
             (tipo, resumen)
@@ -1161,10 +1310,12 @@ def _resultado_a_dict(resultado: ResultadoGlobal) -> dict:
         "motivo": resultado.motivo,
         "aceptacion": {
             "filas_con_verdad_humana": len(humanas),
-            "ok": sum(
-                1
-                for fila in humanas
-                if fila.clasificacion in ("ok", "parser_largo")
+            "ok": sum(1 for fila in humanas if fila.clasificacion in CLASES_OK),
+            "ok_prefijo": sum(
+                1 for fila in humanas if fila.clasificacion == "ok_prefijo"
+            ),
+            "ok_ausente": sum(
+                1 for fila in humanas if fila.clasificacion == "ok_ausente"
             ),
             "fallan": sum(
                 1
@@ -1173,6 +1324,15 @@ def _resultado_a_dict(resultado: ResultadoGlobal) -> dict:
             ),
             "sin_comparar": sum(
                 1 for fila in humanas if fila.clasificacion == "sin_comparar"
+            ),
+            "firmadas_sin_registro": (
+                unidades.desconocidas + puntos.desconocidas + citas.desconocidas
+            ),
+            "sin_verdad": (
+                unidades.sin_verdad + puntos.sin_verdad + citas.sin_verdad
+            ),
+            "snapshots": (
+                unidades.snapshots + puntos.snapshots + citas.snapshots
             ),
             "cobertura": {
                 "verdad_humana": len(humanas),
