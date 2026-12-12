@@ -5,8 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-from campus.cliente import AlmacenSesion, Descarga
+from campus.cliente import AlmacenSesion, Descarga, Pagina
 from campus.credenciales import Credenciales
 from campus.errores import DescargaFallida
 from campus.moodle import Moodle
@@ -15,6 +16,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 USUARIO_CENTINELA = "usuaria-centinela"
 CLAVE_CENTINELA = "S3CR3T0-CENTINELA-9f3a"
 TOKEN_CENTINELA = "TOKEN-SESION-CENTINELA-4b2c"
+SESSKEY_FALSO = "SESSKEY-DE-PRUEBA"
 
 
 def cargar_fixture(nombre: str):
@@ -31,12 +33,19 @@ class ClienteFalso:
     def __init__(self) -> None:
         self.cursos = cargar_fixture("cursos.json")
         self.contenido = cargar_fixture("contenido.json")
+        self.contenido_cursos = {101: self.contenido}
+        self.inscriptos = {101, 102}
         self.rechazar = False
         self.token = TOKEN_CENTINELA
         self.logins = 0
         self.descargas: list[str] = []
         self.cuerpos: list[str] = []
         self.rest: list[str] = []
+        self.gets: list[str] = []
+        self.posts: list[str] = []
+        self.logged_in = False
+        self.clave_requerida = False
+        self.clave = "clave-matricula-centinela"
         self.archivos: dict[str, tuple[bytes, str]] = {}
         for url, filename in self._archivos_del_contenido(self.contenido):
             datos = f"material de prueba: {filename}".encode()
@@ -59,6 +68,12 @@ class ClienteFalso:
     def cambiar(self, url: str, datos: bytes) -> None:
         self.archivos[url] = (datos, f'"etag-{hashlib.sha256(datos).hexdigest()[:12]}-nuevo"')
 
+    def _item(self, courseid: int):
+        for curso in self.cursos:
+            if int(curso["id"]) == courseid:
+                return curso
+        return None
+
     def post_form_json(self, ruta: str, datos: dict[str, object]):
         if ruta == "login/token.php":
             self.logins += 1
@@ -74,18 +89,133 @@ class ClienteFalso:
             if funcion == "core_webservice_get_site_info":
                 return {"sitename": "Campus de prueba", "userid": 42, "username": "oculto"}
             if funcion == "core_enrol_get_users_courses":
-                return self.cursos
+                return [
+                    curso for curso in self.cursos if int(curso["id"]) in self.inscriptos
+                ]
             if funcion == "core_course_get_contents":
-                if int(datos.get("courseid", 0)) != 101:
+                courseid = int(datos.get("courseid", 0))
+                if courseid not in self.contenido_cursos:
                     return {
                         "exception": "moodle_exception",
                         "errorcode": "invalidcourseid",
                         "message": "Course id is incorrect",
                     }
-                return self.contenido
+                return self.contenido_cursos[courseid]
+            if funcion == "core_course_get_courses_by_field":
+                campo = str(datos.get("field") or "")
+                valor = int(datos.get("value", 0))
+                if campo == "id":
+                    item = self._item(valor)
+                    if item is None:
+                        return {
+                            "exception": "moodle_exception",
+                            "errorcode": "invalidcourseid",
+                            "message": "Course id is incorrect",
+                        }
+                    return {"courses": [item]}
+                if campo == "category":
+                    return {
+                        "courses": [
+                            curso for curso in self.cursos if int(curso["category"]) == valor
+                        ]
+                    }
+                return {"courses": []}
+            if funcion == "core_course_get_courses":
+                return self.cursos
             if funcion == "core_course_get_categories":
-                return [{"id": 7, "name": "Facultad de Ciencias Sociales"}]
+                if datos.get("criteria[0][key]") == "id":
+                    return [
+                        {
+                            "id": int(datos.get("criteria[0][value]", 0)),
+                            "name": "Facultad de Ciencias Sociales",
+                            "parent": 0,
+                            "depth": 1,
+                        }
+                    ]
+                return [
+                    {"id": 7, "name": "Facultad de Ciencias Sociales", "parent": 0, "depth": 1},
+                    {"id": 8, "name": "Facultad de Ingeniería", "parent": 0, "depth": 1},
+                ]
         raise AssertionError(f"llamada inesperada: {ruta}")
+
+    def get_text(self, ruta: str) -> Pagina:
+        self.gets.append(ruta)
+        partes = urlsplit(ruta)
+        if partes.path.endswith("login/index.php"):
+            if self.logged_in:
+                return Pagina(
+                    "<html><a href='login/logout.php'>Salir</a></html>",
+                    f"{self.base_url}/my/",
+                )
+            return Pagina(
+                "<html><form action='login/index.php' method='post'>"
+                "<input type='hidden' name='logintoken' value='LOGINTOKEN'>"
+                "<input name='username' type='text'>"
+                "<input name='password' type='password'>"
+                "<button name='submit' value='1'>Entrar</button></form></html>",
+                f"{self.base_url}/login/index.php",
+            )
+        if partes.path.endswith("course/view.php"):
+            courseid = int(parse_qs(partes.query).get("id", ["0"])[0])
+            if courseid in self.inscriptos:
+                return Pagina(
+                    f"<html><p>Curso {courseid}</p>"
+                    f"<a href='enrol/self/unenroll.php?id={courseid}&sesskey={SESSKEY_FALSO}'>"
+                    "Desmatricularme</a></html>",
+                    f"{self.base_url}/course/view.php?id={courseid}",
+                )
+            return Pagina(
+                f"<html><p>Curso {courseid}</p>"
+                f"<a href='enrol/index.php?id={courseid}'>Matricularme</a></html>",
+                f"{self.base_url}/course/view.php?id={courseid}",
+            )
+        if partes.path.endswith("enrol/index.php"):
+            courseid = int(parse_qs(partes.query).get("id", ["0"])[0])
+            clave = (
+                "<input type='password' name='enrolpassword' value=''>"
+                if self.clave_requerida
+                else ""
+            )
+            return Pagina(
+                "<html><form action='enrol/index.php' method='post'>"
+                f"<input type='hidden' name='id' value='{courseid}'>"
+                f"<input type='hidden' name='sesskey' value='{SESSKEY_FALSO}'>"
+                f"{clave}"
+                "<button name='enrolme' value='1'>Matricularme</button></form></html>",
+                f"{self.base_url}/enrol/index.php?id={courseid}",
+            )
+        return Pagina("<html></html>", f"{self.base_url}/{ruta.lstrip('/')}")
+
+    def post_form_html(self, ruta: str, datos: dict[str, object]) -> Pagina:
+        partes = urlsplit(ruta)
+        self.posts.append(partes.path)
+        cursoid = int(datos.get("id") or parse_qs(partes.query).get("id", ["0"])[0] or 0)
+        if partes.path.endswith("login/index.php"):
+            self.logged_in = True
+            return Pagina(
+                "<html><a href='login/logout.php'>Salir</a></html>",
+                f"{self.base_url}/my/",
+            )
+        if "enrol/self/unenroll" in partes.path:
+            self.inscriptos.discard(cursoid)
+            return Pagina(
+                "<html><p>Te has desmatriculado.</p></html>",
+                f"{self.base_url}/course/view.php?id={cursoid}",
+            )
+        if partes.path.endswith("enrol/index.php"):
+            if self.clave_requerida and datos.get("enrolpassword") != self.clave:
+                return Pagina(
+                    "<html><p>Clave de matriculación incorrecta.</p></html>",
+                    f"{self.base_url}/enrol/index.php?id={cursoid}",
+                )
+            self.inscriptos.add(cursoid)
+            return Pagina(
+                "<html><p>Te has matriculado.</p>"
+                f"<a href='enrol/self/unenroll.php?id={cursoid}&sesskey={SESSKEY_FALSO}'>"
+                "Desmatricularme</a></html>",
+                f"{self.base_url}/course/view.php?id={cursoid}",
+            )
+        raise AssertionError(f"POST inesperado: {ruta}")
 
     def descargar(
         self,

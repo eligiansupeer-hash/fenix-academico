@@ -1,0 +1,33 @@
+{
+  "reglas": [
+    {
+      "facultad": "Facultad de Ciencias Sociales",
+      "carrera": "Trabajo Social",
+      "anios_permanentes": [2, 3],
+      "resto": "temporal"
+    }
+  ],
+  "patrones_anio": [
+    "(?i)\\b(\\d{1,2})\\s*(?:°|º|er|do|to|mo|vo|no)?\\s*(?:año|ano|anio)\\b",
+    "(?i)\\b(?:año|ano|anio)\\s*(\\d{1,2})\\b",
+    "(?i)\\b(?:trabajo social|ts)\\s+(i{1,3}|iv|v)\\b",
+    "(?i)\\b(?:trabajo social|ts)\\s*(\\d{1,2})\\b"
+  ],
+  "romanos": {
+    "i": 1,
+    "ii": 2,
+    "iii": 3,
+    "iv": 4,
+    "v": 5
+  },
+  "alias_facultad": {
+    "FACSO": "Facultad de Ciencias Sociales"
+  },
+  "objetivos": [
+    {
+      "facultad": "Facultad de Ciencias Sociales",
+      "carrera": "Trabajo Social",
+      "anios": [1, 2, 3, 4, 5]
+    }
+  ]
+}

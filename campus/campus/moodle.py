@@ -76,6 +76,41 @@ class Seccion:
     modulos: tuple[Modulo, ...]
 
 
+@dataclass(frozen=True)
+class Categoria:
+    id: int
+    nombre: str
+    padre: int
+    profundidad: int = 0
+
+
+def _parse_curso(item: dict) -> Curso | None:
+    curso_id = _entero(item.get("id"))
+    if not curso_id:
+        return None
+    return Curso(
+        id=curso_id,
+        shortname=str(item.get("shortname") or ""),
+        fullname=str(item.get("fullname") or item.get("displayname") or ""),
+        visible=_booleano(item.get("visible")),
+        category=_entero(item.get("category")),
+    )
+
+
+def _parse_cursos(datos: object) -> list[Curso]:
+    if isinstance(datos, dict):
+        datos = datos.get("courses")
+    if not isinstance(datos, list):
+        return []
+    cursos: list[Curso] = []
+    for item in datos:
+        if isinstance(item, dict):
+            curso = _parse_curso(item)
+            if curso:
+                cursos.append(curso)
+    return cursos
+
+
 def _entero(valor: object, defecto: int = 0) -> int:
     try:
         return int(valor)  # type: ignore[arg-type]
@@ -118,6 +153,9 @@ class Moodle:
         self.dry_run = dry_run
         self._token: str | None = None
         self._sitio: dict | None = None
+        self._cursos_cache: list[Curso] | None = None
+        self._categorias_cache: list[Categoria] | None = None
+        self._nombres_categoria: dict[int, str] = {}
 
     # ------------------------------------------------------------- sesión
     def _login(self) -> str:
@@ -232,8 +270,14 @@ class Moodle:
             self._sitio = datos
         return self._sitio
 
+    def obtener_credenciales(self) -> Credenciales:
+        """Credenciales para el login web. Uso interno; nunca se imprimen."""
+        return self._cargar()
+
     # ------------------------------------------------------------- lectura
-    def cursos(self) -> list[Curso]:
+    def cursos(self, *, forzar: bool = False) -> list[Curso]:
+        if self._cursos_cache is not None and not forzar:
+            return self._cursos_cache
         sitio = self.sitio()
         userid = _entero(sitio.get("userid"))
         if not userid:
@@ -244,29 +288,72 @@ class Moodle:
         )
         if not isinstance(datos, list):
             raise RespuestaInvalida("el campus no devolvió una lista de cursos")
-        cursos: list[Curso] = []
-        for item in datos:
-            if not isinstance(item, dict):
-                continue
-            curso_id = _entero(item.get("id"))
-            if not curso_id:
-                continue
-            cursos.append(
-                Curso(
-                    id=curso_id,
-                    shortname=str(item.get("shortname") or ""),
-                    fullname=str(item.get("fullname") or item.get("displayname") or ""),
-                    visible=_booleano(item.get("visible")),
-                    category=_entero(item.get("category")),
-                )
-            )
-        return cursos
+        self._cursos_cache = _parse_cursos(datos)
+        return self._cursos_cache
+
+    def esta_inscripto(self, courseid: int, *, forzar: bool = False) -> bool:
+        return any(curso.id == courseid for curso in self.cursos(forzar=forzar))
 
     def curso(self, courseid: int) -> Curso:
+        """Datos del aula por id, aunque el usuario todavía no esté matriculado."""
+        try:
+            datos = self._rest(
+                "core_course_get_courses_by_field",
+                {"field": "id", "value": courseid},
+                curso_id=courseid,
+            )
+            cursos = _parse_cursos(datos)
+            for curso in cursos:
+                if curso.id == courseid:
+                    return curso
+        except (RespuestaInvalida, CursoNoEncontrado):
+            pass
         for curso in self.cursos():
             if curso.id == courseid:
                 return curso
         raise CursoNoEncontrado(courseid)
+
+    def cursos_por_categoria(self, categoryid: int) -> list[Curso]:
+        datos = self._rest(
+            "core_course_get_courses_by_field",
+            {"field": "category", "value": categoryid},
+        )
+        return _parse_cursos(datos)
+
+    def todos_los_cursos(self) -> list[Curso]:
+        """Catálogo visible. `recorrer` lo filtra por política; no procesa todo."""
+        try:
+            datos = self._rest("core_course_get_courses", {})
+        except RespuestaInvalida:
+            return []
+        return _parse_cursos(datos)
+
+    def categorias(self, *, forzar: bool = False) -> list[Categoria]:
+        if self._categorias_cache is not None and not forzar:
+            return self._categorias_cache
+        try:
+            datos = self._rest("core_course_get_categories", {})
+        except RespuestaInvalida:
+            self._categorias_cache = []
+            return []
+        categorias: list[Categoria] = []
+        if isinstance(datos, list):
+            for item in datos:
+                if not isinstance(item, dict):
+                    continue
+                categoria_id = _entero(item.get("id"))
+                if not categoria_id:
+                    continue
+                categorias.append(
+                    Categoria(
+                        id=categoria_id,
+                        nombre=str(item.get("name") or ""),
+                        padre=_entero(item.get("parent")),
+                        profundidad=_entero(item.get("depth")),
+                    )
+                )
+        self._categorias_cache = categorias
+        return categorias
 
     def contenido(self, courseid: int) -> list[Seccion]:
         datos = self._rest(
@@ -319,6 +406,8 @@ class Moodle:
         """Mejor esfuerzo: el nombre de la categoría (facultad). No es crítico."""
         if not category_id:
             return ""
+        if category_id in self._nombres_categoria:
+            return self._nombres_categoria[category_id]
         try:
             datos = self._rest(
                 "core_course_get_categories",
@@ -329,13 +418,18 @@ class Moodle:
                 },
             )
         except RespuestaInvalida:
+            self._nombres_categoria[category_id] = ""
             return ""
         if not isinstance(datos, list) or not datos:
+            self._nombres_categoria[category_id] = ""
             return ""
         primero = datos[0]
         if not isinstance(primero, dict):
+            self._nombres_categoria[category_id] = ""
             return ""
-        return str(primero.get("name") or "").strip()
+        nombre = str(primero.get("name") or "").strip()
+        self._nombres_categoria[category_id] = nombre
+        return nombre
 
 
 def ruta_sesion_por_defecto() -> Path:

@@ -62,7 +62,10 @@ def usuarios_en_keyring() -> list[str]:
     if proc is None or proc.returncode != 0:
         return []
     encontrados: list[str] = []
-    for linea in proc.stdout.splitlines():
+    # `secret-tool search` imprime los atributos en stderr y el secreto en stdout
+    # (verificado con secret-tool de libsecret en Debian). Se leen ambos por si
+    # cambia entre versiones; el secreto nunca se parsea.
+    for linea in (*proc.stderr.splitlines(), *proc.stdout.splitlines()):
         prefijo = "attribute.usuario = "
         if linea.startswith(prefijo):
             usuario = linea[len(prefijo) :].strip()
@@ -77,6 +80,21 @@ def clave_en_keyring(usuario: str) -> str | None:
         return None
     clave = proc.stdout.rstrip("\n")
     return clave or None
+
+
+def clave_matriculacion(courseid: int) -> str | None:
+    """Clave de auto-matriculación del aula, desde entorno o keyring.
+
+    Se usa `servicio=campus-clave`, `usuario=<courseid>`. Nunca se imprime.
+    """
+    identificador = str(int(courseid))
+    especifica = os.environ.get(f"CAMPUS_ENROL_KEY_{identificador}", "")
+    if especifica:
+        return especifica
+    general = os.environ.get("CAMPUS_ENROL_KEY", "")
+    if general:
+        return general
+    return clave_en_keyring(identificador) if _secret_tool() else None
 
 
 def cargar(usuario: str | None = None) -> Credenciales:

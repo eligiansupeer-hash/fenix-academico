@@ -23,8 +23,8 @@ from .errores import CampusError, DescargaFallida
 from .moodle import Curso, Seccion
 from .seguridad import nombre_seguro, url_publica
 
-DOCS = {".pdf", ".docx", ".odt"}
-PALABRAS_PROGRAMA = {"programa", "programas", "syllabus", "programa-analitico"}
+MULTIMEDIA = {".mp4", ".avi", ".mkv", ".mov", ".mp3", ".m4a", ".wav", ".webm"}
+PALABRAS_PROGRAMA = {"programa", "programas", "syllabus"}
 SUFIJO_FUENTE = ".fuente.json"
 
 
@@ -40,10 +40,21 @@ class ArchivoRemoto:
 
 
 @dataclass
+class Planificacion:
+    archivos: list[ArchivoRemoto] = field(default_factory=list)
+    multimedia: list[ArchivoRemoto] = field(default_factory=list)
+    duplicados: list[ArchivoRemoto] = field(default_factory=list)
+    omitidos_programa: int = 0
+
+
+@dataclass
 class Resumen:
     carpeta: Path
     plan: list[ArchivoRemoto] = field(default_factory=list)
     resultados: list[tuple[str, str]] = field(default_factory=list)
+    omitidos_multimedia: int = 0
+    duplicados_plan: int = 0
+    bytes_descargados: int = 0
 
     def contar(self, estado: str) -> int:
         return sum(1 for nombre, _ in self.resultados if nombre == estado)
@@ -57,12 +68,16 @@ class Resumen:
         return self.contar("actualizado")
 
     @property
+    def descargados(self) -> int:
+        return self.nuevos + self.actualizados
+
+    @property
     def sin_cambios(self) -> int:
         return self.contar("sin_cambios")
 
     @property
     def duplicados(self) -> int:
-        return self.contar("duplicado")
+        return self.duplicados_plan + self.contar("duplicado")
 
     @property
     def omitidos(self) -> int:
@@ -72,6 +87,10 @@ class Resumen:
     def fallos(self) -> int:
         return self.contar("error")
 
+    @property
+    def total_mb(self) -> float:
+        return self.bytes_descargados / (1024 * 1024)
+
 
 def _normalizar(texto: str) -> str:
     sin_acentos = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode()
@@ -79,11 +98,30 @@ def _normalizar(texto: str) -> str:
 
 
 def es_programa(nombre: str, filename: str) -> bool:
-    """Heurística sin nombres de materias: palabra programa/syllabus o documento."""
+    """Heurística sin nombres de materias: palabra programa/syllabus.
+
+    La extensión sola no alcanza: un `apunte.pdf` no es un programa. El módulo
+    real "Programa de la asignatura 2026" con `...docx` sí coincide por nombre.
+    Un video nunca cuenta como programa.
+    """
+    if es_multimedia(filename):
+        return False
     palabras = set(_normalizar(f"{nombre} {filename}").split())
-    if palabras & PALABRAS_PROGRAMA:
-        return True
-    return Path(filename).suffix.lower() in DOCS
+    return bool(palabras & PALABRAS_PROGRAMA)
+
+
+def es_multimedia(filename: str, url: str = "") -> bool:
+    sufijo = Path(filename).suffix.lower()
+    if not sufijo:
+        sufijo = Path(urlsplit(url).path).suffix.lower()
+    return sufijo in MULTIMEDIA
+
+
+def _clave_dedupe(filename: str, tamano: int, url: str) -> tuple[str, int | str]:
+    normalizado = _normalizar(Path(filename).name)
+    if tamano > 0:
+        return normalizado, tamano
+    return normalizado, url
 
 
 def _sha256(ruta: Path) -> str:
@@ -137,18 +175,26 @@ class Almacen:
         return Path(os.environ.get("CAMPUS_DESTINO", por_defecto)).expanduser()
 
     # -------------------------------------------------------------- plan
-    def carpeta(self, curso: Curso, facultad: str = "") -> Path:
-        return self.raiz / nombre_seguro(facultad or "campus") / nombre_seguro(curso.nombre)
+    def carpeta(self, curso: Curso, facultad: str = "", carrera: str = "") -> Path:
+        """`<raíz>/<facultad>/<carrera>/<cátedra>`. La raíz no se duplica."""
+        return (
+            self.raiz
+            / nombre_seguro(facultad or "Sin facultad")
+            / nombre_seguro(carrera or "Sin carrera")
+            / nombre_seguro(curso.nombre)
+        )
 
-    def planificar(
+    def preparar(
         self,
         curso: Curso,
         secciones: list[Seccion],
         *,
         solo_programas: bool = False,
-    ) -> list[ArchivoRemoto]:
+        con_videos: bool = False,
+    ) -> Planificacion:
         host_campus = (urlsplit(self.cliente.base_url).hostname or "").lower()
-        plan: list[ArchivoRemoto] = []
+        planificacion = Planificacion()
+        vistos: set[tuple[str, int | str]] = set()
         for seccion in secciones:
             for modulo in seccion.modulos:
                 if modulo.tipo == "url":
@@ -160,20 +206,49 @@ class Almacen:
                     if urlsplit(archivo.url).hostname != host_campus:
                         # Nunca se manda un token a otro host.
                         continue
-                    if solo_programas and not es_programa(archivo.nombre, archivo.filename):
+                    if (
+                        urlsplit(self.cliente.base_url).scheme == "https"
+                        and urlsplit(archivo.url).scheme != "https"
+                    ):
+                        # No se degradea a HTTP una URL con token.
                         continue
-                    plan.append(
-                        ArchivoRemoto(
-                            curso=curso,
-                            seccion=seccion.nombre,
-                            modulo=modulo.tipo,
-                            nombre=archivo.nombre,
-                            filename=archivo.filename,
-                            url=archivo.url,
-                            tamano=archivo.tamano,
-                        )
+                    remoto = ArchivoRemoto(
+                        curso=curso,
+                        seccion=seccion.nombre,
+                        modulo=modulo.tipo,
+                        nombre=archivo.nombre,
+                        filename=archivo.filename,
+                        url=archivo.url,
+                        tamano=archivo.tamano,
                     )
-        return plan
+                    if es_multimedia(archivo.filename, archivo.url) and not con_videos:
+                        planificacion.multimedia.append(remoto)
+                        continue
+                    if solo_programas and not es_programa(archivo.nombre, archivo.filename):
+                        planificacion.omitidos_programa += 1
+                        continue
+                    clave = _clave_dedupe(archivo.filename, archivo.tamano, archivo.url)
+                    if clave in vistos:
+                        planificacion.duplicados.append(remoto)
+                        continue
+                    vistos.add(clave)
+                    planificacion.archivos.append(remoto)
+        return planificacion
+
+    def planificar(
+        self,
+        curso: Curso,
+        secciones: list[Seccion],
+        *,
+        solo_programas: bool = False,
+        con_videos: bool = False,
+    ) -> list[ArchivoRemoto]:
+        return self.preparar(
+            curso,
+            secciones,
+            solo_programas=solo_programas,
+            con_videos=con_videos,
+        ).archivos
 
     # ----------------------------------------------------------- descarga
     def bajar(
@@ -182,19 +257,31 @@ class Almacen:
         secciones: list[Seccion],
         *,
         facultad: str = "",
+        carrera: str = "",
         solo_programas: bool = False,
+        con_videos: bool = False,
         dry_run: bool = False,
     ) -> Resumen:
-        plan = self.planificar(curso, secciones, solo_programas=solo_programas)
-        carpeta = self.carpeta(curso, facultad)
-        resumen = Resumen(carpeta=carpeta, plan=plan)
+        planificacion = self.preparar(
+            curso,
+            secciones,
+            solo_programas=solo_programas,
+            con_videos=con_videos,
+        )
+        carpeta = self.carpeta(curso, facultad, carrera)
+        resumen = Resumen(
+            carpeta=carpeta,
+            plan=planificacion.archivos,
+            omitidos_multimedia=len(planificacion.multimedia),
+            duplicados_plan=len(planificacion.duplicados),
+        )
         if dry_run:
             return resumen
 
         carpeta.mkdir(parents=True, exist_ok=True)
         indice = self._indice(carpeta)
         asignados: dict[str, str] = {}
-        for posicion, remoto in enumerate(plan):
+        for posicion, remoto in enumerate(planificacion.archivos):
             if posicion:
                 self.dormir(self.pausa)
             destino = self._destino(carpeta, remoto, asignados)
@@ -276,6 +363,7 @@ class Almacen:
             resumen.resultados.append(("error", destino.name))
             return
         indice[nuevo_sha] = destino.name
+        resumen.bytes_descargados += max(0, int(descarga.tamano))
         resumen.resultados.append(
             ("actualizado" if actualizado else "nuevo", destino.name)
         )

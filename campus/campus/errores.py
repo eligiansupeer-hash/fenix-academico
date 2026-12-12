@@ -64,3 +64,46 @@ class SesionIlegible(CampusError):
 
     def __init__(self) -> None:
         super().__init__("la sesión guardada no se pudo leer; se volverá a pedir el token")
+
+
+class RutaNoPermitida(CampusError):
+    """Se intentó un POST fuera de la lista blanca (matrícula, login o REST)."""
+
+    def __init__(self, ruta: str = "") -> None:
+        detalle = "solo se permite POST a login, REST y enrol/*"
+        super().__init__(f"ruta no permitida: {detalle}")
+
+
+class MatriculaNoDisponible(CampusError):
+    """El aula no ofrece auto-matriculación y no se fuerza."""
+
+    def __init__(self, detalle: str = "el aula no ofrece auto-matriculación") -> None:
+        super().__init__(f"matrícula no disponible ({detalle}); no se fuerza")
+
+
+class ClaveRequerida(CampusError):
+    """El formulario de auto-matriculación pide clave y no hay una configurada."""
+
+    def __init__(self, courseid: int) -> None:
+        super().__init__(
+            f"el aula {courseid} requiere clave de matriculación "
+            "(clave: oculta; configurala en secret-tool o CAMPUS_ENROL_KEY)"
+        )
+
+
+class MatriculaFallida(CampusError):
+    """Falló la matriculación o la desmatriculación."""
+
+    def __init__(self, accion: str = "matrícula", detalle: str = "detalles ocultos") -> None:
+        super().__init__(f"{accion} fallida ({detalle})")
+
+
+class PoliticaInvalida(CampusError):
+    """`campus/politica.json` falta o no tiene la forma esperada."""
+
+
+class EstadoIlegible(CampusError):
+    """Un archivo de estado 0600 no se pudo leer; no se imprime su contenido."""
+
+    def __init__(self, nombre: str) -> None:
+        super().__init__(f"no se pudo leer {nombre}; revisalo antes de continuar")

@@ -15,18 +15,40 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from http.cookiejar import CookieJar
+from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urljoin
-from urllib.request import Request, urlopen
+from urllib.parse import unquote, urlencode, urljoin, urlsplit
+from urllib.request import HTTPCookieProcessor, Request, build_opener
 
-from .errores import ConfiguracionInvalida, DescargaFallida, ErrorDeRed, RespuestaInvalida
+from .errores import (
+    ConfiguracionInvalida,
+    DescargaFallida,
+    ErrorDeRed,
+    RespuestaInvalida,
+    RutaNoPermitida,
+)
 
 USER_AGENT = "fenix-campus/0.1 (+https://campusvirtual.unsj.edu.ar)"
 MAX_JSON = 8 * 1024 * 1024
+MAX_HTML = 4 * 1024 * 1024
 MAX_ARCHIVO = 1024 * 1024 * 1024
 REINTENTOS_HTTP = 3
+
+# Lista blanca de POST. Descargas y lecturas son GET.
+# Foros, tareas, exámenes, BBB y cualquier otro módulo quedan fuera.
+RUTAS_POST_FIJAS = {
+    "login/index.php",
+    "login/token.php",
+    "webservice/rest/server.php",
+}
+
+
+@dataclass(frozen=True)
+class Pagina:
+    texto: str
+    url: str
 
 
 @dataclass(frozen=True)
@@ -83,11 +105,47 @@ class ClienteHTTP:
         self.timeout = timeout
         self.intentos = max(1, int(intentos))
         self.dormir = dormir
-        self._transporte = transporte or (lambda req, timeout: urlopen(req, timeout=timeout))
+        self._cookies = CookieJar()
+        self._opener = build_opener(HTTPCookieProcessor(self._cookies))
+        self._transporte = transporte or (
+            lambda req, timeout: self._opener.open(req, timeout=timeout)
+        )
 
     # ------------------------------------------------------------------ HTTP
     def _url(self, ruta: str) -> str:
         return urljoin(self.base_url + "/", ruta.lstrip("/"))
+
+    @staticmethod
+    def _ruta_relativa(ruta: str) -> str:
+        """Normaliza y rechaza URLs absolutas o traversal."""
+        partes = urlsplit(ruta)
+        if partes.scheme or partes.netloc:
+            raise RutaNoPermitida(ruta)
+        texto = unquote(partes.path)
+        if "\\" in texto:
+            raise RutaNoPermitida(ruta)
+        normal = PurePosixPath(texto).as_posix()
+        if normal.startswith("/"):
+            normal = normal.lstrip("/")
+        if normal == ".." or normal.startswith("../") or "/../" in f"/{normal}/":
+            raise RutaNoPermitida(ruta)
+        return normal
+
+    @staticmethod
+    def _con_query(ruta: str, normal: str) -> str:
+        query = urlsplit(ruta).query
+        return f"{normal}?{query}" if query else normal
+
+    @classmethod
+    def _validar_ruta_post(cls, ruta: str) -> str:
+        normal = cls._ruta_relativa(ruta)
+        if normal in RUTAS_POST_FIJAS or normal.startswith("enrol/"):
+            return cls._con_query(ruta, normal)
+        raise RutaNoPermitida(ruta)
+
+    @classmethod
+    def _validar_ruta_get(cls, ruta: str) -> str:
+        return cls._con_query(ruta, cls._ruta_relativa(ruta))
 
     def _abrir(self, request: Request):
         ultimo: Exception | None = None
@@ -128,8 +186,18 @@ class ClienteHTTP:
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise RespuestaInvalida("el campus no devolvió JSON válido") from None
 
+    def _leer_texto(self, respuesta) -> str:
+        try:
+            cuerpo = respuesta.read(MAX_HTML + 1)
+        except OSError:
+            raise RespuestaInvalida("no se pudo leer la página del campus") from None
+        if len(cuerpo) > MAX_HTML:
+            raise RespuestaInvalida("la página del campus es demasiado grande")
+        return cuerpo.decode("utf-8", errors="replace")
+
     def post_form_json(self, ruta: str, datos: dict[str, object]) -> object:
         """POST de formulario que devuelve JSON. Nunca loguea `datos`."""
+        ruta = self._validar_ruta_post(ruta)
         cuerpo = urlencode({clave: str(valor) for clave, valor in datos.items()}).encode()
         request = Request(
             self._url(ruta),
@@ -148,6 +216,53 @@ class ClienteHTTP:
             cerrar = getattr(respuesta, "close", None)
             if callable(cerrar):
                 cerrar()
+
+    def get_text(self, ruta: str) -> Pagina:
+        """GET de una página del campus (solo ruta relativa)."""
+        ruta = self._validar_ruta_get(ruta)
+        request = Request(
+            self._url(ruta),
+            method="GET",
+            headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"},
+        )
+        respuesta = self._abrir(request)
+        try:
+            texto = self._leer_texto(respuesta)
+            final = str(getattr(respuesta, "geturl", lambda: self._url(ruta))())
+        finally:
+            cerrar = getattr(respuesta, "close", None)
+            if callable(cerrar):
+                cerrar()
+        return Pagina(texto=texto, url=final)
+
+    def post_form_html(self, ruta: str, datos: dict[str, object]) -> Pagina:
+        """POST de formulario HTML, solo a rutas de la lista blanca.
+
+        Se usa para login web, auto-matriculación y desmatriculación. Nunca
+        acepta `mod/forum`, `mod/quiz` ni `mod/bigbluebuttonbn`.
+        """
+        ruta = self._validar_ruta_post(ruta)
+        cuerpo = urlencode({clave: str(valor) for clave, valor in datos.items()}).encode()
+        request = Request(
+            self._url(ruta),
+            data=cuerpo,
+            method="POST",
+            headers={
+                "User-Agent": USER_AGENT,
+                "Accept": "text/html,application/xhtml+xml",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+        )
+        respuesta = self._abrir(request)
+        try:
+            texto = self._leer_texto(respuesta)
+            final = str(getattr(respuesta, "geturl", lambda: self._url(ruta))())
+        finally:
+            cerrar = getattr(respuesta, "close", None)
+            if callable(cerrar):
+                cerrar()
+        return Pagina(texto=texto, url=final)
+
 
     def descargar(
         self,

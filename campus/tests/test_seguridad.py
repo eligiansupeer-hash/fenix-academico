@@ -49,7 +49,9 @@ def test_credenciales_no_se_imprimen_en_ningun_verbo(tmp_path, capsys):
     assert "token=" not in salida_total
 
 
-def test_archivos_descargados_no_contienen_credenciales(tmp_path, capsys):
+def test_archivos_descargados_no_contienen_credenciales(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("CAMPUS_MATRICULAS", str(tmp_path / "matriculas.json"))
+    monkeypatch.setenv("CAMPUS_AULAS", str(tmp_path / "aulas.json"))
     cliente = ClienteFalso()
     ruta_sesion = tmp_path / "sesion.json"
     destino = tmp_path / "destino"
@@ -76,3 +78,27 @@ def test_repr_de_credenciales_oculto():
     assert "ocult" in texto
     assert CLAVE_CENTINELA not in texto
     assert USUARIO_CENTINELA not in texto
+
+
+def test_credenciales_no_aparecen_en_matricula(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("CAMPUS_MATRICULAS", str(tmp_path / "matriculas.json"))
+    monkeypatch.setenv("CAMPUS_AULAS", str(tmp_path / "aulas.json"))
+    cliente = ClienteFalso()
+    cliente.inscriptos = set()
+
+    def fabrica(args):
+        return crear_moodle(cliente, tmp_path / "sesion.json", dry_run=args.dry_run)
+
+    salida = ""
+    for orden in (
+        ["inscribir", "101"],
+        ["registrar"],
+        ["pendientes"],
+        ["desinscribir", "101"],
+    ):
+        main(orden, fabrica=fabrica)
+        capturado = capsys.readouterr()
+        salida += capturado.out + capturado.err
+    for secreto in (CLAVE_CENTINELA, USUARIO_CENTINELA, TOKEN_CENTINELA):
+        assert secreto not in salida
+    assert "sesskey" not in salida.lower()

@@ -48,7 +48,7 @@ def test_bajar_es_idempotente_por_hash_y_etag(tmp_path):
     assert primera.fallos == 0
     assert len(cliente.cuerpos) == 5
 
-    carpeta = raiz / "Facultad de Ciencias Sociales" / "Programación I"
+    carpeta = raiz / "Facultad de Ciencias Sociales" / "Sin carrera" / "Programación I"
     archivo = carpeta / "programa_analitico.pdf"
     antes = archivo.stat().st_mtime_ns
     fuente = json.loads(
@@ -85,7 +85,7 @@ def test_contenido_distinto_respalda_bak_y_actualiza_fuente(tmp_path):
 
     assert resumen.actualizados == 1
     assert resumen.sin_cambios == 4
-    carpeta = raiz / "FACSO" / "Programación I"
+    carpeta = raiz / "FACSO" / "Sin carrera" / "Programación I"
     archivo = carpeta / "programa_analitico.pdf"
     assert archivo.read_bytes() == b"programa version 2027"
     respaldos = sorted(carpeta.glob("programa_analitico.pdf.bak_*"))
@@ -121,7 +121,7 @@ def test_dry_run_no_escribe_nada(tmp_path, capsys):
     assert "[dry-run] no se escribió nada" in salida.out
 
 
-def test_solo_programas_por_nombre_y_extension(tmp_path):
+def test_solo_programas_por_palabra_no_por_extension(tmp_path):
     cliente = ClienteFalso()
     almacen = _almacen(cliente, tmp_path / "destino")
     curso = Curso(id=101, shortname="x", fullname="Curso", visible=True)
@@ -178,7 +178,7 @@ def test_solo_programas_por_nombre_y_extension(tmp_path):
         )
     ]
     plan = almacen.planificar(curso, secciones, solo_programas=True)
-    assert [remoto.filename for remoto in plan] == ["guia.txt", "teoria.pdf"]
+    assert [remoto.filename for remoto in plan] == ["guia.txt"]
 
 
 def test_pausa_entre_descargas(tmp_path):
@@ -198,3 +198,150 @@ def test_bajar_curso_inexistente_sale_limpio(tmp_path, capsys):
     assert codigo == 1
     assert "curso no encontrado: 999" in salida.err
     assert "Traceback" not in salida.out + salida.err
+
+
+def test_carpeta_no_duplica_la_raiz(tmp_path):
+    cliente, curso, _secciones = _curso_y_secciones(tmp_path)
+    almacen = _almacen(cliente, tmp_path / "Desktop" / "campus")
+    esperada = (
+        tmp_path
+        / "Desktop"
+        / "campus"
+        / "Facultad de Ciencias Sociales"
+        / "Trabajo Social"
+        / "Programación I"
+    )
+    assert almacen.carpeta(curso, "Facultad de Ciencias Sociales", "Trabajo Social") == esperada
+
+
+def _seccion(archivos, nombre="Módulo"):
+    return [
+        Seccion(
+            numero=0,
+            nombre="Sección 1",
+            modulos=(Modulo(tipo="resource", nombre=nombre, archivos=tuple(archivos)),),
+        )
+    ]
+
+
+def test_multimedia_excluida_por_defecto_y_con_videos_la_incluye(tmp_path):
+    cliente = ClienteFalso()
+    almacen = _almacen(cliente, tmp_path / "destino")
+    curso = Curso(id=101, shortname="x", fullname="Curso", visible=True)
+    secciones = _seccion(
+        [
+            Archivo(
+                nombre="Mercado 1 parte",
+                filename="Mercado 1 parte.mp4",
+                url=cliente.base_url + "/video.mp4",
+                tamano=10,
+            ),
+            Archivo(
+                nombre="Programa",
+                filename="programa.pdf",
+                url=cliente.base_url + "/programa.pdf",
+                tamano=20,
+            ),
+        ]
+    )
+    plan = almacen.preparar(curso, secciones)
+    assert [remoto.filename for remoto in plan.archivos] == ["programa.pdf"]
+    assert len(plan.multimedia) == 1
+
+    resumen = almacen.bajar(curso, secciones, dry_run=True)
+    assert resumen.omitidos_multimedia == 1
+    assert resumen.descargados == 0
+
+    con_videos = almacen.preparar(curso, secciones, con_videos=True)
+    assert [remoto.filename for remoto in con_videos.archivos] == [
+        "Mercado 1 parte.mp4",
+        "programa.pdf",
+    ]
+
+
+def test_dedupe_por_nombre_y_tamano_en_plan(tmp_path):
+    cliente = ClienteFalso()
+    almacen = _almacen(cliente, tmp_path / "destino")
+    curso = Curso(id=101, shortname="x", fullname="Curso", visible=True)
+    secciones = _seccion(
+        [
+            Archivo(
+                nombre="Obra",
+                filename="obra.pdf",
+                url=cliente.base_url + "/folder/obra.pdf",
+                tamano=1234,
+            ),
+            Archivo(
+                nombre="Obra (recurso)",
+                filename="Obra.pdf",
+                url=cliente.base_url + "/resource/obra.pdf",
+                tamano=1234,
+            ),
+        ]
+    )
+    plan = almacen.preparar(curso, secciones)
+    assert len(plan.archivos) == 1
+    assert len(plan.duplicados) == 1
+    resumen = almacen.bajar(curso, secciones, dry_run=True)
+    assert resumen.duplicados == 1
+
+
+def test_dedupe_por_sha256_en_descarga(tmp_path):
+    cliente = ClienteFalso()
+    almacen = _almacen(cliente, tmp_path / "destino")
+    curso = Curso(id=101, shortname="x", fullname="Curso", visible=True)
+    url_a = cliente.base_url + "/a/obra.pdf"
+    url_b = cliente.base_url + "/b/copia.pdf"
+    datos = b"la misma obra"
+    cliente.archivos[url_a] = (datos, '"etag-a"')
+    cliente.archivos[url_b] = (datos, '"etag-b"')
+    secciones = _seccion(
+        [
+            Archivo(nombre="Obra", filename="obra.pdf", url=url_a, tamano=len(datos)),
+            Archivo(nombre="Copia", filename="copia.pdf", url=url_b, tamano=len(datos)),
+        ]
+    )
+    resumen = almacen.bajar(curso, secciones, facultad="F", carrera="C")
+    assert resumen.nuevos == 1
+    assert resumen.duplicados == 1
+    assert resumen.descargados == 1
+
+
+def test_solo_programas_con_caso_real_2041(tmp_path):
+    cliente = ClienteFalso()
+    almacen = _almacen(cliente, tmp_path / "destino")
+    curso = Curso(
+        id=2041,
+        shortname="eco-pol-2026",
+        fullname="Economia Politica - Lic. en Trabajo Social - FACSO",
+        visible=True,
+        category=7,
+    )
+    secciones = _seccion(
+        [
+            Archivo(
+                nombre="Mercado 1 parte",
+                filename="Mercado 1 parte.mp4",
+                url=cliente.base_url + "/mod/resource/1/mp4",
+                tamano=100,
+            ),
+            Archivo(
+                nombre="Programa de la asignatura 2026",
+                filename="Planificacion Economia Politica 2026.docx",
+                url=cliente.base_url + "/mod/resource/2/docx",
+                tamano=200,
+            ),
+            Archivo(
+                nombre="Bibliografía",
+                filename="apunte.pdf",
+                url=cliente.base_url + "/mod/folder/3/pdf",
+                tamano=300,
+            ),
+        ]
+    )
+    plan = almacen.preparar(curso, secciones, solo_programas=True)
+    assert [remoto.filename for remoto in plan.archivos] == [
+        "Planificacion Economia Politica 2026.docx"
+    ]
+    assert len(plan.multimedia) == 1
+    assert plan.omitidos_programa == 1
