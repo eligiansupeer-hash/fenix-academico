@@ -1742,17 +1742,6 @@ class Verificador(tk.Tk):
             f"listo · {len(self.filas_unidades)} unidades · {len(self.filas_puntos)} puntos"
         )
 
-    @staticmethod
-    def _escribir_editor(editor: tk.Text, texto: str) -> None:
-        estado_previo = editor.cget("state")
-        if estado_previo == "disabled":
-            editor.configure(state="normal")
-        editor.delete("1.0", "end")
-        if texto:
-            editor.insert("1.0", texto)
-        if estado_previo == "disabled":
-            editor.configure(state="disabled")
-
     def _bloque(self, titulo: str) -> None:
         tk.Label(
             self._contenedor_actual or self.lienzo,
@@ -3567,6 +3556,9 @@ class Verificador(tk.Tk):
         self._codigo_indice = -1
         self._lente_hallazgos = []
         self._lente_lista = None
+        self._banda_codigo = None
+        self._banda_codigo_label = None
+        self._banda_codigo_boton = None
         self.var_lente_resumen.set("")
 
     def _base_codigo(self) -> Path:
@@ -3578,6 +3570,30 @@ class Verificador(tk.Tk):
         if self._parser_src is not None:
             return [self._parser_src.name]
         return modulos_engine()
+
+    def _actualizar_banda_codigo(self, ruta: Path) -> None:
+        datos = self._datos_parser_guardados()
+        estado, mensaje = estado_banda_archivo(
+            datos.get("parser_version"),
+            datos.get("parser_hash"),
+            PARSER_VERSION,
+            PARSER_HASH,
+            ruta,
+            RUTA_PARSER,
+        )
+        colores = {
+            "verde": ("#e6f4ea", "#1e5b3a"),
+            "rojo": ("#fdecea", "#8a1f1f"),
+            "ambar": ("#fff4e0", "#7a5a1f"),
+            "ajeno": ("#fdecea", "#8a1f1f"),
+        }
+        fondo, tinta = colores[estado]
+        self._banda_codigo.configure(bg=fondo)
+        self._banda_codigo_label.configure(text=mensaje, bg=fondo, fg=tinta)
+        if estado in ("rojo", "ambar"):
+            self._banda_codigo_boton.pack(side="right", padx=(8, 0))
+        else:
+            self._banda_codigo_boton.pack_forget()
 
     def _texto_documento(self) -> str:
         try:
@@ -3735,6 +3751,7 @@ class Verificador(tk.Tk):
         except OSError:
             return
         self._codigo_modulo = nombre
+        self._actualizar_banda_codigo(ruta)
         codigo = self._codigo_texto
         lineas = self._codigo_lineas
         if codigo is None or lineas is None:

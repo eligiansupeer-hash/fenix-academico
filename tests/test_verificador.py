@@ -20,6 +20,7 @@ from verificador import (  # noqa: E402
     construir_salida,
     contadores,
     debe_scrollear_canvas,
+    estado_banda_archivo,
     estado_banda_codigo,
     estado_verificacion,
     etiqueta_encabezado,
@@ -649,6 +650,26 @@ def test_banda_codigo_verde_roja_y_ambar():
     assert "no registró el hash" in mensaje
     estado, _mensaje = estado_banda_codigo(None, None, "v1", "abc")
     assert estado == "ambar"
+
+
+def test_banda_archivo_ajeno_no_dice_verificado(tmp_path):
+    duena = tmp_path / "parse.py"
+    duena.write_text("", encoding="utf-8")
+    copia = tmp_path / "prueba_hardcode.py"
+    copia.write_text("", encoding="utf-8")
+
+    estado, mensaje = estado_banda_archivo(
+        "v1", "abc", "v1", "abc", copia, duena
+    )
+    assert estado == "ajeno"
+    assert "prueba_hardcode.py" in mensaje
+    assert "parse.py" in mensaje
+    assert "verificado" not in mensaje
+
+    estado, _mensaje = estado_banda_archivo(
+        "v1", "abc", "v1", "abc", duena, duena
+    )
+    assert estado == "verde"
 
 
 def test_modulos_engine_se_lista_sin_rutas_absolutas():
