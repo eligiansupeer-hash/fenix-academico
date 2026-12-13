@@ -1744,6 +1744,633 @@ def tipo_por_etiqueta(etiqueta: str) -> str:
     return "unidad"
 
 
+# --------------------------------------------------- plantilla de verdad humana
+# La plantilla reemplaza la auditoría tarjeta por tarjeta: la usuaria la llena
+# una vez por documento (ella hace de parser) y después cada versión del parser
+# se compara contra esa plantilla. Todo lo de este bloque es puro y sin Tk.
+MODOS = ("Plantilla", "Auditoría", "Tarjetas")
+
+TIPOS_TARJETA = ("unidad", "punto", "subpunto", "cita")
+# Mismos vocabularios que ``engine/fenix_engine/verdad.py``; la UI los muestra
+# con tilde y al guardar se traducen a la forma sin tilde del esquema.
+TIPOS_UNIDAD = ("unidad", "bolilla", "eje", "núcleo", "bloque", "capítulo", "otro")
+CATEGORIAS_CITA = (
+    "obligatoria",
+    "complementaria",
+    "específica",
+    "ampliatoria",
+    "especial",
+    "general",
+)
+_UNIDAD_VERDAD = {
+    "unidad": "unidad",
+    "bolilla": "bolilla",
+    "eje": "eje",
+    "núcleo": "nucleo",
+    "bloque": "bloque",
+    "capítulo": "capitulo",
+    "otro": "otro",
+}
+_CATEGORIA_VERDAD = {
+    "obligatoria": "obligatoria",
+    "complementaria": "complementaria",
+    "específica": "especifica",
+    "ampliatoria": "ampliatoria",
+    "especial": "especial",
+    "general": "general",
+}
+_UNIDAD_UI = {valor: clave for clave, valor in _UNIDAD_VERDAD.items()}
+_CATEGORIA_UI = {valor: clave for clave, valor in _CATEGORIA_VERDAD.items()}
+CAMPOS_METADATOS = (
+    ("tipo_documento", "tipo de documento"),
+    ("institucion", "institución"),
+    ("facultad", "facultad"),
+    ("carrera", "carrera"),
+    ("catedra", "cátedra"),
+    ("anio", "año"),
+    ("vigencia", "vigencia"),
+    ("regimen", "régimen"),
+    ("carga_horaria", "carga horaria"),
+    ("equipo", "equipo"),
+)
+FORMATOS_UNIDAD = TIPOS_UNIDAD
+
+
+def ruta_verdad(proyecto: str) -> Path:
+    """``<proyecto>/verdad/verdad.json``: la plantilla humana del documento."""
+    return fenix_home() / fenix_slug(proyecto) / "verdad" / "verdad.json"
+
+
+def resumen_metadatos(metadatos: dict | None) -> str:
+    """Lo esencial para leer el encabezado cerrado: institución · carrera · año."""
+    datos = metadatos or {}
+    partes = [
+        _texto_limpio(datos.get(clave))
+        for clave in ("institucion", "carrera", "anio")
+    ]
+    partes = [parte for parte in partes if parte]
+    if not partes:
+        for clave, _etiqueta in CAMPOS_METADATOS:
+            valor = _texto_limpio(datos.get(clave))
+            if valor:
+                partes.append(valor)
+                break
+    return " · ".join(partes)
+
+
+def contar_metadatos(metadatos: dict | None) -> tuple[int, int]:
+    """(campos con texto, campos totales) para el contador del encabezado."""
+    datos = metadatos or {}
+    llenos = sum(
+        1
+        for clave, _etiqueta in CAMPOS_METADATOS
+        if _texto_limpio(datos.get(clave))
+    )
+    return llenos, len(CAMPOS_METADATOS)
+
+
+def titulo_metadatos(metadatos: dict | None, abierto: bool) -> str:
+    """Encabezado de una línea: flecha, contador y resumen de lo ya cargado."""
+    llenos, total = contar_metadatos(metadatos)
+    flecha = "▾" if abierto else "▸"
+    texto = f"Metadatos de la cátedra {flecha} ({llenos}/{total})"
+    resumen = resumen_metadatos(metadatos)
+    if resumen:
+        texto += f" · {resumen}"
+    return texto
+
+
+def cargar_modulo_verdad():
+    """Importa ``fenix_engine.verdad`` si existe; None mientras no esté.
+
+    Se importa de forma perezosa a propósito: la consola tiene que abrir y
+    mostrar «módulo no disponible» aunque el otro agente todavía no lo haya
+    escrito.
+    """
+    try:
+        from fenix_engine import verdad as modulo
+    except Exception:  # noqa: BLE001 - módulo ausente o a medio escribir
+        return None
+    return modulo
+
+
+def ruta_original(documento: Path | None, proyecto: str) -> Path | None:
+    """Archivo real del documento: primero la copia de ``raw/``, si no el origen."""
+    if documento is None:
+        return None
+    raiz = fenix_home() / fenix_slug(proyecto)
+    candidatos = (
+        raiz / "raw" / documento.name,
+        raiz / "raw" / f"{documento.stem}.pdf",
+    )
+    for candidato in candidatos:
+        if candidato.is_file():
+            return candidato
+    if documento.is_file():
+        return documento
+    return None
+
+
+def nueva_tarjeta(
+    tipo: str, ident: int, texto: str = "", categoria: str = ""
+) -> dict:
+    """Tarjeta de la plantilla. ``ident`` la identifica en la UI y en los tests."""
+    return {"ident": ident, "tipo": tipo, "texto": texto, "categoria": categoria}
+
+
+def destino_tarjeta(tarjetas: list[dict], tipo: str) -> str | None:
+    """Dónde cae una tarjeta nueva según lo ya insertado.
+
+    Devuelve ``raiz``, ``unidad``, ``punto``, ``subpunto``, ``general`` o
+    ``None`` cuando todavía falta el contenedor (un punto sin unidad).
+    """
+    if tipo == "unidad":
+        return "raiz"
+    if tipo == "punto":
+        return "unidad" if any(t.get("tipo") == "unidad" for t in tarjetas) else None
+    if tipo == "subpunto":
+        return "punto" if any(t.get("tipo") == "punto" for t in tarjetas) else None
+    if tipo == "cita":
+        for tarjeta in reversed(tarjetas):
+            if tarjeta.get("tipo") in ("subpunto", "punto"):
+                return str(tarjeta.get("tipo"))
+        return "general"
+    return None
+
+
+def armar_arbol(tarjetas: list[dict]) -> dict:
+    """Arma unidad → punto → subpunto → cita respetando el orden de inserción.
+
+    Cada nodo conserva la referencia a su tarjeta para poder mostrar sangría y
+    guardar el texto sin duplicarlo.
+    """
+    arbol: dict = {"unidades": [], "citas_generales": [], "sin_ubicar": []}
+    unidad: dict | None = None
+    punto: dict | None = None
+    subpunto: dict | None = None
+    for tarjeta in tarjetas:
+        tipo = tarjeta.get("tipo")
+        if tipo == "unidad":
+            unidad = {"tarjeta": tarjeta, "puntos": []}
+            arbol["unidades"].append(unidad)
+            punto = None
+            subpunto = None
+        elif tipo == "punto":
+            if unidad is None:
+                arbol["sin_ubicar"].append(tarjeta)
+                punto = None
+                subpunto = None
+                continue
+            punto = {"tarjeta": tarjeta, "subpuntos": [], "citas": []}
+            unidad["puntos"].append(punto)
+            subpunto = None
+        elif tipo == "subpunto":
+            if punto is None:
+                arbol["sin_ubicar"].append(tarjeta)
+                subpunto = None
+                continue
+            subpunto = {"tarjeta": tarjeta, "citas": []}
+            punto["subpuntos"].append(subpunto)
+        elif tipo == "cita":
+            contenedor = subpunto if subpunto is not None else punto
+            if contenedor is None:
+                arbol["citas_generales"].append(tarjeta)
+            else:
+                contenedor["citas"].append(tarjeta)
+    return arbol
+
+
+def profundidad_tarjetas(arbol: dict) -> dict[int, int]:
+    """Sangría de cada tarjeta: 0 unidad, 1 punto, 2 subpunto/cita, 3 cita."""
+    profundidad: dict[int, int] = {}
+    for unidad in arbol.get("unidades") or []:
+        profundidad[_ident(unidad)] = 0
+        for punto in unidad.get("puntos") or []:
+            profundidad[_ident(punto)] = 1
+            for subpunto in punto.get("subpuntos") or []:
+                profundidad[_ident(subpunto)] = 2
+                for cita in subpunto.get("citas") or []:
+                    profundidad[_ident(cita)] = 3
+            for cita in punto.get("citas") or []:
+                profundidad[_ident(cita)] = 2
+    for cita in arbol.get("citas_generales") or []:
+        profundidad[_ident(cita)] = 0
+    for tarjeta in arbol.get("sin_ubicar") or []:
+        profundidad[_ident(tarjeta)] = 0
+    return profundidad
+
+
+def _ident(nodo: dict) -> int:
+    tarjeta = nodo.get("tarjeta", nodo)
+    try:
+        return int(tarjeta.get("ident", 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _texto_limpio(valor: object) -> str:
+    if valor is None:
+        return ""
+    return str(valor).strip()
+
+
+def aplanar_arbol(arbol: dict) -> list[dict]:
+    """Lista plana de lo esperado: la forma fácil de comparar contra el parser."""
+    esperado: list[dict] = []
+
+    def agregar(tipo: str, ruta: str, texto: str, categoria: str = "") -> None:
+        esperado.append(
+            {"tipo": tipo, "ruta": ruta, "texto": texto, "categoria": categoria}
+        )
+
+    for indice, unidad in enumerate(arbol.get("unidades") or [], 1):
+        tarjeta = unidad["tarjeta"]
+        ruta = str(indice)
+        agregar(
+            "unidad",
+            ruta,
+            _texto_limpio(tarjeta.get("texto")),
+            _texto_limpio(tarjeta.get("categoria")) or "unidad",
+        )
+        for pos, punto in enumerate(unidad.get("puntos") or [], 1):
+            ruta_punto = f"{ruta}.{pos}"
+            agregar("punto", ruta_punto, _texto_limpio(punto["tarjeta"].get("texto")))
+            for pos_sub, subpunto in enumerate(punto.get("subpuntos") or [], 1):
+                ruta_sub = f"{ruta_punto}.{pos_sub}"
+                agregar(
+                    "subpunto", ruta_sub, _texto_limpio(subpunto["tarjeta"].get("texto"))
+                )
+                for cita in subpunto.get("citas") or []:
+                    agregar(
+                        "cita",
+                        ruta_sub,
+                        _texto_limpio(cita.get("texto")),
+                        _texto_limpio(cita.get("categoria")),
+                    )
+            for cita in punto.get("citas") or []:
+                agregar(
+                    "cita",
+                    ruta_punto,
+                    _texto_limpio(cita.get("texto")),
+                    _texto_limpio(cita.get("categoria")),
+                )
+    for cita in arbol.get("citas_generales") or []:
+        agregar(
+            "cita",
+            "general",
+            _texto_limpio(cita.get("texto")),
+            _texto_limpio(cita.get("categoria")),
+        )
+    return esperado
+
+
+def validar_tarjetas(tarjetas: list[dict]) -> list[str]:
+    """Errores que impiden guardar. ``verdad.validar`` corre después, encima."""
+    if not tarjetas:
+        return ["la plantilla está vacía: empezá con «+ Unidad»"]
+    errores: list[str] = []
+    arbol = armar_arbol(tarjetas)
+    if not arbol["unidades"]:
+        errores.append("no hay ninguna unidad: empezá con «+ Unidad»")
+    for tarjeta in tarjetas:
+        tipo = tarjeta.get("tipo")
+        ident = tarjeta.get("ident")
+        if tipo not in TIPOS_TARJETA:
+            errores.append(f"tarjeta {ident}: tipo desconocido «{tipo}»")
+            continue
+        if not _texto_limpio(tarjeta.get("texto")):
+            errores.append(f"tarjeta {ident} ({tipo}): sin texto")
+        if tipo == "unidad" and _texto_limpio(tarjeta.get("categoria")) not in TIPOS_UNIDAD:
+            errores.append(f"tarjeta {ident}: tipo de unidad desconocido")
+        if tipo == "cita" and _texto_limpio(tarjeta.get("categoria")) not in CATEGORIAS_CITA:
+            errores.append(f"tarjeta {ident}: categoría de cita desconocida")
+    for tarjeta in arbol["sin_ubicar"]:
+        padre = "unidad" if tarjeta.get("tipo") == "punto" else "punto"
+        errores.append(
+            f"tarjeta {tarjeta.get('ident')} ({tarjeta.get('tipo')}): "
+            f"no tiene {padre} que la contenga"
+        )
+    return errores
+
+
+def _cita_json(tarjeta: dict) -> dict:
+    return {
+        "texto": _texto_limpio(tarjeta.get("texto")),
+        "categoria": _CATEGORIA_VERDAD.get(
+            _texto_limpio(tarjeta.get("categoria")), "obligatoria"
+        ),
+        "paginas": "",
+    }
+
+
+def construir_verdad(
+    tarjetas: list[dict],
+    *,
+    metadatos: dict | None = None,
+    formato: str | dict | None = None,
+    documento: str = "",
+    proyecto: str = "",
+    base: dict | None = None,
+) -> dict:
+    """Plantilla en el esquema de ``engine/fenix_engine/verdad.py``.
+
+    Lleva el árbol editable (``unidades`` → ``puntos`` → ``subpuntos`` con sus
+    ``citas``) y además ``esperado``: la misma información aplanada con rutas
+    (``1``, ``1.2``, ``1.2.1``), cómoda para revisar a ojo. El módulo de
+    verdad ignora ``esperado``: compara el árbol.
+    """
+    arbol = armar_arbol(tarjetas)
+    verdad: dict = dict(base) if isinstance(base, dict) else {}
+    verdad["esquema"] = verdad.get("esquema") or 1
+    verdad["documento"] = documento
+    verdad["proyecto"] = proyecto
+    verdad["metadatos"] = {
+        clave: _texto_limpio((metadatos or {}).get(clave))
+        for clave, _etiqueta in CAMPOS_METADATOS
+    }
+    if isinstance(formato, dict):
+        formato = formato.get("unidad")
+    verdad["formato"] = _texto_limpio(formato) or "unidad"
+    verdad["unidades"] = [
+        {
+            "tipo": _UNIDAD_VERDAD.get(
+                _texto_limpio(unidad["tarjeta"].get("categoria")), "unidad"
+            ),
+            "titulo": _texto_limpio(unidad["tarjeta"].get("texto")),
+            "citas": [
+                _cita_json(cita) for cita in unidad.get("citas") or []
+            ],
+            "puntos": [
+                {
+                    "titulo": _texto_limpio(punto["tarjeta"].get("texto")),
+                    "citas": [_cita_json(c) for c in punto.get("citas") or []],
+                    "subpuntos": [
+                        {
+                            "titulo": _texto_limpio(subpunto["tarjeta"].get("texto")),
+                            "citas": [
+                                _cita_json(c) for c in subpunto.get("citas") or []
+                            ],
+                        }
+                        for subpunto in punto.get("subpuntos") or []
+                    ],
+                }
+                for punto in unidad.get("puntos") or []
+            ],
+        }
+        for unidad in arbol["unidades"]
+    ]
+    verdad["citas_generales"] = [
+        _cita_json(cita) for cita in arbol["citas_generales"]
+    ]
+    verdad.setdefault(
+        "provenance", {"fecha": "", "autor": "", "nota": ""}
+    )
+    verdad["esperado"] = aplanar_arbol(arbol)
+    return verdad
+
+
+def tarjetas_desde_verdad(
+    verdad: dict | None,
+) -> tuple[list[dict], dict, dict]:
+    """Inversa de ``construir_verdad``: devuelve tarjetas, metadatos y formato."""
+    datos = verdad if isinstance(verdad, dict) else {}
+    metadatos = {
+        clave: _texto_limpio((datos.get("metadatos") or {}).get(clave))
+        for clave, _etiqueta in CAMPOS_METADATOS
+    }
+    formato_dato = datos.get("formato")
+    if isinstance(formato_dato, dict):
+        formato_dato = formato_dato.get("unidad")
+    formato = {
+        "unidad": _UNIDAD_UI.get(_texto_limpio(formato_dato), FORMATOS_UNIDAD[0])
+    }
+
+    def texto_de(nodo: dict) -> str:
+        return _texto_limpio(nodo.get("titulo") or nodo.get("texto"))
+
+    def categoria_de(cita: dict) -> str:
+        return _CATEGORIA_UI.get(
+            _texto_limpio(cita.get("categoria")), CATEGORIAS_CITA[0]
+        )
+
+    tarjetas: list[dict] = []
+
+    def agregar(tipo: str, texto: object, categoria: object = "") -> None:
+        tarjetas.append(
+            nueva_tarjeta(
+                tipo, len(tarjetas) + 1, _texto_limpio(texto), _texto_limpio(categoria)
+            )
+        )
+
+    unidades = datos.get("unidades")
+    if isinstance(unidades, list) and unidades:
+        for unidad in unidades:
+            if not isinstance(unidad, dict):
+                continue
+            agregar(
+                "unidad",
+                texto_de(unidad),
+                _UNIDAD_UI.get(
+                    _texto_limpio(unidad.get("tipo")), FORMATOS_UNIDAD[0]
+                ),
+            )
+            for cita in unidad.get("citas") or []:
+                if isinstance(cita, dict):
+                    agregar("cita", cita.get("texto"), categoria_de(cita))
+            for punto in unidad.get("puntos") or []:
+                if not isinstance(punto, dict):
+                    continue
+                agregar("punto", texto_de(punto))
+                for cita in punto.get("citas") or []:
+                    if isinstance(cita, dict):
+                        agregar("cita", cita.get("texto"), categoria_de(cita))
+                for subpunto in punto.get("subpuntos") or []:
+                    if not isinstance(subpunto, dict):
+                        continue
+                    agregar("subpunto", texto_de(subpunto))
+                    for cita in subpunto.get("citas") or []:
+                        if isinstance(cita, dict):
+                            agregar("cita", cita.get("texto"), categoria_de(cita))
+        for cita in datos.get("citas_generales") or []:
+            if isinstance(cita, dict):
+                agregar("cita", cita.get("texto"), categoria_de(cita))
+        return tarjetas, metadatos, formato
+
+    # Plantilla sin árbol (solo ``esperado``): se reconstruye por ruta.
+    for item in datos.get("esperado") or []:
+        if not isinstance(item, dict):
+            continue
+        tipo = item.get("tipo")
+        if tipo not in TIPOS_TARJETA:
+            continue
+        agregar(tipo, item.get("texto"), item.get("categoria") or "obligatoria")
+    return tarjetas, metadatos, formato
+
+
+def filas_auditoria(difs: list[dict] | None) -> list[dict]:
+    """Diferencias normalizadas para la UI. Sin diferencias, lista vacía."""
+    filas: list[dict] = []
+    for dif in difs or []:
+        if not isinstance(dif, dict):
+            continue
+        pagina = dif.get("pagina")
+        filas.append(
+            {
+                "tipo": _texto_limpio(dif.get("tipo")),
+                "nivel": _texto_limpio(dif.get("nivel")),
+                "contexto": _texto_limpio(dif.get("contexto")),
+                "esperado": _texto_limpio(dif.get("esperado")),
+                "obtenido": _texto_limpio(dif.get("obtenido")),
+                "pagina": pagina if isinstance(pagina, int) and pagina > 0 else None,
+                "detalle": _texto_limpio(dif.get("detalle")),
+            }
+        )
+    return filas
+
+
+def texto_diferencia(fila: dict) -> str:
+    """Una línea legible por diferencia: tipo · nivel · contexto · esperado/obtenido."""
+    partes = [
+        fila.get("tipo") or "diferencia",
+        fila.get("nivel") or "",
+        fila.get("contexto") or "",
+    ]
+    if fila.get("esperado"):
+        partes.append(f"esperado: {fila['esperado']}")
+    if fila.get("obtenido"):
+        partes.append(f"obtenido: {fila['obtenido']}")
+    if fila.get("detalle"):
+        partes.append(fila["detalle"])
+    return " · ".join(parte for parte in partes if parte)
+
+
+def texto_resumen_auditoria(resumen: dict | None) -> str:
+    """Resumen legible de ``verdad.resumen`` (totales por nivel)."""
+    if not isinstance(resumen, dict):
+        return ""
+    total = resumen.get("total")
+    if total is None:
+        total = resumen.get("diferencias")
+    try:
+        total = int(total or 0)
+    except (TypeError, ValueError):
+        total = 0
+    if total <= 0:
+        return "sin diferencias"
+    por_nivel = resumen.get("por_nivel")
+    por_nivel = por_nivel if isinstance(por_nivel, dict) else {}
+    partes = [f"{total} diferencia{'s' if total != 1 else ''}"]
+    orden = ("unidad", "punto", "subpunto", "cita", "metadato")
+    claves = [clave for clave in orden if clave in por_nivel]
+    claves += [clave for clave in por_nivel if clave not in orden]
+    for nivel in claves:
+        try:
+            cantidad = int(por_nivel.get(nivel) or 0)
+        except (TypeError, ValueError):
+            cantidad = 0
+        if cantidad:
+            partes.append(f"{cantidad} {nivel}")
+    return " · ".join(partes)
+
+
+def etiqueta_pagina(pagina: object, total: int | None = None) -> str:
+    """«pág. PDF N/M»: la página del visor, no el folio impreso."""
+    try:
+        numero = int(pagina)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return ""
+    if numero <= 0:
+        return ""
+    try:
+        tope = int(total or 0)
+    except (TypeError, ValueError):
+        tope = 0
+    if tope > 0:
+        return f"pág. PDF {numero}/{tope}"
+    return f"pág. PDF {numero}"
+
+
+def comando_visor(ruta: Path) -> list[str] | None:
+    """Visor del sistema para el original: evince si existe, si no xdg-open."""
+    if shutil.which("evince"):
+        return ["evince", "--new-window", str(ruta)]
+    if shutil.which("xdg-open"):
+        return ["xdg-open", str(ruta)]
+    return None
+
+
+def geometria_ventanas(
+    ancho: int, alto: int, minimo: int = 0
+) -> tuple[str, str]:
+    """Geometría ``wmctrl -e`` (gravedad,x,y,ancho,alto): 40 % / 60 %.
+
+    ``minimo`` es el ancho mínimo de la consola: en pantallas chicas el 40 %
+    no entra y la consola conserva su mínimo; el visor ocupa el resto, sin
+    superponerse.
+    """
+    ancho = max(400, int(ancho or 0))
+    alto = max(300, int(alto or 0))
+    izquierda = max(int(minimo or 0), int(ancho * 0.4))
+    izquierda = min(izquierda, ancho)
+    return (
+        f"0,0,0,{izquierda},{alto}",
+        f"0,{izquierda},0,{ancho - izquierda},{alto}",
+    )
+
+
+def geometria_tk(geometria: str) -> str:
+    """Convierte «g,x,y,ancho,alto» de wmctrl en «ANCHOxALTO+X+Y» de Tk."""
+    partes = _texto_limpio(geometria).split(",")
+    if len(partes) != 5:
+        return ""
+    _gravedad, x, y, ancho, alto = (parte.strip() for parte in partes)
+    return f"{ancho}x{alto}+{x}+{y}"
+
+
+def geometria_en_listado(salida: str, ventana: str) -> tuple[int, int, int, int] | None:
+    """(x, y, ancho, alto) de una ventana en la salida de ``wmctrl -lG``."""
+    buscada = _texto_limpio(ventana).lower()
+    if not buscada:
+        return None
+    for linea in (salida or "").splitlines():
+        partes = linea.split(None, 7)
+        if len(partes) < 8 or partes[0].lower() != buscada:
+            continue
+        try:
+            return (int(partes[2]), int(partes[3]), int(partes[4]), int(partes[5]))
+        except ValueError:
+            return None
+    return None
+
+
+def ventana_por_pid(salida: str, pid: int) -> str | None:
+    """Id de ventana de ``wmctrl -lp`` para un PID."""
+    for linea in (salida or "").splitlines():
+        partes = linea.split(None, 4)
+        if len(partes) < 5:
+            continue
+        try:
+            if int(partes[2]) == int(pid):
+                return partes[0]
+        except ValueError:
+            continue
+    return None
+
+
+def ventana_por_titulo(salida: str, texto: str) -> str | None:
+    """Id de ventana de ``wmctrl -lp`` cuyo título contiene ``texto``."""
+    aguja = _texto_limpio(texto).casefold()
+    if not aguja:
+        return None
+    for linea in (salida or "").splitlines():
+        partes = linea.split(None, 4)
+        if len(partes) < 5:
+            continue
+        if aguja in partes[4].casefold():
+            return partes[0]
+    return None
+
+
 # ------------------------------------------------------------------ interfaz
 class Verificador(tk.Tk):
     def __init__(
@@ -1886,6 +2513,50 @@ class Verificador(tk.Tk):
         self.var_resumen = tk.StringVar(value="")
         self.var_estado = tk.StringVar(value="iniciando…")
 
+        # Modos de la ventana: Plantilla (la llena la usuaria), Auditoría
+        # (diferencias contra la plantilla) y Tarjetas (revisión legada).
+        self.modo_actual = "Tarjetas"
+        self.var_modo = tk.StringVar(value="")
+        self._botones_modo: dict[str, tk.Button] = {}
+        self._caja_modos: ttk.Frame | None = None
+        self._marco_modo_plantilla: ttk.Frame | None = None
+        self._panel_observaciones: tk.Toplevel | None = None
+        self._lbl_panel_izquierdo: ttk.Label | None = None
+
+        # Plantilla humana del documento.
+        self._pl_tarjetas: list[dict] = []
+        self._pl_ident = 0
+        self._pl_canvas: tk.Canvas | None = None
+        self._pl_frames: dict[int, dict] = {}
+        self._pl_items: list[int] = []
+        self._pl_prof: dict[int, int] = {}
+        self._pl_metadatos: dict[str, tk.Text] = {}
+        self.var_pl_formato = tk.StringVar(value=FORMATOS_UNIDAD[0])
+        self.var_pl_conteo = tk.StringVar(value="")
+        self.var_pl_metadatos_titulo = tk.StringVar(value="")
+        self.var_plantilla_estado = tk.StringVar(value="")
+        self._pl_listo = False
+        self._pl_aviso: tk.Label | None = None
+        self._pl_marco_metadatos: tk.Frame | None = None
+        self._boton_metadatos: tk.Button | None = None
+        # Abierto/cerrado es preferencia de sesión: nunca va al JSON.
+        self._pl_metadatos_abierto = False
+
+        # Auditoría contra la plantilla.
+        self._marco_auditoria: ttk.Frame | None = None
+        self._aud_canvas: tk.Canvas | None = None
+        self._aud_frames: list[tk.Frame] = []
+        self._aud_items: list[int] = []
+        self._aud_filas: list[dict] = []
+        self.var_auditoria_resumen = tk.StringVar(value="")
+        self.var_auditoria_estado = tk.StringVar(value="")
+
+        # Visor del sistema para el original, al lado de la consola.
+        self._visor_proceso: subprocess.Popen | None = None
+        self._visor_sistema_pid: int | None = None
+        self._visor_sistema_ventana: str | None = None
+        self._visor_sistema_intentos = 0
+
         self._estilos()
         self._construir()
         self.protocol("WM_DELETE_WINDOW", self._cerrar)
@@ -1926,6 +2597,27 @@ class Verificador(tk.Tk):
         )
         ttk.Label(cab, textvariable=self.var_doc, style="Muted.TLabel").pack(side="right")
 
+        modos = ttk.Frame(self, padding=(14, 0, 14, 6))
+        modos.pack(fill="x")
+        ttk.Label(modos, text="modo", style="Muted.TLabel").pack(side="left", padx=(0, 8))
+        for nombre in MODOS:
+            boton = tk.Button(
+                modos,
+                text=nombre,
+                relief="flat",
+                bd=0,
+                padx=12,
+                pady=3,
+                cursor="hand2",
+                font=("DejaVu Sans", 10),
+                command=lambda n=nombre: self._aplicar_modo(n),
+            )
+            boton.pack(side="left", padx=(0, 4))
+            self._botones_modo[nombre] = boton
+        ttk.Label(modos, textvariable=self.var_modo, style="Muted.TLabel").pack(
+            side="right"
+        )
+
         barra = ttk.Frame(self, padding=(14, 4, 14, 8))
         barra.pack(side="bottom", fill="x")
         self._barra_bottom = barra
@@ -1933,11 +2625,16 @@ class Verificador(tk.Tk):
 
         contadores = ttk.Frame(barra)
         contadores.grid(row=0, column=0, sticky="w")
+        fila_registro = ttk.Frame(contadores)
+        fila_registro.pack(anchor="w", fill="x")
         ttk.Label(
-            contadores,
+            fila_registro,
             textvariable=self.var_registro,
             font=("DejaVu Sans", 9, "bold"),
-        ).pack(anchor="w")
+        ).pack(side="left")
+        ttk.Button(
+            fila_registro, text="Observaciones", command=self._abrir_observaciones
+        ).pack(side="left", padx=(10, 0))
         for variable in (self.var_metadatos, self.var_unidades, self.var_puntos, self.var_citas):
             ttk.Label(contadores, textvariable=variable).pack(anchor="w")
 
@@ -1975,11 +2672,19 @@ class Verificador(tk.Tk):
             row=1, column=0, columnspan=2, sticky="w", pady=(2, 0)
         )
 
-        paned = ttk.Panedwindow(self, orient="horizontal")
-        paned.pack(fill="both", expand=True, padx=14, pady=(0, 4))
+        self._caja_modos = ttk.Frame(self)
+        self._caja_modos.pack(fill="both", expand=True)
+
+        paned = ttk.Panedwindow(self._caja_modos, orient="horizontal")
         self._paned = paned
         self._panel_izquierdo(paned)
         self._panel_derecho(paned)
+        self._crear_marco_auditoria()
+
+        self._marco_modo_plantilla = ttk.Frame(self._caja_modos)
+        self._construir_plantilla(self._marco_modo_plantilla)
+        self._construir_panel_observaciones()
+        self._aplicar_modo("Tarjetas")
 
     def _panel_izquierdo(self, paned: ttk.Panedwindow) -> None:
         caja = ttk.Frame(paned)
@@ -1990,9 +2695,10 @@ class Verificador(tk.Tk):
 
         cabecera = ttk.Frame(caja, padding=(0, 0, 0, 4))
         cabecera.grid(row=0, column=0, sticky="ew")
-        ttk.Label(cabecera, text="LO QUE PRODUJO EL PARSER", style="Sec.TLabel").pack(
-            anchor="w"
+        self._lbl_panel_izquierdo = ttk.Label(
+            cabecera, text="LO QUE PRODUJO EL PARSER", style="Sec.TLabel"
         )
+        self._lbl_panel_izquierdo.pack(anchor="w")
 
         marco = ttk.Frame(caja)
         marco.grid(row=1, column=0, sticky="nsew")
@@ -2125,7 +2831,9 @@ class Verificador(tk.Tk):
         ttk.Button(barra, text="‹", width=3, command=self._pagina_anterior).pack(
             side="left"
         )
-        ttk.Label(barra, text="pág", style="Muted.TLabel").pack(side="left", padx=(4, 2))
+        ttk.Label(barra, text="pág. PDF", style="Muted.TLabel").pack(
+            side="left", padx=(4, 2)
+        )
         self.entrada_visor_pagina = ttk.Entry(
             barra, textvariable=self.var_visor_pagina, width=9, justify="center"
         )
@@ -2484,9 +3192,1060 @@ class Verificador(tk.Tk):
         self._visor_aplicar_zoom()
         return "break"
 
+    # ------------------------------------------------- modos de la ventana
+    def _aplicar_modo(self, nombre: str) -> None:
+        """Cada modo ocupa la ventana: no se muestran las tres cosas a la vez."""
+        if nombre not in MODOS:
+            return
+        if self._cierre is not None:
+            self.var_modo.set("la revisión terminó; volvé a abrir la consola")
+            return
+        self.modo_actual = nombre
+        self.var_modo.set("")
+        for modo, boton in self._botones_modo.items():
+            activo = modo == nombre
+            boton.configure(
+                relief="sunken" if activo else "flat",
+                bg=ACCENT if activo else BG,
+                fg="#ffffff" if activo else FG,
+                activebackground=ACCENT if activo else BG_HUE,
+                activeforeground="#ffffff" if activo else FG,
+            )
+        if nombre == "Plantilla":
+            self._paned.pack_forget()
+            self._barra_bottom.pack_forget()
+            if self._marco_modo_plantilla is not None:
+                self._marco_modo_plantilla.pack(
+                    fill="both", expand=True, padx=14, pady=(0, 10)
+                )
+            self._plantilla_al_mostrar()
+            return
+        if self._marco_modo_plantilla is not None:
+            self._marco_modo_plantilla.pack_forget()
+        if not self._caja_modos.winfo_manager():
+            self._caja_modos.pack(fill="both", expand=True)
+        self._paned.pack(fill="both", expand=True, padx=14, pady=(0, 4))
+        self._barra_bottom.pack(side="bottom", fill="x", before=self._caja_modos)
+        if nombre == "Auditoría":
+            self._marco_arbol.grid_remove()
+            if self._marco_auditoria is not None:
+                self._marco_auditoria.grid(row=1, column=0, sticky="nsew")
+            self._lbl_panel_izquierdo.configure(
+                text="SOLO DIFERENCIAS CONTRA LA PLANTILLA"
+            )
+            self._auditoria_actualizar()
+        else:
+            if self._marco_auditoria is not None:
+                self._marco_auditoria.grid_remove()
+            self._marco_arbol.grid(row=1, column=0, sticky="nsew")
+            self._lbl_panel_izquierdo.configure(text="LO QUE PRODUJO EL PARSER")
+            self.after(30, self._reubicar_secciones)
+
+    # ------------------------------------------------------------- plantilla
+    def _construir_plantilla(self, padre: ttk.Frame) -> None:
+        # Encabezado colapsable de metadatos: una sola línea, cerrado por
+        # defecto. Como está arriba del paned, al cerrarse el alto que libera
+        # va entero a las tarjetas del formulario.
+        cabecera_meta = tk.Frame(padre, bg=BG)
+        cabecera_meta.pack(fill="x")
+        self._boton_metadatos = tk.Button(
+            cabecera_meta,
+            textvariable=self.var_pl_metadatos_titulo,
+            relief="flat",
+            bd=0,
+            bg=BG,
+            fg=FG,
+            activebackground=BG_HUE,
+            anchor="w",
+            cursor="hand2",
+            font=("DejaVu Sans", 10, "bold"),
+            command=self._pl_alternar_metadatos,
+        )
+        self._boton_metadatos.pack(fill="x")
+        self._pl_marco_metadatos = tk.Frame(padre, bg=BG)
+        self._pl_campos_metadatos(self._pl_marco_metadatos)
+
+        paned = ttk.Panedwindow(padre, orient="horizontal")
+        paned.pack(fill="both", expand=True, pady=(6, 0))
+        self._pl_paned = paned
+
+        izquierda = ttk.Frame(paned, padding=(0, 0, 6, 0))
+        paned.add(izquierda, weight=2)
+        derecha = ttk.Frame(paned)
+        paned.add(derecha, weight=3)
+
+        # 40 % columna de armado / 60 % tarjetas: el weight reparte el espacio
+        # sobrante pero la posición inicial de la barra la fija el tamaño
+        # pedido, así que se coloca a mano cuando cambia el ancho.
+        def ajustar_sash(_evento: object | None = None) -> None:
+            ancho = paned.winfo_width()
+            if ancho <= 1:
+                return
+            if abs(ancho - self.__dict__.get("_pl_paned_ancho", 0)) < 3:
+                return
+            self._pl_paned_ancho = ancho
+            try:
+                paned.sashpos(0, int(ancho * 0.4))
+            except tk.TclError:
+                pass
+
+        paned.bind("<Configure>", ajustar_sash)
+        self.after(60, ajustar_sash)
+
+        burbuja = tk.Frame(izquierda, bg=BG)
+        burbuja.pack(fill="both", expand=True)
+
+        tk.Label(
+            burbuja, text="formato de unidad", bg=BG, fg=MUTED, anchor="w",
+            font=("DejaVu Sans", 8),
+        ).pack(fill="x", pady=(4, 2))
+        selector = ttk.Combobox(
+            burbuja,
+            textvariable=self.var_pl_formato,
+            values=FORMATOS_UNIDAD,
+            state="readonly",
+            width=18,
+        )
+        selector.pack(fill="x")
+
+        tk.Label(
+            burbuja, text="AGREGAR TARJETA", bg=BG, fg=MUTED, anchor="w",
+            font=("DejaVu Sans", 9, "bold"),
+        ).pack(fill="x", pady=(12, 2))
+        riel = tk.Frame(burbuja, bg=BG)
+        riel.pack(fill="x")
+        riel.columnconfigure(0, weight=1)
+        riel.columnconfigure(1, weight=1)
+        for posicion, (texto, tipo) in enumerate(
+            (
+                ("+ Unidad", "unidad"),
+                ("+ Punto", "punto"),
+                ("+ Subpunto", "subpunto"),
+                ("+ Cita", "cita"),
+            )
+        ):
+            ttk.Button(
+                riel,
+                text=texto,
+                command=lambda t=tipo: self._pl_agregar(t),
+            ).grid(
+                row=posicion // 2,
+                column=posicion % 2,
+                sticky="ew",
+                padx=(0, 4),
+                pady=(0, 4),
+            )
+        tk.Label(
+            burbuja,
+            text=(
+                "El orden de carga manda: +Punto entra en la última unidad, "
+                "+Subpunto en el último punto y +Cita en el último punto o "
+                "subpunto (si no hay ninguno, va a la bibliografía general)."
+            ),
+            bg=BG,
+            fg=MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=380,
+            font=("DejaVu Sans", 8),
+        ).pack(fill="x", pady=(2, 0))
+
+        tk.Label(
+            burbuja, text="GUARDAR", bg=BG, fg=MUTED, anchor="w",
+            font=("DejaVu Sans", 9, "bold"),
+        ).pack(fill="x", pady=(12, 2))
+        ttk.Button(
+            burbuja,
+            text="Guardar plantilla",
+            style="Guardar.TButton",
+            command=self._pl_guardar,
+        ).pack(fill="x", pady=(0, 4))
+        ttk.Button(burbuja, text="Cargar plantilla", command=self._pl_cargar).pack(
+            fill="x", pady=(0, 4)
+        )
+        ttk.Button(
+            burbuja, text="Abrir original al lado", command=self._pl_abrir_original
+        ).pack(fill="x")
+        self._pl_aviso = tk.Label(
+            burbuja,
+            textvariable=self.var_plantilla_estado,
+            bg=BG,
+            fg=MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=380,
+            font=("DejaVu Sans", 8),
+        )
+        self._pl_aviso.pack(fill="x", pady=(8, 12))
+
+        cabecera = ttk.Frame(derecha)
+        cabecera.pack(fill="x", pady=(0, 4))
+        tk.Label(
+            cabecera,
+            text="PLANTILLA · TARJETAS",
+            bg=BG,
+            fg=MUTED,
+            anchor="w",
+            font=("DejaVu Sans", 9, "bold"),
+        ).pack(side="left")
+        ttk.Label(
+            cabecera, textvariable=self.var_pl_conteo, style="Muted.TLabel"
+        ).pack(side="right")
+
+        caja = ttk.Frame(derecha)
+        caja.pack(fill="both", expand=True)
+        self._pl_canvas = tk.Canvas(caja, bg=BG, highlightthickness=0)
+        barra_pl = ttk.Scrollbar(caja, orient="vertical", command=self._pl_canvas.yview)
+        self._pl_canvas.configure(yscrollcommand=barra_pl.set)
+        barra_pl.pack(side="right", fill="y")
+        self._pl_canvas.pack(side="left", fill="both", expand=True)
+        self._enlazar_rueda_canvas(self._pl_canvas, self._pl_canvas)
+        self._pl_canvas.bind("<Configure>", lambda _e: self._pl_reubicar())
+        self._pl_actualizar_titulo_metadatos()
+
+    def _pl_campos_metadatos(self, marco: tk.Frame) -> None:
+        """Campos del bloque colapsable, en dos columnas para no crecer en alto."""
+        marco.columnconfigure(0, weight=1, uniform="metadatos")
+        marco.columnconfigure(1, weight=1, uniform="metadatos")
+        for posicion, (clave, etiqueta) in enumerate(CAMPOS_METADATOS):
+            columna = posicion % 2
+            fila = posicion // 2
+            caja = tk.Frame(marco, bg=BG)
+            caja.grid(
+                row=fila,
+                column=columna,
+                sticky="ew",
+                padx=(0, 8) if columna == 0 else (8, 0),
+                pady=(0, 4),
+            )
+            tk.Label(
+                caja,
+                text=etiqueta,
+                bg=BG,
+                fg=MUTED,
+                anchor="w",
+                font=("DejaVu Sans", 8),
+            ).pack(fill="x")
+            campo = tk.Text(
+                caja,
+                height=2 if clave == "equipo" else 1,
+                wrap="word",
+                font=("DejaVu Sans", 10),
+                bg="#ffffff",
+                fg=FG,
+                relief="solid",
+                bd=1,
+                padx=5,
+                pady=2,
+                undo=True,
+                highlightthickness=0,
+            )
+            campo.pack(fill="x")
+            for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                campo.bind(secuencia, lambda e, w=campo: self._rueda_texto(e, w))
+            campo.bind(
+                "<KeyRelease>",
+                lambda _e: self._pl_actualizar_titulo_metadatos(),
+            )
+            self._pl_metadatos[clave] = campo
+
+    def _pl_alternar_metadatos(self) -> None:
+        marco = self._pl_marco_metadatos
+        if marco is None or self._pl_paned is None:
+            return
+        self._pl_metadatos_abierto = not self._pl_metadatos_abierto
+        if self._pl_metadatos_abierto:
+            marco.pack(fill="x", pady=(4, 6), before=self._pl_paned)
+        else:
+            marco.pack_forget()
+        self._pl_actualizar_titulo_metadatos()
+        self.after(30, self._pl_reubicar)
+
+    def _pl_actualizar_titulo_metadatos(self) -> None:
+        self.var_pl_metadatos_titulo.set(
+            titulo_metadatos(self._pl_metadatos_texto(), self._pl_metadatos_abierto)
+        )
+
+    def _plantilla_al_mostrar(self) -> None:
+        if self._pl_listo:
+            self._pl_contar()
+            self.after(30, self._pl_reubicar)
+            return
+        self._pl_listo = True
+        if ruta_verdad(self.proyecto).is_file():
+            self._pl_cargar(silencioso=True)
+        self._pl_contar()
+        self.after(30, self._pl_reubicar)
+
+    def _pl_reiniciar(self) -> None:
+        """Al cambiar de documento la plantilla es otra: no se arrastra la previa."""
+        self._pl_tarjetas = []
+        self._pl_ident = 0
+        self._pl_listo = False
+        for widget in self._pl_metadatos.values():
+            try:
+                widget.delete("1.0", "end")
+            except tk.TclError:
+                pass
+        self.var_pl_formato.set(FORMATOS_UNIDAD[0])
+        self._pl_actualizar_titulo_metadatos()
+        self._pl_avisar("")
+        if self._pl_canvas is not None:
+            self._pl_redibujar()
+
+    def _pl_avisar(self, texto: str, error: bool = False) -> None:
+        """Mensaje de la plantilla; en rojo cuando impide guardar o abrir."""
+        self.var_plantilla_estado.set(texto)
+        aviso = self.__dict__.get("_pl_aviso")
+        if aviso is not None:
+            try:
+                aviso.configure(fg="#a34a4a" if error else MUTED)
+            except tk.TclError:
+                pass
+
+    def _pl_agregar(self, tipo: str) -> None:
+        destino = destino_tarjeta(self._pl_tarjetas, tipo)
+        if destino is None:
+            faltante = "una unidad" if tipo == "punto" else "un punto"
+            self._pl_avisar(
+                f"Para agregar un {tipo} primero hace falta {faltante}.", error=True
+            )
+            return
+        self._pl_ident += 1
+        categoria = ""
+        if tipo == "unidad":
+            categoria = self.var_pl_formato.get() or TIPOS_UNIDAD[0]
+        elif tipo == "cita":
+            categoria = CATEGORIAS_CITA[0]
+        tarjeta = nueva_tarjeta(tipo, self._pl_ident, "", categoria)
+        self._pl_tarjetas.append(tarjeta)
+        self._pl_avisar(f"+ {tipo} · {destino}" if destino != "raiz" else f"+ {tipo}")
+        self._pl_redibujar()
+        self._pl_ir_al_final(tarjeta)
+
+    def _pl_indice(self, tarjeta: dict) -> int | None:
+        for indice, actual in enumerate(self._pl_tarjetas):
+            if actual is tarjeta or actual.get("ident") == tarjeta.get("ident"):
+                return indice
+        return None
+
+    def _pl_texto(self, tarjeta: dict, editor: tk.Text) -> None:
+        tarjeta["texto"] = editor.get("1.0", "end-1c")
+        lineas = tarjeta["texto"].count("\n") + 1
+        alto = max(2, min(9, lineas))
+        try:
+            if int(editor.cget("height")) != alto:
+                editor.configure(height=alto)
+                self._pl_reubicar()
+        except (tk.TclError, ValueError):
+            pass
+        self._pl_contar()
+
+    def _pl_categoria(self, tarjeta: dict, valor: str) -> None:
+        tarjeta["categoria"] = valor
+        self._pl_avisar("")
+
+    def _pl_mover(self, tarjeta: dict, paso: int) -> None:
+        indice = self._pl_indice(tarjeta)
+        if indice is None:
+            return
+        destino = indice + paso
+        if not 0 <= destino < len(self._pl_tarjetas):
+            return
+        self._pl_tarjetas[indice], self._pl_tarjetas[destino] = (
+            self._pl_tarjetas[destino],
+            self._pl_tarjetas[indice],
+        )
+        self._pl_redibujar()
+
+    def _pl_borrar(self, tarjeta: dict) -> None:
+        indice = self._pl_indice(tarjeta)
+        if indice is None:
+            return
+        del self._pl_tarjetas[indice]
+        self._pl_avisar(f"borrada la tarjeta {tarjeta.get('ident')}")
+        self._pl_redibujar()
+
+    def _pl_sincronizar(self) -> None:
+        """Todo el texto tipeado vive en las tarjetas antes de redibujar/guardar."""
+        for tarjeta in self._pl_tarjetas:
+            datos = self._pl_frames.get(tarjeta.get("ident"))
+            if datos is None:
+                continue
+            try:
+                tarjeta["texto"] = datos["editor"].get("1.0", "end-1c")
+            except tk.TclError:
+                pass
+
+    def _pl_redibujar(self) -> None:
+        canvas = self._pl_canvas
+        if canvas is None:
+            return
+        self._pl_sincronizar()
+        for item in self._pl_items:
+            try:
+                canvas.delete(item)
+            except tk.TclError:
+                pass
+        self._pl_items = []
+        for datos in self._pl_frames.values():
+            try:
+                datos["frame"].destroy()
+            except tk.TclError:
+                pass
+        self._pl_frames = {}
+        arbol = armar_arbol(self._pl_tarjetas)
+        self._pl_prof = profundidad_tarjetas(arbol)
+        sin_ubicar = {_ident(tarjeta) for tarjeta in arbol["sin_ubicar"]}
+        for orden, tarjeta in enumerate(self._pl_tarjetas, 1):
+            self._pl_crear_tarjeta(canvas, orden, tarjeta, sin_ubicar)
+        self._enlazar_rueda_canvas(self._pl_canvas, self._pl_canvas)
+        self._pl_contar()
+        self._pl_reubicar()
+
+    def _pl_crear_tarjeta(
+        self, canvas: tk.Canvas, orden: int, tarjeta: dict, sin_ubicar: set[int]
+    ) -> None:
+        frame = tk.Frame(
+            canvas, bg=BG_ROW, highlightthickness=1, highlightbackground=BORDER
+        )
+        cabecera = tk.Frame(frame, bg=BG_ROW)
+        cabecera.pack(fill="x", padx=8, pady=(6, 2))
+        ident = tarjeta.get("ident")
+        titulo = f"{orden} · {tarjeta.get('tipo')}"
+        if ident in sin_ubicar:
+            titulo += "  ⚠ sin contenedor"
+        tk.Label(
+            cabecera,
+            text=titulo,
+            bg=BG_ROW,
+            fg="#a34a4a" if ident in sin_ubicar else MUTED,
+            anchor="w",
+            font=("DejaVu Sans", 9, "bold"),
+        ).pack(side="left")
+        for texto, paso in (("borrar", 0), ("↓", 1), ("↑", -1)):
+            tk.Button(
+                cabecera,
+                text=texto,
+                relief="flat",
+                bd=0,
+                bg=BG_ROW,
+                fg=MUTED,
+                activebackground=BG_HUE,
+                cursor="hand2",
+                font=("DejaVu Sans", 8),
+                command=(
+                    (lambda t=tarjeta: self._pl_borrar(t))
+                    if paso == 0
+                    else (lambda t=tarjeta, p=paso: self._pl_mover(t, p))
+                ),
+            ).pack(side="right", padx=(6, 0))
+        tipo = tarjeta.get("tipo")
+        if tipo in ("unidad", "cita"):
+            valores = TIPOS_UNIDAD if tipo == "unidad" else CATEGORIAS_CITA
+            defecto = (
+                tarjeta.get("categoria")
+                or (TIPOS_UNIDAD[0] if tipo == "unidad" else CATEGORIAS_CITA[0])
+            )
+            variable = tk.StringVar(value=defecto)
+            selector = ttk.Combobox(
+                cabecera,
+                textvariable=variable,
+                values=valores,
+                state="readonly",
+                width=14 if tipo == "unidad" else 13,
+            )
+            selector.pack(side="left", padx=(8, 0))
+            selector.bind(
+                "<<ComboboxSelected>>",
+                lambda _e, t=tarjeta, v=variable: self._pl_categoria(t, v.get()),
+            )
+        editor = tk.Text(
+            frame,
+            height=2,
+            wrap="word",
+            font=("DejaVu Sans", 10),
+            bg="#ffffff",
+            fg=FG,
+            relief="solid",
+            bd=1,
+            padx=6,
+            pady=3,
+            undo=True,
+            highlightthickness=0,
+        )
+        editor.insert("1.0", tarjeta.get("texto") or "")
+        alto = max(2, min(9, (tarjeta.get("texto") or "").count("\n") + 1))
+        editor.configure(height=alto)
+        editor.pack(fill="x", padx=8, pady=(0, 8))
+        editor.bind(
+            "<KeyRelease>", lambda _e, t=tarjeta, w=editor: self._pl_texto(t, w)
+        )
+        editor.bind(
+            "<<Paste>>",
+            lambda _e, t=tarjeta, w=editor: self.after(10, lambda: self._pl_texto(t, w)),
+        )
+        editor.bind(
+            "<<Cut>>",
+            lambda _e, t=tarjeta, w=editor: self.after(10, lambda: self._pl_texto(t, w)),
+        )
+        for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            editor.bind(secuencia, lambda e, w=editor: self._rueda_texto(e, w))
+        item = canvas.create_window((0, 0), window=frame, anchor="nw")
+        self._pl_items.append(item)
+        self._pl_frames[ident] = {"frame": frame, "item": item, "editor": editor}
+
+    def _pl_reubicar(self) -> None:
+        canvas = self._pl_canvas
+        if canvas is None:
+            return
+        self.update_idletasks()
+        ancho = max(1, canvas.winfo_width())
+        y = 0
+        for tarjeta in self._pl_tarjetas:
+            datos = self._pl_frames.get(tarjeta.get("ident"))
+            if datos is None:
+                continue
+            sangria = 6 + 26 * self._pl_prof.get(tarjeta.get("ident"), 0)
+            alto = max(1, datos["frame"].winfo_reqheight())
+            canvas.coords(datos["item"], sangria, y)
+            canvas.itemconfigure(
+                datos["item"], width=max(1, ancho - sangria - 10)
+            )
+            y += alto + 6
+        canvas.configure(scrollregion=(0, 0, ancho, max(y, 1)))
+
+    def _pl_ir_al_final(self, tarjeta: dict | None = None) -> None:
+        self.update_idletasks()
+        self._pl_reubicar()
+        canvas = self._pl_canvas
+        if canvas is not None:
+            primero, ultimo = canvas.yview()
+            if ultimo < 0.999:
+                canvas.yview_moveto(1.0)
+        if tarjeta is not None:
+            datos = self._pl_frames.get(tarjeta.get("ident"))
+            if datos is not None:
+                datos["editor"].focus_set()
+                datos["editor"].see("1.0")
+
+    def _pl_contar(self) -> None:
+        arbol = armar_arbol(self._pl_tarjetas)
+        puntos = sum(len(unidad["puntos"]) for unidad in arbol["unidades"])
+        citas = len(arbol["citas_generales"])
+        subpuntos = 0
+        for unidad in arbol["unidades"]:
+            for punto in unidad["puntos"]:
+                citas += len(punto.get("citas") or [])
+                for subpunto in punto.get("subpuntos") or []:
+                    subpuntos += 1
+                    citas += len(subpunto.get("citas") or [])
+        self.var_pl_conteo.set(
+            f"{len(arbol['unidades'])} unidades · {puntos} puntos · "
+            f"{subpuntos} subpuntos · {citas} citas"
+        )
+
+    def _pl_metadatos_texto(self) -> dict:
+        return {
+            clave: widget.get("1.0", "end-1c").strip()
+            for clave, widget in self._pl_metadatos.items()
+        }
+
+    def _pl_verdad(self) -> dict | None:
+        """Arma la plantilla con la forma que espera ``fenix_engine.verdad``."""
+        base = None
+        modulo = cargar_modulo_verdad()
+        if modulo is not None:
+            try:
+                base = modulo.verdad_vacia(
+                    self.documento.name if self.documento else "", self.proyecto
+                )
+            except Exception:  # noqa: BLE001 - verdad_vacia es del otro módulo
+                base = None
+        return construir_verdad(
+            self._pl_tarjetas,
+            metadatos=self._pl_metadatos_texto(),
+            formato=self.var_pl_formato.get(),
+            documento=self.documento.name if self.documento else "",
+            proyecto=self.proyecto,
+            base=base if isinstance(base, dict) else None,
+        )
+
+    def _pl_guardar(self) -> None:
+        self._pl_sincronizar()
+        errores = validar_tarjetas(self._pl_tarjetas)
+        modulo = cargar_modulo_verdad()
+        if modulo is None:
+            self._pl_avisar(
+                "módulo no disponible: falta engine/fenix_engine/verdad.py; "
+                "la plantilla no se puede guardar todavía.",
+                error=True,
+            )
+            return
+        verdad = self._pl_verdad()
+        try:
+            errores_modulo = [str(e) for e in (modulo.validar(verdad) or [])]
+        except Exception as exc:  # noqa: BLE001
+            self._pl_avisar(f"No se pudo validar: {exc}", error=True)
+            return
+        errores = errores + errores_modulo
+        if errores:
+            self._pl_avisar(
+                "No se guardó:\n" + "\n".join(f"· {error}" for error in errores[:12]),
+                error=True,
+            )
+            return
+        destino = ruta_verdad(self.proyecto)
+        try:
+            guardado = modulo.guardar(verdad, destino)
+        except Exception as exc:  # noqa: BLE001
+            self._pl_avisar(f"No se pudo guardar: {exc}", error=True)
+            return
+        self._pl_avisar(f"Plantilla guardada: {guardado or destino}")
+        self._estado("plantilla guardada")
+
+    def _pl_cargar(self, silencioso: bool = False) -> None:
+        destino = ruta_verdad(self.proyecto)
+        if not destino.is_file():
+            if not silencioso:
+                self._pl_avisar(f"No hay plantilla todavía: {destino}", error=True)
+            return
+        modulo = cargar_modulo_verdad()
+        if modulo is None:
+            self._pl_avisar(
+                "módulo no disponible: falta engine/fenix_engine/verdad.py",
+                error=True,
+            )
+            return
+        try:
+            datos = modulo.cargar(destino)
+        except Exception as exc:  # noqa: BLE001
+            self._pl_avisar(f"No se pudo leer la plantilla: {exc}", error=True)
+            return
+        tarjetas, metadatos, formato = tarjetas_desde_verdad(datos)
+        self._pl_tarjetas = tarjetas
+        self._pl_ident = max((tarjeta["ident"] for tarjeta in tarjetas), default=0)
+        for clave, widget in self._pl_metadatos.items():
+            widget.delete("1.0", "end")
+            valor = metadatos.get(clave) or ""
+            if valor:
+                widget.insert("1.0", valor)
+        self.var_pl_formato.set(formato.get("unidad") or FORMATOS_UNIDAD[0])
+        self._pl_actualizar_titulo_metadatos()
+        self._pl_redibujar()
+        self._pl_avisar(
+            f"Plantilla cargada: {len(tarjetas)} tarjetas de {destino}"
+        )
+
+    # ------------------------------------- original al lado (visor del sistema)
+    def _pl_abrir_original(self) -> None:
+        ruta = ruta_original(self.documento, self.proyecto)
+        if ruta is None:
+            self._pl_avisar(
+                "No encuentro el original: revisá raw/ del proyecto.", error=True
+            )
+            return
+        comando = comando_visor(ruta)
+        if comando is None:
+            self._pl_avisar(
+                "No hay evince ni xdg-open para abrir el original.", error=True
+            )
+            return
+        self._cerrar_visor_sistema()
+        try:
+            self._visor_proceso = subprocess.Popen(
+                comando,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            self._pl_avisar(f"No se pudo abrir el original: {exc}", error=True)
+            return
+        self._visor_sistema_pid = self._visor_proceso.pid
+        self._visor_sistema_ventana = None
+        self._visor_sistema_intentos = 0
+        self._pl_avisar(f"Abriendo {ruta.name}…")
+        self.after(700, self._acomodar_ventanas)
+
+    def _acomodar_ventanas(self) -> None:
+        ancho_pantalla = self.winfo_screenwidth()
+        alto_pantalla = self.winfo_screenheight()
+        try:
+            minimo = int(self.minsize()[0] or 0)
+        except (tk.TclError, TypeError, ValueError):
+            minimo = 0
+        geometria_consola, geometria_visor = geometria_ventanas(
+            ancho_pantalla, alto_pantalla, minimo
+        )
+        # La consola es nuestra: Tk la mueve sin depender de wmctrl (este X no
+        # publica _NET_WM_PID y wmctrl no la encontraría por PID).
+        propia = geometria_tk(geometria_consola)
+        if propia:
+            try:
+                self.geometry(propia)
+            except tk.TclError:
+                pass
+        if shutil.which("wmctrl") is None:
+            self._pl_avisar(
+                "Original abierto. Consola al 40 %; sin wmctrl el visor "
+                "queda donde lo puso el sistema."
+            )
+            return
+        try:
+            salida = subprocess.run(
+                ["wmctrl", "-lp"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            ).stdout
+        except (OSError, subprocess.SubprocessError) as exc:
+            self._pl_avisar(f"Original abierto. wmctrl falló: {exc}")
+            return
+        visor = None
+        if self._visor_sistema_pid is not None:
+            visor = ventana_por_pid(salida, self._visor_sistema_pid)
+        if visor is None and self.documento is not None:
+            visor = ventana_por_titulo(salida, self.documento.stem)
+        if visor is None:
+            self._visor_sistema_intentos += 1
+            if self._visor_sistema_intentos < 6:
+                self.after(400, self._acomodar_ventanas)
+            else:
+                self._pl_avisar(
+                    "Original abierto, pero no encontré su ventana para "
+                    "acomodarla al 60 %."
+                )
+            return
+        self._visor_sistema_ventana = visor
+        self._mover_ventana(visor, geometria_visor)
+        ancho_esperado = int(geometria_visor.split(",")[3])
+        ancho_consola = int(geometria_consola.split(",")[3])
+        proporcion = (
+            round(ancho_consola * 100 / ancho_pantalla) if ancho_pantalla else 0
+        )
+        actual = self._geometria_ventana(visor)
+        if actual is not None and abs(actual[2] - ancho_esperado) <= 24:
+            if proporcion == 40:
+                self._pl_avisar(
+                    "Original al lado: consola 40 % a la izquierda, "
+                    "visor 60 % a la derecha."
+                )
+            else:
+                self._pl_avisar(
+                    f"Original al lado: consola {proporcion} % a la izquierda "
+                    "(mínimo de la ventana), visor al resto."
+                )
+        elif actual is not None:
+            self._pl_avisar(
+                f"Visor abierto, pero quedó en {actual[2]} px de ancho "
+                f"(esperaba {ancho_esperado})."
+            )
+        else:
+            self._pl_avisar(
+                "Visor abierto; no pude comprobar cómo quedó acomodado."
+            )
+
+    def _geometria_ventana(self, ventana: str) -> tuple[int, int, int, int] | None:
+        try:
+            salida = subprocess.run(
+                ["wmctrl", "-lG"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return geometria_en_listado(salida, ventana)
+
+    def _mover_ventana(self, ventana: str, geometria: str) -> bool:
+        try:
+            resultado = subprocess.run(
+                ["wmctrl", "-i", "-r", ventana, "-e", geometria],
+                capture_output=True,
+                timeout=3,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return resultado.returncode == 0
+
+    def _cerrar_visor_sistema(self) -> None:
+        ventana = self._visor_sistema_ventana
+        if ventana and shutil.which("wmctrl"):
+            try:
+                subprocess.run(
+                    ["wmctrl", "-i", "-c", ventana],
+                    capture_output=True,
+                    timeout=3,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+        proceso = self._visor_proceso
+        if proceso is not None and proceso.poll() is None:
+            try:
+                proceso.terminate()
+            except OSError:
+                pass
+        self._visor_proceso = None
+        self._visor_sistema_pid = None
+        self._visor_sistema_ventana = None
+
+    # ------------------------------------------------------------- auditoría
+    def _crear_marco_auditoria(self) -> None:
+        marco = ttk.Frame(self._caja_izquierda)
+        marco.grid(row=1, column=0, sticky="nsew")
+        marco.grid_remove()
+        self._marco_auditoria = marco
+        barra = ttk.Frame(marco)
+        barra.pack(fill="x", pady=(0, 4))
+        ttk.Button(barra, text="Actualizar", command=self._auditoria_actualizar).pack(
+            side="left"
+        )
+        ttk.Label(
+            barra, textvariable=self.var_auditoria_resumen, style="Sec.TLabel"
+        ).pack(side="left", padx=(10, 0))
+        self._aud_estado = tk.Label(
+            marco,
+            textvariable=self.var_auditoria_estado,
+            bg=BG,
+            fg=MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=520,
+            font=("DejaVu Sans", 9),
+        )
+        self._aud_estado.pack(fill="x", pady=(0, 4))
+        caja = ttk.Frame(marco)
+        caja.pack(fill="both", expand=True)
+        self._aud_canvas = tk.Canvas(caja, bg=BG, highlightthickness=0)
+        barra_aud = ttk.Scrollbar(
+            caja, orient="vertical", command=self._aud_canvas.yview
+        )
+        self._aud_canvas.configure(yscrollcommand=barra_aud.set)
+        barra_aud.pack(side="right", fill="y")
+        self._aud_canvas.pack(side="left", fill="both", expand=True)
+        self._enlazar_rueda_canvas(self._aud_canvas, self._aud_canvas)
+        self._aud_canvas.bind("<Configure>", lambda _e: self._aud_reubicar())
+
+    def _aud_limpiar(self) -> None:
+        for item in self._aud_items:
+            try:
+                self._aud_canvas.delete(item)  # type: ignore[union-attr]
+            except (AttributeError, tk.TclError):
+                pass
+        self._aud_items = []
+        for frame in self._aud_frames:
+            try:
+                frame.destroy()
+            except tk.TclError:
+                pass
+        self._aud_frames = []
+        self._aud_filas = []
+        self.var_auditoria_resumen.set("")
+        self.var_auditoria_estado.set("")
+
+    def _auditoria_actualizar(self) -> None:
+        self._aud_limpiar()
+        destino = ruta_verdad(self.proyecto)
+        if not destino.is_file():
+            self.var_auditoria_estado.set(
+                "No hay plantilla; creala en el modo Plantilla."
+            )
+            return
+        modulo = cargar_modulo_verdad()
+        if modulo is None:
+            self.var_auditoria_estado.set(
+                "Módulo no disponible: falta engine/fenix_engine/verdad.py."
+            )
+            return
+        if not self.cargado:
+            self.var_auditoria_estado.set("Primero hay que cargar un documento.")
+            return
+        try:
+            verdad = modulo.cargar(destino)
+            parsed = self._datos_parser_guardados()
+            difs = list(modulo.comparar(verdad, parsed) or [])
+        except Exception as exc:  # noqa: BLE001
+            self.var_auditoria_estado.set(f"No se pudo comparar: {exc}")
+            return
+        try:
+            resumen = modulo.resumen(difs)
+        except Exception:  # noqa: BLE001
+            resumen = {}
+        self.var_auditoria_resumen.set(texto_resumen_auditoria(resumen))
+        filas = filas_auditoria(difs)
+        self._aud_filas = filas
+        if not filas:
+            self.var_auditoria_estado.set("sin diferencias")
+            return
+        for fila in filas:
+            self._aud_agregar(fila)
+        if self._marco_auditoria is not None and self._aud_canvas is not None:
+            self._enlazar_rueda_canvas(self._marco_auditoria, self._aud_canvas)
+        self._aud_reubicar()
+        self.var_auditoria_estado.set(
+            f"{len(filas)} diferencia(s) contra la plantilla. "
+            "Solo se muestran las diferencias."
+        )
+
+    def _aud_agregar(self, fila: dict) -> None:
+        canvas = self._aud_canvas
+        if canvas is None:
+            return
+        marco = tk.Frame(
+            canvas, bg=BG_ROW, highlightthickness=1, highlightbackground=BORDER
+        )
+        cabecera = tk.Frame(marco, bg=BG_ROW)
+        cabecera.pack(fill="x", padx=8, pady=(6, 2))
+        tk.Label(
+            cabecera,
+            text=texto_diferencia(fila),
+            bg=BG_ROW,
+            fg=FG,
+            anchor="w",
+            justify="left",
+            wraplength=430,
+            font=("DejaVu Sans", 9),
+        ).pack(side="left", fill="x", expand=True)
+        pagina = fila.get("pagina")
+        if pagina:
+            tk.Button(
+                cabecera,
+                text="ir a la página",
+                relief="flat",
+                bd=0,
+                bg=BG_ROW,
+                fg=ACCENT,
+                activebackground=BG_HUE,
+                cursor="hand2",
+                font=("DejaVu Sans", 8),
+                command=lambda p=pagina: self._ir_a_pagina(p),
+            ).pack(side="right", padx=(6, 0))
+        etiqueta = etiqueta_pagina(pagina, self._visor_total)
+        if etiqueta:
+            tk.Label(
+                marco,
+                text=etiqueta,
+                bg=BG_ROW,
+                fg=MUTED,
+                anchor="w",
+                font=("DejaVu Sans", 8),
+            ).pack(fill="x", padx=8, pady=(0, 4))
+        else:
+            tk.Frame(marco, bg=BG_ROW, height=4).pack(fill="x")
+        item = canvas.create_window((0, 0), window=marco, anchor="nw")
+        self._aud_items.append(item)
+        self._aud_frames.append(marco)
+
+    def _aud_reubicar(self) -> None:
+        canvas = self._aud_canvas
+        if canvas is None:
+            return
+        self.update_idletasks()
+        ancho = max(1, canvas.winfo_width())
+        y = 0
+        for item, frame in zip(self._aud_items, self._aud_frames, strict=False):
+            alto = max(1, frame.winfo_reqheight())
+            canvas.coords(item, 0, y)
+            canvas.itemconfigure(item, width=ancho)
+            y += alto + 6
+        canvas.configure(scrollregion=(0, 0, ancho, max(y, 1)))
+
+    def _ir_a_pagina(self, pagina: object) -> None:
+        """Usa el visor existente: abre «Documento original» en esa página."""
+        try:
+            numero = int(pagina)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return
+        if numero <= 0:
+            return
+        self.notebook.select(self._tab_original)
+        self._visor_ir_a(numero)
+
+    # ------------------------------------------------------- observaciones
+    def _construir_panel_observaciones(self) -> None:
+        """Panel flotante: no ocupa lugar en el árbol y guarda el mismo texto."""
+        panel = tk.Toplevel(self)
+        panel.title("Observaciones generales")
+        panel.geometry("560x300+180+160")
+        panel.configure(bg=BG)
+        panel.protocol("WM_DELETE_WINDOW", panel.withdraw)
+        tk.Label(
+            panel,
+            text="observaciones generales (se guardan en el JSON de verificación)",
+            bg=BG,
+            fg=MUTED,
+            anchor="w",
+            font=("DejaVu Sans", 8),
+        ).pack(fill="x", padx=10, pady=(8, 2))
+        marco = tk.Frame(panel, bg=BG)
+        marco.pack(fill="both", expand=True, padx=10, pady=(0, 6))
+        texto = tk.Text(
+            marco,
+            wrap="word",
+            font=("DejaVu Sans", 10),
+            bg="#ffffff",
+            fg=FG,
+            relief="solid",
+            bd=1,
+            padx=6,
+            pady=4,
+            undo=True,
+            highlightthickness=0,
+        )
+        barra = ttk.Scrollbar(marco, orient="vertical", command=texto.yview)
+        texto.configure(yscrollcommand=barra.set)
+        texto.pack(side="left", fill="both", expand=True)
+        barra.pack(side="right", fill="y")
+        self.observaciones = texto
+        ttk.Button(panel, text="Cerrar", command=panel.withdraw).pack(
+            anchor="e", padx=10, pady=(0, 10)
+        )
+        panel.withdraw()
+        self._panel_observaciones = panel
+
+    def _abrir_observaciones(self) -> None:
+        panel = self._panel_observaciones
+        if panel is None:
+            return
+        panel.deiconify()
+        panel.lift()
+        if self.observaciones is not None:
+            self.observaciones.focus_set()
+
+    def _cargar_observaciones(self, verificacion: dict | None) -> None:
+        if self.observaciones is None:
+            return
+        texto = ""
+        if isinstance(verificacion, dict):
+            texto = verificacion.get("observaciones") or ""
+        self.observaciones.delete("1.0", "end")
+        if texto:
+            self.observaciones.insert("1.0", str(texto))
+
+    # ------------------------------------------------ rueda por canvas propio
+    def _rueda_canvas(self, evento: tk.Event, canvas: tk.Canvas) -> str:
+        arriba = evento.num == 4 or getattr(evento, "delta", 0) > 0
+        canvas.yview_scroll(-2 if arriba else 2, "units")
+        return "break"
+
+    def _enlazar_rueda_canvas(self, widget: tk.Misc, canvas: tk.Canvas) -> None:
+        if debe_scrollear_canvas(widget.winfo_class()):
+            for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                widget.bind(
+                    secuencia, lambda e, c=canvas: self._rueda_canvas(e, c)
+                )
+        for hijo in widget.winfo_children():
+            self._enlazar_rueda_canvas(hijo, canvas)
+
     # ------------------------------------------------------------ helpers
     def _cerrar(self) -> None:
         self._cancelar_avance()
+        self._cerrar_visor_sistema()
         if self.proceso and self.proceso.poll() is None:
             self.proceso.terminate()
         self.destroy()
@@ -2710,6 +4469,8 @@ class Verificador(tk.Tk):
         self.cargado = False
         self._limpiar()
         self._limpiar_documento()
+        self._pl_reiniciar()
+        self._aud_limpiar()
         self._reiniciar_panel_izquierdo()
         self.var_guardado.set("")
         self._actualizar_doc()
@@ -2938,7 +4699,7 @@ class Verificador(tk.Tk):
         self.var_encabezado_resumen.set("")
         self.var_registro.set("")
         self.var_desaparecidos.set("")
-        self.observaciones = None
+        self._cargar_observaciones(None)
         self.cargado = False
         self.contar()
 
@@ -2987,6 +4748,7 @@ class Verificador(tk.Tk):
                 except (OSError, json.JSONDecodeError):
                     verificacion = {}
             self._limpiar()
+            self._cargar_observaciones(verificacion)
             self._registro_previo = migrar_registro(verificacion)
             plan = plan_registro(
                 parsed, documento.name if documento else ""
@@ -3789,7 +5551,8 @@ class Verificador(tk.Tk):
         # La cita se muestra completa, con wrap: la usuaria decide si está
         # completa leyéndola tal cual la entregó el parser.
         cabecera = (
-            f"B{estado['indice'] + 1} · p. {pagina if pagina is not None else '?'} · {cruda}"
+            f"B{estado['indice'] + 1} · {etiqueta_pagina(pagina, self._visor_total)}"
+            f" · {cruda}"
         )
         cabecera_frame, cabecera_label, estado_label = self._cabecera(
             cuerpo, cabecera, cruda, tamano=9
@@ -4325,26 +6088,17 @@ class Verificador(tk.Tk):
             cursor="hand2",
             command=lambda: self.buscar_texto(titulo or codigo),
         ).pack(side="right", padx=(6, 0))
+        pagina_sub = etiqueta_pagina(
+            subpunto.get("pagina"), self._visor_total
+        ) or "(sin página)"
         tk.Label(
             cuerpo,
-            text=f"subpunto · p. {subpunto.get('pagina')}",
+            text=f"subpunto · {pagina_sub}",
             bg=BG_ROW,
             fg=MUTED,
             anchor="w",
             font=("DejaVu Sans", 8),
         ).pack(fill="x")
-        self._enlazar_rueda(cuerpo)
-
-    def _crear_observaciones(self) -> None:
-        marco = tk.Frame(self._contenedor_actual or self.lienzo,
-                         bg=BG_ROW, highlightthickness=1,
-                         highlightbackground=BORDER)
-        marco.pack(fill="x", padx=4, pady=(0, 12))
-        cuerpo = tk.Frame(marco, bg=BG_ROW)
-        cuerpo.pack(fill="both", expand=True, padx=8, pady=8)
-        tk.Label(cuerpo, text="observaciones generales", bg=BG_ROW, fg=MUTED,
-                 anchor="w").pack(fill="x")
-        self.observaciones = self._editor(cuerpo, alto=4)
         self._enlazar_rueda(cuerpo)
 
     # ------------------------------------------------------- encabezado
@@ -4396,8 +6150,10 @@ class Verificador(tk.Tk):
         extra: str | None = None,
         aviso: str | None = None,
         alto: int = 2,
+        padre: tk.Misc | None = None,
+        texto_registro: str | None = None,
     ) -> None:
-        fila = self._fila_base(4, padre=self._caja_encabezado)
+        fila = self._fila_base(4, padre=padre or self._caja_encabezado)
         cuerpo = fila["cuerpo"]
         cab = tk.Frame(cuerpo, bg=BG_ROW)
         cab.pack(fill="x")
@@ -4449,7 +6205,11 @@ class Verificador(tk.Tk):
         else:
             clave_registro = f"encabezado:{datos.get('clave')}"
         self._preparar_sync(
-            fila, cuerpo, clave_registro, ["texto"], texto
+            fila,
+            cuerpo,
+            clave_registro,
+            ["texto"],
+            texto if texto_registro is None else texto_registro,
         )
         if extra:
             tk.Label(
@@ -4621,11 +6381,21 @@ class Verificador(tk.Tk):
             alto=3,
         )
 
+        self._cerrar_seccion()
+
+    def _crear_calidad_y_rechazos(self, parsed: dict) -> None:
+        """Calidad y citas rechazadas van al final de las tarjetas, no arriba.
+
+        Las claves de registro son las mismas de siempre
+        (``encabezado:calidad`` y ``encabezado:citas_rechazadas[:N]``): mover
+        la fila no cambia el JSON ni la re-auditoría por firmas.
+        """
         calidad = parsed.get("calidad")
         self._crear_fila_encabezado(
             etiqueta_encabezado("calidad"),
             {"tipo": "campo", "clave": "calidad", "valor": calidad},
             valor_texto=self._texto_calidad(calidad),
+            padre=self._contenedor_actual,
         )
 
         rechazadas = parsed.get("citas_rechazadas") or []
@@ -4633,6 +6403,9 @@ class Verificador(tk.Tk):
             self._crear_fila_encabezado(
                 etiqueta_encabezado("citas_rechazadas"),
                 {"tipo": "campo", "clave": "citas_rechazadas", "valor": None},
+                valor_texto="0 rechazadas",
+                texto_registro=self._texto_valor_encabezado(None),
+                padre=self._contenedor_actual,
             )
         for indice, cita in enumerate(rechazadas):
             cita = cita if isinstance(cita, dict) else {}
@@ -4640,8 +6413,9 @@ class Verificador(tk.Tk):
             motivo = cita.get("motivo")
             pagina = cita.get("pagina")
             etiqueta = f"cita rechazada {indice + 1}"
-            if pagina is not None:
-                etiqueta += f" · p. {pagina}"
+            pagina_texto = etiqueta_pagina(pagina, self._visor_total)
+            if pagina_texto:
+                etiqueta += f" · {pagina_texto}"
             self._crear_fila_encabezado(
                 etiqueta,
                 {
@@ -4658,9 +6432,8 @@ class Verificador(tk.Tk):
                 },
                 valor_texto=self._texto_valor_encabezado(cruda),
                 extra=f"motivo: {motivo if motivo else '(sin dato)'}",
+                padre=self._contenedor_actual,
             )
-
-        self._cerrar_seccion()
 
     def _construir_filas(self, parsed: dict) -> None:
         unidades = parsed.get("unidades") or []
@@ -4773,8 +6546,8 @@ class Verificador(tk.Tk):
             self._cerrar_seccion()
 
         self._nueva_seccion()
-        self._bloque("OBSERVACIONES")
-        self._crear_observaciones()
+        self._bloque("CALIDAD Y CITAS RECHAZADAS")
+        self._crear_calidad_y_rechazos(parsed)
         self._cerrar_seccion()
 
         if self._desaparecidos:
@@ -4918,7 +6691,7 @@ class Verificador(tk.Tk):
         self.lbl_contador_busqueda.configure(text=f"{self.indice_activo + 1} de {total}")
         pagina = pagina_en(offset, self._separadores)
         tramo = self.doc.get(inicio, fin)
-        rango_pagina = f"pág. {pagina}" if pagina is not None else "pág. ?"
+        rango_pagina = etiqueta_pagina(pagina, self._visor_total) or "pág. PDF ?"
         self.lbl_pagina.configure(
             text=f"{rango_pagina} · {len(tramo)} caracteres"
         )
@@ -5082,9 +6855,7 @@ class Verificador(tk.Tk):
             return []
         top = self.lienzo.winfo_rooty()
         bottom = top + self.lienzo.winfo_height()
-        filas = self.filas_unidades + self.filas_puntos
-        if self._encabezado_abierto:
-            filas = self.filas_encabezado + filas
+        filas = self.filas_encabezado + self.filas_unidades + self.filas_puntos
         for estado in self.estados_citas.values():
             filas.extend(estado["filas"])
         return [
@@ -5473,6 +7244,10 @@ class Verificador(tk.Tk):
         self._limpiar_documento()
         self._paned.pack_forget()
         self._barra_bottom.pack_forget()
+        if self._marco_modo_plantilla is not None:
+            self._marco_modo_plantilla.pack_forget()
+        if self._caja_modos is not None:
+            self._caja_modos.pack_forget()
         if self._cierre is not None:
             self._cierre.destroy()
         resumen = self._resumen_final

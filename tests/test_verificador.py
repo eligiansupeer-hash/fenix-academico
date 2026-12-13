@@ -4,7 +4,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "console"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine"))
 
+import verificador  # noqa: E402
 from verificador import (  # noqa: E402
     ACTIVA_BG,
     COINCIDENCIA_BG,
@@ -14,6 +16,7 @@ from verificador import (  # noqa: E402
     HistorialMarcas,
     Verificador,
     analizar_codigo,
+    armar_arbol,
     bloques_documento,
     cache_parser_vigente,
     categoria_efectiva,
@@ -24,18 +27,27 @@ from verificador import (  # noqa: E402
     coincidencias_documento,
     comando_convertir_pdf,
     comando_render_pagina,
+    comando_visor,
     comparar_registro,
     construir_salida,
+    construir_verdad,
     contadores,
+    contar_metadatos,
     debe_scrollear_canvas,
+    destino_tarjeta,
     estado_banda_archivo,
     estado_banda_codigo,
     estado_verificacion,
     etiqueta_encabezado,
+    etiqueta_pagina,
+    filas_auditoria,
     firma_texto,
     formatear_pertenece_a,
     fuente_visual,
     fusionar_entrada,
+    geometria_en_listado,
+    geometria_tk,
+    geometria_ventanas,
     guardar_decision_nomenclatura,
     indice_busqueda,
     indice_documento,
@@ -50,19 +62,31 @@ from verificador import (  # noqa: E402
     normalizar_consulta,
     normalizar_panel,
     normalizar_pertenece_a,
+    nueva_tarjeta,
     pagina_en,
     pagina_reutilizable,
     parece_regex,
     parsear_pagina,
     plan_registro,
+    profundidad_tarjetas,
     proporcion_escala,
     resumen_lente,
+    resumen_metadatos,
     resumir_registro,
     ruta_cache_paginas,
+    ruta_original,
     ruta_pagina_png,
     ruta_pdf_convertido,
+    ruta_verdad,
+    tarjetas_desde_verdad,
     texto_busqueda_encabezado,
+    texto_diferencia,
+    texto_resumen_auditoria,
     tipo_por_etiqueta,
+    titulo_metadatos,
+    validar_tarjetas,
+    ventana_por_pid,
+    ventana_por_titulo,
     zoom_siguiente,
 )
 
@@ -1222,3 +1246,374 @@ def test_siguiente_pendiente_da_la_vuelta_y_no_devuelve_el_actual(tmp_path, monk
     assert app._siguiente_pendiente(3) is None
     # Desde el arranque (desde=0) sí puede devolver el actual primero.
     assert app._siguiente_pendiente(0) == 2
+
+
+# ------------------------------------------------- plantilla de verdad humana
+def _tarjetas_ejemplo() -> list[dict]:
+    return [
+        nueva_tarjeta("unidad", 1, "Unidad I: La intervención social", "unidad"),
+        nueva_tarjeta("punto", 2, "1.1 Concepto de intervención"),
+        nueva_tarjeta(
+            "cita",
+            3,
+            "Carballeda, A. (2002). La intervención en lo social.",
+            "específica",
+        ),
+        nueva_tarjeta("subpunto", 4, "1.1.1 El campo de la intervención"),
+        nueva_tarjeta("cita", 5, "Bourdieu, P. (1997). Razones prácticas.", "general"),
+        nueva_tarjeta("unidad", 6, "Eje II: Diagnóstico", "eje"),
+        nueva_tarjeta("punto", 7, "2.1 Instrumentos"),
+    ]
+
+
+def test_arbol_plantilla_respeta_orden_y_anidamiento():
+    arbol = armar_arbol(_tarjetas_ejemplo())
+    assert len(arbol["unidades"]) == 2
+    assert arbol["sin_ubicar"] == []
+    primera = arbol["unidades"][0]
+    assert primera["tarjeta"]["texto"].startswith("Unidad I")
+    punto = primera["puntos"][0]
+    assert punto["tarjeta"]["texto"] == "1.1 Concepto de intervención"
+    # La cita entró cuando el último abierto era el punto: cuelga de él.
+    assert [c["texto"][:12] for c in punto["citas"]] == ["Carballeda, "]
+    subpunto = punto["subpuntos"][0]
+    assert subpunto["tarjeta"]["texto"] == "1.1.1 El campo de la intervención"
+    # La cita posterior al subpunto cuelga del subpunto.
+    assert [c["texto"][:10] for c in subpunto["citas"]] == ["Bourdieu, "]
+    assert arbol["unidades"][1]["puntos"][0]["tarjeta"]["texto"] == "2.1 Instrumentos"
+
+    profundidad = profundidad_tarjetas(arbol)
+    assert profundidad == {1: 0, 2: 1, 3: 2, 4: 2, 5: 3, 6: 0, 7: 1}
+
+
+def test_arbol_plantilla_cita_sin_punto_va_a_general():
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("cita", 2, "Obra general", "obligatoria"),
+        nueva_tarjeta("subpunto", 3, "suelto"),
+    ]
+    arbol = armar_arbol(tarjetas)
+    assert [c["texto"] for c in arbol["citas_generales"]] == ["Obra general"]
+    # Un subpunto sin punto no se inventa contenedor: queda sin ubicar.
+    assert [t["ident"] for t in arbol["sin_ubicar"]] == [3]
+
+
+def test_destino_tarjeta_respeta_el_orden_de_insercion():
+    assert destino_tarjeta([], "unidad") == "raiz"
+    assert destino_tarjeta([], "punto") is None
+    assert destino_tarjeta([nueva_tarjeta("unidad", 1, "U", "unidad")], "punto") == "unidad"
+    assert destino_tarjeta([nueva_tarjeta("unidad", 1, "U", "unidad")], "subpunto") is None
+    con_punto = [
+        nueva_tarjeta("unidad", 1, "U", "unidad"),
+        nueva_tarjeta("punto", 2, "P"),
+    ]
+    assert destino_tarjeta(con_punto, "cita") == "punto"
+    con_subpunto = [*con_punto, nueva_tarjeta("subpunto", 3, "S")]
+    assert destino_tarjeta(con_subpunto, "cita") == "subpunto"
+
+
+def test_validar_tarjetas_antes_de_guardar():
+    assert validar_tarjetas([]) == ["la plantilla está vacía: empezá con «+ Unidad»"]
+    solo_unidad = [nueva_tarjeta("unidad", 1, "Unidad I", "unidad")]
+    assert validar_tarjetas(solo_unidad) == []
+
+    sin_texto = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("punto", 2, "   "),
+    ]
+    errores = validar_tarjetas(sin_texto)
+    assert any("sin texto" in error for error in errores)
+
+    huerfano = [nueva_tarjeta("punto", 1, "Punto sin unidad")]
+    errores = validar_tarjetas(huerfano)
+    assert any("no tiene unidad que la contenga" in error for error in errores)
+    assert any("no hay ninguna unidad" in error for error in errores)
+
+    categoria_mala = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("punto", 2, "P"),
+        nueva_tarjeta("cita", 3, "Obra", "inventada"),
+    ]
+    assert any("categoría de cita" in e for e in validar_tarjetas(categoria_mala))
+
+
+def test_construir_verdad_produce_el_esquema_del_modulo(tmp_path, monkeypatch):
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    from fenix_engine import verdad as modulo_verdad
+
+    verdad = construir_verdad(
+        _tarjetas_ejemplo(),
+        metadatos={"catedra": "Teoría III", "anio": "2026"},
+        formato="bolilla",
+        documento="programa.pdf",
+        proyecto="teoria-iii",
+        base=modulo_verdad.verdad_vacia("programa.pdf", "teoria-iii"),
+    )
+    assert modulo_verdad.validar(verdad) == []
+    assert verdad["esquema"] == modulo_verdad.ESQUEMA_VERSION
+    assert verdad["formato"] == "bolilla"
+    assert verdad["metadatos"]["catedra"] == "Teoría III"
+    primera = verdad["unidades"][0]
+    assert primera["tipo"] == "unidad"
+    assert primera["titulo"].startswith("Unidad I")
+    assert primera["puntos"][0]["titulo"] == "1.1 Concepto de intervención"
+    # La tilde de la UI viaja al esquema sin tilde.
+    cita = primera["puntos"][0]["citas"][0]
+    assert cita["categoria"] == "especifica"
+    assert verdad["unidades"][1]["tipo"] == "eje"
+    # El aplanado conserva el orden del documento con rutas.
+    rutas = [item["ruta"] for item in verdad["esperado"]]
+    assert rutas == ["1", "1.1", "1.1.1", "1.1.1", "1.1", "2", "2.1"]
+
+
+def test_tarjetas_desde_verdad_ida_y_vuelta():
+    original = _tarjetas_ejemplo()
+    verdad = construir_verdad(
+        original, formato="unidad", documento="p.pdf", proyecto="p"
+    )
+    tarjetas, metadatos, formato = tarjetas_desde_verdad(verdad)
+    assert formato["unidad"] == "unidad"
+    assert metadatos["catedra"] == ""
+    # Mismo árbol y mismo orden, aunque los ident se renumeran.
+    assert [
+        (t["tipo"], t["texto"], t["categoria"]) for t in tarjetas
+    ] == [(t["tipo"], t["texto"], t["categoria"]) for t in original]
+    arbol = armar_arbol(tarjetas)
+    subpunto = arbol["unidades"][0]["puntos"][0]["subpuntos"][0]
+    assert [c["texto"][:10] for c in subpunto["citas"]] == ["Bourdieu, "]
+
+
+def test_auditoria_sin_diferencias_no_muestra_nada():
+    from fenix_engine import verdad as modulo_verdad
+
+    plantilla = construir_verdad(
+        [
+            nueva_tarjeta("unidad", 1, "Unidad I: Concepto", "unidad"),
+            nueva_tarjeta("punto", 2, "1.1 La intervención"),
+            nueva_tarjeta(
+                "cita", 3, "Carballeda, A. (2002). La intervención en lo social."
+            ),
+        ],
+        documento="p.pdf",
+        proyecto="p",
+    )
+    parsed = {
+        "unidades": [
+            {
+                "numero": 1,
+                "titulo": "Unidad I: Concepto",
+                "pagina": 3,
+                "puntos": [{"codigo": "1.1", "titulo": "1.1 La intervención", "pagina": 4}],
+            }
+        ],
+        "citas": [
+            {
+                "id": "a",
+                "cruda": "Carballeda, A. (2002). La intervención en lo social.",
+                "pagina": 5,
+                "categoria": "obligatoria",
+                "alcance_nodo": {"tipo": "punto", "codigo": "1.1"},
+            }
+        ],
+        "metadatos": {},
+    }
+    difs = modulo_verdad.comparar(plantilla, parsed)
+    assert difs == []
+    assert filas_auditoria(difs) == []
+    assert texto_resumen_auditoria(modulo_verdad.resumen(difs)) == "sin diferencias"
+
+    # Y si el parser dice otra cosa, la diferencia aparece con página.
+    parsed["unidades"][0]["titulo"] = "Unidad I: Otra cosa"
+    difs = modulo_verdad.comparar(plantilla, parsed)
+    filas = filas_auditoria(difs)
+    assert len(filas) == 1
+    assert filas[0]["nivel"] == "unidad"
+    assert filas[0]["pagina"] == 3
+    assert "Otra cosa" in texto_diferencia(filas[0])
+    assert "1 diferencia" in texto_resumen_auditoria(modulo_verdad.resumen(difs))
+
+
+class _VarFalsa:
+    def __init__(self, valor: str = "") -> None:
+        self.valor = valor
+
+    def get(self) -> str:
+        return self.valor
+
+    def set(self, valor: str) -> None:
+        self.valor = valor
+
+
+class _ModuloVerdadFalso:
+    def __init__(self, errores: list[str] | None = None) -> None:
+        self.errores = list(errores or [])
+        self.guardados: list[tuple[dict, Path]] = []
+
+    def verdad_vacia(self, documento: str, proyecto: str = "") -> dict:
+        return {"esquema": 1, "documento": documento, "proyecto": proyecto}
+
+    def validar(self, verdad: dict) -> list[str]:
+        return list(self.errores)
+
+    def guardar(self, verdad: dict, ruta: Path) -> Path:
+        self.guardados.append((verdad, Path(ruta)))
+        return Path(ruta)
+
+
+def _app_plantilla(tarjetas: list[dict]) -> Verificador:
+    app = Verificador.__new__(Verificador)
+    app._pl_tarjetas = list(tarjetas)
+    app._pl_frames = {}
+    app._pl_ident = len(tarjetas)
+    app.documento = None
+    app.proyecto = "proyecto"
+    app.var_plantilla_estado = _VarFalsa()
+    app.var_pl_formato = _VarFalsa("unidad")
+    app._pl_metadatos_texto = lambda: {"catedra": "Teoría III"}
+    app._estado = lambda _texto: None
+    return app
+
+
+def test_guardar_plantilla_no_escribe_si_validar_devuelve_errores(tmp_path, monkeypatch):
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    modulo = _ModuloVerdadFalso(["unidades[0].titulo: no puede estar vacío"])
+    monkeypatch.setattr(verificador, "cargar_modulo_verdad", lambda: modulo)
+    app = _app_plantilla([nueva_tarjeta("unidad", 1, "Unidad I", "unidad")])
+    app._pl_guardar()
+    assert modulo.guardados == []
+    assert not ruta_verdad("proyecto").exists()
+    assert "No se guardó" in app.var_plantilla_estado.get()
+    assert "unidades[0].titulo" in app.var_plantilla_estado.get()
+
+
+def test_guardar_plantilla_escribe_en_proyecto_verdad(tmp_path, monkeypatch):
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    modulo = _ModuloVerdadFalso()
+    monkeypatch.setattr(verificador, "cargar_modulo_verdad", lambda: modulo)
+    app = _app_plantilla(_tarjetas_ejemplo())
+    app._pl_guardar()
+    assert len(modulo.guardados) == 1
+    verdad, ruta = modulo.guardados[0]
+    assert ruta == ruta_verdad("proyecto")
+    assert ruta.name == "verdad.json"
+    assert ruta.parent.name == "verdad"
+    assert verdad["unidades"][0]["titulo"].startswith("Unidad I")
+    assert "guardada" in app.var_plantilla_estado.get()
+
+
+def test_guardar_plantilla_sin_modulo_no_escribe(tmp_path, monkeypatch):
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    monkeypatch.setattr(verificador, "cargar_modulo_verdad", lambda: None)
+    app = _app_plantilla(_tarjetas_ejemplo())
+    app._pl_guardar()
+    assert not ruta_verdad("proyecto").exists()
+    assert "módulo no disponible" in app.var_plantilla_estado.get()
+
+
+def test_ruta_verdad_y_ruta_original_en_el_proyecto(tmp_path, monkeypatch):
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    esperada = tmp_path / "fenix" / "proyectos" / "teoria-iii" / "verdad" / "verdad.json"
+    assert ruta_verdad("Teoría III") == esperada
+
+    raiz = tmp_path / "fenix" / "proyectos" / "teoria-iii"
+    (raiz / "raw").mkdir(parents=True)
+    pdf = raiz / "raw" / "programa.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    documento = tmp_path / "Escritorio" / "programa.pdf"
+    documento.parent.mkdir()
+    documento.write_bytes(b"%PDF-1.4")
+    # Prefiere la copia de raw/ antes que el archivo suelto.
+    assert ruta_original(documento, "teoria-iii") == pdf
+    assert ruta_original(None, "teoria-iii") is None
+
+
+def test_etiqueta_pagina_aclara_que_es_el_pdf():
+    assert etiqueta_pagina(3, 40) == "pág. PDF 3/40"
+    assert etiqueta_pagina(12) == "pág. PDF 12"
+    assert etiqueta_pagina(None, 40) == ""
+    assert etiqueta_pagina(0, 40) == ""
+    assert etiqueta_pagina("no es un número") == ""
+
+
+def test_ventana_por_pid_y_por_titulo_leen_wmctrl_lp():
+    salida = (
+        "0x03a00007  0 1774   juana  Terminal\n"
+        "0x04c0000a  0 4321   juana  01-teoria.pdf - Evince\n"
+    )
+    assert ventana_por_pid(salida, 4321) == "0x04c0000a"
+    assert ventana_por_pid(salida, 9999) is None
+    assert ventana_por_titulo(salida, "01-teoria") == "0x04c0000a"
+    assert ventana_por_titulo(salida, "OTRO") is None
+    assert ventana_por_titulo(salida, "") is None
+
+
+def test_geometria_ventanas_reparte_cuarenta_sesenta():
+    consola, visor = geometria_ventanas(1920, 1080)
+    assert consola == "0,0,0,768,1080"
+    assert visor == "0,768,0,1152,1080"
+    assert int(consola.split(",")[3]) + int(visor.split(",")[3]) == 1920
+
+    # En pantallas chicas manda el mínimo de la ventana: no hay superposición.
+    consola, visor = geometria_ventanas(1366, 768, 980)
+    assert consola == "0,0,0,980,768"
+    assert visor == "0,980,0,386,768"
+    assert int(visor.split(",")[1]) == 980
+
+
+def test_geometria_tk_y_listado_de_wmctrl():
+    assert geometria_tk("0,0,0,768,1080") == "768x1080+0+0"
+    assert geometria_tk("0,768,0,1152,1080") == "1152x1080+768+0"
+    assert geometria_tk("no es geometría") == ""
+
+    salida = (
+        "0x03400022  0 556  58   820  768  eli 01-teoria.pdf\n"
+        "0x01600007 -1 0    0    1366 768  eli escritorio\n"
+    )
+    assert geometria_en_listado(salida, "0x03400022") == (556, 58, 820, 768)
+    assert geometria_en_listado(salida, "0x99999999") is None
+    assert geometria_en_listado(salida, "") is None
+
+
+def test_comando_visor_prefiere_evince_y_cae_a_xdg_open(monkeypatch):
+    monkeypatch.setattr(
+        verificador.shutil,
+        "which",
+        lambda nombre: "/usr/bin/evince" if nombre == "evince" else None,
+    )
+    assert comando_visor(Path("/tmp/a.pdf")) == [
+        "evince",
+        "--new-window",
+        "/tmp/a.pdf",
+    ]
+    monkeypatch.setattr(
+        verificador.shutil,
+        "which",
+        lambda nombre: "/usr/bin/xdg-open" if nombre == "xdg-open" else None,
+    )
+    assert comando_visor(Path("/tmp/a.pdf")) == ["xdg-open", "/tmp/a.pdf"]
+    monkeypatch.setattr(verificador.shutil, "which", lambda _nombre: None)
+    assert comando_visor(Path("/tmp/a.pdf")) is None
+
+
+def test_titulo_metadatos_resume_lo_cargado_y_cambia_la_flecha():
+    vacio = titulo_metadatos({}, abierto=False)
+    assert vacio == "Metadatos de la cátedra ▸ (0/10)"
+    cargados = {
+        "institucion": "UNSJ",
+        "carrera": "Trabajo Social",
+        "anio": "2026",
+        "equipo": "Prof. Titular: Valeria Ros Segura",
+    }
+    abierto = titulo_metadatos(cargados, abierto=True)
+    assert abierto == (
+        "Metadatos de la cátedra ▾ (4/10) · UNSJ · Trabajo Social · 2026"
+    )
+    assert contar_metadatos(cargados) == (4, 10)
+    assert contar_metadatos({"anio": "   "}) == (0, 10)
+
+
+def test_resumen_metadatos_cae_a_otro_campo_si_faltan_los_tres():
+    assert resumen_metadatos({"catedra": "Teoría III"}) == "Teoría III"
+    assert resumen_metadatos({"institucion": "UNSJ", "anio": "2026"}) == "UNSJ · 2026"
+    assert resumen_metadatos({}) == ""
+    assert resumen_metadatos(None) == ""
