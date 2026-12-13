@@ -491,7 +491,9 @@ def _agregar_sin_comparar(
 
 
 def _comparar_verdad_negativa(
-    verdad: str, actuales: list[tuple[str, str]]
+    verdad: str,
+    actuales: list[tuple[str, str]],
+    correcciones: list[tuple[str, str]] | None = None,
 ) -> tuple[str, str]:
     """Verifica que el texto de una verdad negativa ya no exista.
 
@@ -501,7 +503,10 @@ def _comparar_verdad_negativa(
 
     - texto ausente de todas las filas → ``ok_ausente``;
     - texto exacto en una fila → ``difiere``;
-    - texto contenido en una fila más larga → ``presente_dentro_de``.
+    - texto contenido en una fila más larga → ``presente_dentro_de``, salvo
+      que la corrección humana de esa misma fila lo contenga: el revisor ya
+      declaró que el fragmento pertenece a esa entrada (fusión), no que sea
+      una entrada propia.
     """
     verdad_norm = normalizar(verdad)
     if not verdad_norm:
@@ -518,11 +523,53 @@ def _comparar_verdad_negativa(
     for codigo, texto, actual_norm in normalizadas:
         if actual_norm and verdad_norm in actual_norm:
             referencia = codigo or "una fila sin código"
+            if _absorbida_por_correccion(codigo, actual_norm, verdad_norm, correcciones):
+                return "ok_ausente", (
+                    f"la entrada marcada «falso» quedó absorbida en la "
+                    f"corrección humana de {referencia}"
+                )
             return "presente_dentro_de", (
                 "la entrada marcada «falso» sigue presente dentro de "
                 f"{referencia}: «{texto[:90]}»"
             )
     return "ok_ausente", "la entrada marcada «falso» ya no está"
+
+
+def _correcciones_humanas(revision: list[dict]) -> list[tuple[str, str]]:
+    """Pares ``(codigo, correcto)`` de la revisión, solo filas corregidas."""
+    return [
+        (str(fila.get("codigo") or ""), str(fila.get("correcto") or ""))
+        for fila in revision
+        if str(fila.get("correcto") or "").strip()
+    ]
+
+
+def _absorbida_por_correccion(
+    codigo: str,
+    actual_norm: str,
+    verdad_norm: str,
+    correcciones: list[tuple[str, str]] | None,
+) -> bool:
+    """¿La corrección humana de esa fila declara el fragmento dentro de ella?
+
+    La fila del parser fue reemplazada por un texto humano que (a) conserva lo
+    que el parser tenía y (b) contiene el fragmento marcado como falso.  Es la
+    fusión explícita: el fragmento no es una entrada propia, pero tampoco
+    desapareció del documento.
+    """
+    if not correcciones or not actual_norm:
+        return False
+    for clave, correcto in correcciones:
+        if clave != codigo:
+            continue
+        correcto_norm = normalizar(correcto)
+        if (
+            correcto_norm
+            and verdad_norm in correcto_norm
+            and actual_norm in correcto_norm
+        ):
+            return True
+    return False
 
 
 def comparar_unidades(
@@ -545,7 +592,9 @@ def comparar_unidades(
                 (str(item.get("numero") or ""), str(item.get("titulo") or ""))
                 for item in actuales
             ]
-            clasificacion, causa = _comparar_verdad_negativa(verdad, pares)
+            clasificacion, causa = _comparar_verdad_negativa(
+                verdad, pares, _correcciones_humanas(revision)
+            )
             filas.append(
                 Fila(
                     "unidad", codigo, estado, clasificacion, causa,
@@ -619,7 +668,9 @@ def comparar_puntos(
                 (str(item.get("codigo") or ""), str(item.get("titulo") or ""))
                 for item in actuales
             ]
-            clasificacion, causa = _comparar_verdad_negativa(verdad, pares)
+            clasificacion, causa = _comparar_verdad_negativa(
+                verdad, pares, _correcciones_humanas(revision)
+            )
             filas.append(
                 Fila(
                     "punto", codigo, estado, clasificacion, causa,

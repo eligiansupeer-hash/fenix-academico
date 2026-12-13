@@ -576,6 +576,38 @@ def test_verdad_negativa_contenida_en_fila_mas_larga_es_presente_dentro_de(
     assert resultado.exit_code == 1
 
 
+def test_verdad_negativa_absorbida_por_la_correccion_humana_es_ok_ausente():
+    """El fragmento marcado «falso» pertenece a una fila corregida: no es defecto."""
+    clasificacion, causa = aceptacion._comparar_verdad_negativa(
+        "Movimientos",
+        [
+            (
+                "2.1",
+                "-Problematización. Actores Sociales. Movimientos Sociales, "
+                "grupos y organizaciones sociales.",
+            )
+        ],
+        [
+            (
+                "2.1",
+                "-Problematización. Actores Sociales.\nMovimientos\nSociales, "
+                "grupos y organizaciones sociales.",
+            )
+        ],
+    )
+    assert clasificacion == "ok_ausente"
+    assert "absorbida" in causa
+
+
+def test_verdad_negativa_contenida_sigue_fallando_sin_correccion_humana():
+    clasificacion, _ = aceptacion._comparar_verdad_negativa(
+        "Movimientos",
+        [("2.1", "Problematización. Actores Sociales. Movimientos Sociales.")],
+        [("2.1", "Problematización. Actores Sociales.")],
+    )
+    assert clasificacion == "presente_dentro_de"
+
+
 def test_verdad_negativa_prefiere_coincidencia_exacta_sobre_contenida():
     actuales = [
         ("1.1", "El texto inválido y algo más"),

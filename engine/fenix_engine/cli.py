@@ -15,7 +15,7 @@ from xml.etree import ElementTree
 from . import __version__
 from .batch import imprimir_tabla, procesar_carpeta
 from .exportar import exportar_markdown
-from .ingest import estado, ingerir
+from .ingest import auditar_extraccion, estado, ingerir
 from .parse import parsear_proyecto
 from .paths import crear, escribir_json, proyecto
 
@@ -86,6 +86,36 @@ def _paginas_docx(archivo: Path) -> list[dict]:
     ]
 
 
+def _imprimir_auditoria(informe: dict) -> None:
+    """Tabla legible del informe de extracción (determinista, sin LLM)."""
+    for fuente in informe["fuentes"]:
+        nombre = fuente["archivo"] or fuente["id"] or "fuente"
+        if fuente["sin_extractor"]:
+            print(f"[auditoría] {nombre}: sin extractor de texto")
+            continue
+        print(
+            f"[auditoría] {nombre} · {len(fuente['paginas'])} página(s) · "
+            f"{fuente['caracteres']} caracteres · {fuente['palabras']} palabras"
+        )
+        if not fuente["paginas"]:
+            continue
+        print("  pág.  caracteres  palabras  banderas")
+        for pagina in fuente["paginas"]:
+            banderas = ", ".join(pagina["banderas"]) or "-"
+            print(
+                f"  {pagina['pagina']:>4}  {pagina['caracteres']:>10}  "
+                f"{pagina['palabras']:>8}  {banderas}"
+            )
+        print(f"  páginas con banderas: {fuente['paginas_con_banderas']}")
+    totales = informe["totales"]
+    print(
+        f"[auditoría] total: {totales['fuentes']} fuente(s) · "
+        f"{totales['paginas']} página(s) · {totales['caracteres']} caracteres · "
+        f"{totales['palabras']} palabras · "
+        f"{totales['paginas_con_banderas']} página(s) con banderas"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="fenix", description="Motor académico Fénix")
     parser.add_argument("--version", action="version", version=f"fenix {__version__}")
@@ -96,6 +126,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--proyecto", required=True)
     p.add_argument("--catedra", default="")
     p.add_argument("--carrera", default="")
+    p.add_argument(
+        "--verificar",
+        action="store_true",
+        help="informe determinista por fuente y página (caracteres, palabras, banderas)",
+    )
 
     pa = sub.add_parser("parse", help="estructura unidades, puntos y citas")
     pa.add_argument("proyecto")
@@ -149,11 +184,27 @@ def main(argv: list[str] | None = None) -> int:
                     },
                 )
                 print(f"[ok] docx sin LibreOffice: {len(paginas)} página(s) -> {ruta / 'work'}")
+                if args.verificar:
+                    _imprimir_auditoria(
+                        auditar_extraccion(
+                            {
+                                "fuentes": [
+                                    {
+                                        "id": "F01",
+                                        "archivo": archivo.name,
+                                        "texto": paginas,
+                                    }
+                                ]
+                            }
+                        )
+                    )
                 return 0
 
         datos = ingerir(ruta)
         total = sum(f.get("paginas", 0) for f in datos["fuentes"])
         print(f"[ok] {len(datos['fuentes'])} fuente(s), {total} página(s) -> {ruta / 'work'}")
+        if args.verificar:
+            _imprimir_auditoria(auditar_extraccion(datos))
         return 0
 
     if args.cmd == "parse":

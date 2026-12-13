@@ -39,6 +39,11 @@ fenix ingest ~/catedra/teoria-intervencion-1 --proyecto ti1 --catedra "Teoría d
 fenix status ti1
 ```
 
+`fenix ingest <carpeta> --proyecto <nombre> --verificar` agrega un informe
+determinista por fuente y página (caracteres, palabras y banderas objetivas
+`pagina_sin_texto`, `caracteres_reemplazo`, `ligaduras`, `texto_muy_corto`)
+para auditar lo que recibe el parser. No usa LLM ni modifica `extracted.json`.
+
 Los datos viven en `$FENIX_HOME` (por defecto `~/.fenix-academico/proyectos`).
 La carpeta del proyecto **es** el estado. No hay base de datos de sesiones.
 

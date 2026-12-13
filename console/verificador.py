@@ -5,9 +5,11 @@ Ventana de dos paneles:
 
   - izquierda: una fila por unidad y por punto, con casillas para marcar
     errores, un editor multilínea para la corrección y una nota;
-  - derecha: el texto completo del documento, legible, seleccionable y
-    copiable (la copia la hace la usuaria con Ctrl+C: la app no toca el
-    portapapeles).
+  - derecha: dos solapas. «Texto extraído» muestra el documento completo,
+    legible, seleccionable y copiable (la copia la hace la usuaria con
+    Ctrl+C: la app no toca el portapapeles). «Documento original» muestra
+    la página real del PDF rasterizada, con navegación y zoom, para poder
+    contrastar negritas, tamaños y sangrías contra lo que dijo el parser.
 
 Abajo, contadores en vivo y dos botones: guardar el JSON de verificación y
 abrir la carpeta donde quedó. La UI no procesa: llama a los verbos del motor
@@ -27,14 +29,17 @@ import json
 import os
 import queue
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import tkinter as tk
 import tokenize
 import traceback
 import unicodedata
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -1318,6 +1323,130 @@ def pagina_en(offset: int, separadores: list[tuple[int, int]]) -> int | None:
     return None
 
 
+# ------------------------------------------------- visor del original
+# La página se rasteriza desde el PDF que produjo la ingesta (el mismo que
+# fijó la numeración de cada fila) y se cachea en ``<proyecto>/work/pages``.
+DPI_PAGINA = 110
+CARPETA_PAGINAS = "pages"
+PATRON_PAGINA_ENTRADA = re.compile(r"^\s*(\d+)\s*(?:/\s*(\d+))?\s*$")
+# Escaleras de zoom: todas son fracciones con numerador y denominador <= 7,
+# así el escalado de la PhotoImage (zoom/subsample) no dispara la memoria.
+ESCALAS_ZOOM: tuple[float, ...] = (0.5, 2 / 3, 0.75, 5 / 6, 1.0, 1.2, 1.5, 1.75, 2.0)
+
+
+def ruta_cache_paginas(proyecto: Path) -> Path:
+    """Carpeta de caché del visor dentro del proyecto."""
+    return proyecto / "work" / CARPETA_PAGINAS
+
+
+def ruta_pagina_png(cache: Path, numero: int) -> Path:
+    """PNG cacheado de una página, con nombre estable y ordenable."""
+    return cache / f"pagina-{numero:04d}.png"
+
+
+def ruta_pdf_convertido(cache: Path, origen: Path) -> Path:
+    """PDF del original de oficina (LibreOffice lo deja con el mismo tallo)."""
+    return cache / f"{origen.stem}.pdf"
+
+
+def comando_render_pagina(
+    pdf: Path, numero: int, cache: Path, dpi: int = DPI_PAGINA
+) -> list[str]:
+    """Orden de ``pdftoppm`` que rasteriza una única página a PNG."""
+    destino = ruta_pagina_png(cache, numero)
+    return [
+        "pdftoppm",
+        "-f",
+        str(numero),
+        "-l",
+        str(numero),
+        "-r",
+        str(dpi),
+        "-png",
+        "-singlefile",
+        str(pdf),
+        str(destino.with_suffix("")),
+    ]
+
+
+def comando_convertir_pdf(origen: Path, cache: Path) -> list[str]:
+    """Orden de LibreOffice que convierte .docx/.odt a PDF una sola vez."""
+    perfil = Path(tempfile.gettempdir()) / "fenix-verificador-libreoffice"
+    return [
+        "libreoffice",
+        "--headless",
+        f"-env:UserInstallation={perfil.as_uri()}",
+        "--convert-to",
+        "pdf",
+        "--outdir",
+        str(cache),
+        str(origen),
+    ]
+
+
+def pagina_reutilizable(ruta: Path) -> bool:
+    """True si el archivo de caché ya existe y no está vacío."""
+    try:
+        return ruta.is_file() and ruta.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def parsear_pagina(texto: str, total: int) -> int | None:
+    """Convierte «N/M» o «N» en una página válida; None si no se entiende.
+
+    Si hay más páginas que el total (o menos de 1), se recorta al rango.
+    """
+    coincidencia = PATRON_PAGINA_ENTRADA.match(texto or "")
+    if not coincidencia:
+        return None
+    numero = int(coincidencia.group(1))
+    if total > 0:
+        return max(1, min(numero, total))
+    return numero if numero >= 1 else None
+
+
+def fuente_visual(documento: Path, raiz: Path) -> Path:
+    """Archivo del que se renderiza la página, sin tocar el original.
+
+    La ingesta deja el PDF en ``raw/`` (convirtiendo .docx/.odt) y mueve el
+    original de oficina a ``raw/originales/``. El PDF manda porque es el que
+    fijó la numeración que traen las filas del registro.
+    """
+    raw = raiz / "raw"
+    pdf = raw / f"{documento.stem}.pdf"
+    directo = raw / documento.name
+    original = raw / "originales" / documento.name
+    if documento.suffix.lower() == ".pdf" and directo.is_file():
+        return directo
+    if pdf.is_file():
+        return pdf
+    if original.is_file():
+        return original
+    if directo.is_file():
+        return directo
+    return documento
+
+
+def proporcion_escala(escala: float) -> tuple[int, int]:
+    """(zoom, subsample) enteros de PhotoImage que aproximan la escala."""
+    fraccion = Fraction(max(0.125, escala)).limit_denominator(8)
+    return fraccion.numerator, fraccion.denominator
+
+
+def zoom_siguiente(actual: float, arriba: bool) -> float:
+    """Escala inmediatamente superior o inferior de ``ESCALAS_ZOOM``."""
+    if arriba:
+        for escala in ESCALAS_ZOOM:
+            if escala > actual + 1e-9:
+                return escala
+        return ESCALAS_ZOOM[-1]
+    for escala in reversed(ESCALAS_ZOOM):
+        if escala < actual - 1e-9:
+            return escala
+    return ESCALAS_ZOOM[0]
+
+
 def bloques_documento(extraido: dict) -> list[tuple[str, str]]:
     """Devuelve el documento como bloques (texto, tag) con separadores de página."""
     paginas = fuente_rectora(extraido).get("texto") or []
@@ -1718,6 +1847,23 @@ class Verificador(tk.Tk):
         self._lente_lista: tk.Listbox | None = None
         self.var_lente_resumen = tk.StringVar(value="")
 
+        # Visor del original (pestaña derecha): página rasterizada del PDF
+        # que produjo la ingesta, con caché en work/pages.
+        self.visor_canvas: tk.Canvas | None = None
+        self._visor_imagen: tk.PhotoImage | None = None
+        self._visor_mostrada: tk.PhotoImage | None = None
+        self._visor_total = 0
+        self._visor_pagina = 0
+        self._visor_pintada = 0
+        self._visor_zoom = 1.0
+        self._visor_ajuste = True
+        self._visor_token = 0
+        self._visor_en_curso: set[str] = set()
+        self._visor_ancho_pintado = 0
+        self._visor_candado = threading.Lock()
+        self.var_visor_pagina = tk.StringVar(value="")
+        self.var_visor_zoom = tk.StringVar(value="")
+
         self.var_unidades = tk.StringVar(value="")
         self.var_puntos = tk.StringVar(value="")
         self.var_citas = tk.StringVar(value="")
@@ -1752,6 +1898,8 @@ class Verificador(tk.Tk):
         estilo.configure("Titulo.TLabel", font=("DejaVu Sans", 13, "bold"))
         estilo.configure("Sec.TLabel", font=("DejaVu Sans", 9, "bold"), foreground=MUTED)
         estilo.configure("TButton", padding=(10, 5))
+        estilo.configure("TNotebook", background=BG, borderwidth=0)
+        estilo.configure("TNotebook.Tab", padding=(12, 4))
         estilo.configure("Guardar.TButton", padding=(14, 6))
         estilo.configure("TEntry", fieldbackground="#ffffff", foreground=FG)
         estilo.configure("TCombobox", fieldbackground="#ffffff", foreground=FG)
@@ -1909,9 +2057,15 @@ class Verificador(tk.Tk):
         ttk.Label(caja, text="DOCUMENTO COMPLETO", style="Sec.TLabel").pack(
             anchor="w", pady=(0, 4)
         )
-        self._construir_buscador(caja)
+        self.notebook = ttk.Notebook(caja)
+        self.notebook.pack(fill="both", expand=True)
 
-        marco = ttk.Frame(caja)
+        # Pestaña 1: el texto extraído, intacto: es la fuente de copia manual.
+        self._tab_texto = ttk.Frame(self.notebook)
+        self.notebook.add(self._tab_texto, text="Texto extraído")
+        self._construir_buscador(self._tab_texto)
+
+        marco = ttk.Frame(self._tab_texto)
         marco.pack(fill="both", expand=True)
         marco.rowconfigure(0, weight=1)
         marco.columnconfigure(0, weight=1)
@@ -1946,6 +2100,73 @@ class Verificador(tk.Tk):
         self.doc.configure(state="disabled")
         self.historial = HistorialMarcas(self.doc)
 
+        # Pestaña 2: la página real del documento, para contrastar señales
+        # visuales (negritas, tamaños, sangrías) con lo que dijo el parser.
+        self._tab_original = ttk.Frame(self.notebook)
+        self.notebook.add(self._tab_original, text="Documento original")
+        self._construir_visor(self._tab_original)
+
+        for secuencia in ("<Control-Left>", "<Control-Right>"):
+            self.bind_all(secuencia, self._visor_tecla_pagina, add="+")
+
+    def _construir_visor(self, padre: ttk.Frame) -> None:
+        barra = ttk.Frame(padre)
+        barra.pack(fill="x", pady=(6, 4), padx=2)
+        ttk.Button(barra, text="‹", width=3, command=self._pagina_anterior).pack(
+            side="left"
+        )
+        ttk.Label(barra, text="pág", style="Muted.TLabel").pack(side="left", padx=(4, 2))
+        self.entrada_visor_pagina = ttk.Entry(
+            barra, textvariable=self.var_visor_pagina, width=9, justify="center"
+        )
+        self.entrada_visor_pagina.pack(side="left", padx=4)
+        self.entrada_visor_pagina.bind("<Return>", self._visor_pagina_escrita)
+        ttk.Button(barra, text="›", width=3, command=self._pagina_siguiente).pack(
+            side="left"
+        )
+        ttk.Label(barra, text="zoom", style="Muted.TLabel").pack(
+            side="left", padx=(14, 4)
+        )
+        ttk.Button(barra, text="ajustar al ancho", command=self._zoom_ajustar).pack(
+            side="left"
+        )
+        ttk.Button(barra, text="100%", command=lambda: self._zoom_fijar(1.0)).pack(
+            side="left", padx=(4, 0)
+        )
+        ttk.Button(barra, text="150%", command=lambda: self._zoom_fijar(1.5)).pack(
+            side="left", padx=(4, 0)
+        )
+        ttk.Label(barra, textvariable=self.var_visor_zoom, style="Muted.TLabel").pack(
+            side="left", padx=(8, 0)
+        )
+
+        marco = ttk.Frame(padre)
+        marco.pack(fill="both", expand=True)
+        marco.rowconfigure(0, weight=1)
+        marco.columnconfigure(0, weight=1)
+        self.visor_canvas = tk.Canvas(
+            marco,
+            bg="#e9e9e4",
+            highlightthickness=0,
+            takefocus=1,
+        )
+        vsb = ttk.Scrollbar(marco, orient="vertical", command=self.visor_canvas.yview)
+        hsb = ttk.Scrollbar(marco, orient="horizontal", command=self.visor_canvas.xview)
+        self.visor_canvas.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        self.visor_canvas.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+        hsb.grid(row=1, column=0, sticky="ew")
+
+        self.visor_canvas.bind("<Configure>", self._visor_redimension)
+        self.visor_canvas.bind("<Button-1>", lambda _e: self.visor_canvas.focus_set())
+        for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.visor_canvas.bind(secuencia, self._visor_rueda)
+        for secuencia in ("<Control-MouseWheel>", "<Control-Button-4>", "<Control-Button-5>"):
+            self.visor_canvas.bind(secuencia, self._visor_rueda_zoom)
+            padre.bind(secuencia, self._visor_rueda_zoom)
+        for secuencia in ("<Control-Left>", "<Control-Right>"):
+            padre.bind(secuencia, self._visor_tecla_pagina)
+
     def _construir_buscador(self, padre: ttk.Frame) -> None:
         fila = ttk.Frame(padre)
         fila.pack(fill="x", pady=(0, 4))
@@ -1979,6 +2200,279 @@ class Verificador(tk.Tk):
             wraplength=520,
         )
         self.lbl_contexto.pack(side="left", fill="x", expand=True)
+
+    # ----------------------------------------------------- visor original
+    def _visor_mensaje(self, texto: str) -> None:
+        """Aviso dentro del canvas: nunca un diálogo que trabe la auditoría."""
+        canvas = self.visor_canvas
+        if canvas is None:
+            return
+        canvas.delete("mensaje")
+        if not texto:
+            return
+        ancho = max(240, canvas.winfo_width())
+        canvas.create_text(
+            ancho // 2,
+            24,
+            text=texto,
+            fill=MUTED,
+            width=max(240, ancho - 40),
+            anchor="n",
+            tags="mensaje",
+            font=("DejaVu Sans", 10),
+        )
+
+    def _visor_reiniciar(self) -> None:
+        """Vuelve el visor a cero al cambiar de documento."""
+        self._visor_token += 1
+        self._visor_total = 0
+        self._visor_pagina = 0
+        self._visor_pintada = 0
+        self._visor_imagen = None
+        self._visor_mostrada = None
+        self._visor_zoom = 1.0
+        self._visor_ajuste = True
+        self._visor_en_curso.clear()
+        self._visor_ancho_pintado = 0
+        self.var_visor_pagina.set("")
+        self.var_visor_zoom.set("")
+        if self.visor_canvas is not None:
+            self.visor_canvas.delete("all")
+            self.visor_canvas.configure(scrollregion=(0, 0, 0, 0))
+            self._visor_mensaje("")
+
+    def _preparar_visor(self, documento: Path | None, extraido: dict) -> None:
+        """Fija cuántas páginas hay y muestra la primera (sin bloquear)."""
+        self._visor_reiniciar()
+        paginas = fuente_rectora(extraido).get("texto") or []
+        self._visor_total = len(paginas)
+        if documento is None or not self._visor_total:
+            self._visor_mensaje("el documento no tiene páginas para mostrar")
+            return
+        self.var_visor_pagina.set(f"1/{self._visor_total}")
+        self._visor_ir_a(1)
+
+    def _visor_ir_a(self, numero: int) -> None:
+        if self._visor_total <= 0:
+            return
+        destino = max(1, min(int(numero), self._visor_total))
+        en_curso = f"p{destino}" in self._visor_en_curso
+        if (
+            destino == self._visor_pagina
+            and (self._visor_pintada == destino or en_curso)
+        ):
+            return
+        self._visor_pagina = destino
+        self.var_visor_pagina.set(f"{destino}/{self._visor_total}")
+        self._visor_cargar_pagina(destino)
+
+    def _pagina_anterior(self) -> None:
+        self._visor_ir_a(self._visor_pagina - 1)
+
+    def _pagina_siguiente(self) -> None:
+        self._visor_ir_a(self._visor_pagina + 1)
+
+    def _visor_tecla_pagina(self, evento: tk.Event) -> str | None:
+        """Ctrl+←/Ctrl+→ solo cuando la pestaña del original está a la vista."""
+        if self.notebook.select() != str(self._tab_original):
+            return None
+        if evento.keysym == "Left":
+            self._pagina_anterior()
+        else:
+            self._pagina_siguiente()
+        return "break"
+
+    def _visor_pagina_escrita(self, _evento: object | None = None) -> str:
+        numero = parsear_pagina(self.var_visor_pagina.get(), self._visor_total)
+        if numero is None:
+            if self._visor_total:
+                self.var_visor_pagina.set(
+                    f"{self._visor_pagina}/{self._visor_total}"
+                )
+        else:
+            self._visor_ir_a(numero)
+        return "break"
+
+    def _visor_cargar_pagina(self, numero: int) -> None:
+        if self.documento is None:
+            self._visor_mensaje("no hay documento abierto")
+            return
+        cache = ruta_cache_paginas(self._ruta_proyecto())
+        png = ruta_pagina_png(cache, numero)
+        if pagina_reutilizable(png):
+            self._visor_pintar(self._visor_token, numero, png)
+            return
+        clave = f"p{numero}"
+        if clave in self._visor_en_curso:
+            return
+        self._visor_en_curso.add(clave)
+        token = self._visor_token
+        documento = self.documento
+        raiz = self._ruta_proyecto()
+        self._visor_mensaje(f"renderizando la página {numero}…")
+
+        def trabajo() -> None:
+            try:
+                # Serializa conversión y rasterizado: dos pdftoppm escribiendo
+                # el mismo PNG (o dos LibreOffice sobre el mismo original)
+                # dejarían caché corrupta. El candado no toca la UI.
+                with self._visor_candado:
+                    pdf = self._visor_asegurar_pdf(documento, raiz, cache)
+                    destino = ruta_pagina_png(cache, numero)
+                    if not pagina_reutilizable(destino):
+                        cache.mkdir(parents=True, exist_ok=True)
+                        proceso = subprocess.run(
+                            comando_render_pagina(pdf, numero, cache),
+                            capture_output=True,
+                            text=True,
+                            timeout=180,
+                        )
+                        if proceso.returncode != 0 or not destino.is_file():
+                            detalle = (proceso.stderr or "").strip().splitlines()
+                            motivo = detalle[-1] if detalle else f"código {proceso.returncode}"
+                            self.cola.put(
+                                (
+                                    "visor_error",
+                                    (
+                                        token,
+                                        numero,
+                                        f"no se pudo renderizar la página {numero}: {motivo}",
+                                    ),
+                                )
+                            )
+                            return
+            except Exception as exc:  # noqa: BLE001
+                self.cola.put(
+                    (
+                        "visor_error",
+                        (
+                            token,
+                            numero,
+                            f"no se pudo mostrar el original: {type(exc).__name__}: {exc}",
+                        ),
+                    )
+                )
+                return
+            finally:
+                self.cola.put(("visor_fin", (token, numero)))
+            self.cola.put(("visor_imagen", (token, numero, destino)))
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def _visor_asegurar_pdf(self, documento: Path, raiz: Path, cache: Path) -> Path:
+        """PDF a rasterizar: el de la ingesta o uno convertido y cacheado."""
+        fuente = fuente_visual(documento, raiz)
+        if not fuente.is_file():
+            raise FileNotFoundError(
+                f"no se encontró el documento original ({fuente.name})"
+            )
+        if fuente.suffix.lower() == ".pdf":
+            return fuente
+        pdf = ruta_pdf_convertido(cache, fuente)
+        if pagina_reutilizable(pdf):
+            return pdf
+        binario = shutil.which("libreoffice") or shutil.which("soffice")
+        if binario is None:
+            raise RuntimeError("LibreOffice no está instalado para convertir el original")
+        cache.mkdir(parents=True, exist_ok=True)
+        orden = comando_convertir_pdf(fuente, cache)
+        orden[0] = binario
+        proceso = subprocess.run(
+            orden,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        if proceso.returncode != 0 or not pdf.is_file():
+            raise RuntimeError("LibreOffice no pudo convertir el documento a PDF")
+        return pdf
+
+    def _visor_pintar(self, token: int, numero: int, png: Path) -> None:
+        """Carga el PNG en el hilo de la UI y lo pinta con el zoom vigente."""
+        if token != self._visor_token or numero != self._visor_pagina:
+            return
+        try:
+            imagen = tk.PhotoImage(file=str(png))
+        except tk.TclError as exc:
+            # Un PNG truncado no debe quedar cacheado para siempre.
+            try:
+                png.unlink()
+            except OSError:
+                pass
+            self._visor_mensaje(f"no se pudo leer la imagen de la página {numero}: {exc}")
+            return
+        cambio = numero != self._visor_pintada
+        self._visor_imagen = imagen
+        self._visor_pintada = numero
+        self._visor_mensaje("")
+        self._visor_aplicar_zoom()
+        if cambio:
+            self.visor_canvas.yview_moveto(0)
+            self.visor_canvas.xview_moveto(0)
+
+    def _visor_escala(self) -> float:
+        base = self._visor_imagen
+        if base is None:
+            return self._visor_zoom
+        if not self._visor_ajuste:
+            return self._visor_zoom
+        ancho = max(1, self.visor_canvas.winfo_width() - 8)
+        return max(0.25, min(2.0, ancho / max(1, base.width())))
+
+    def _visor_aplicar_zoom(self) -> None:
+        """Escala la imagen ya cargada: el PDF no se vuelve a renderizar."""
+        base = self._visor_imagen
+        canvas = self.visor_canvas
+        if base is None or canvas is None:
+            return
+        escala = self._visor_escala()
+        zoom, submuestreo = proporcion_escala(escala)
+        try:
+            imagen = base.zoom(zoom) if zoom > 1 else base
+            if submuestreo > 1:
+                imagen = imagen.subsample(submuestreo)
+        except tk.TclError:
+            return
+        self._visor_mostrada = imagen
+        ancho = max(1, canvas.winfo_width())
+        x = max(0, (ancho - imagen.width()) // 2)
+        canvas.delete("pagina")
+        canvas.create_image(x, 0, anchor="nw", image=imagen, tags="pagina")
+        canvas.configure(
+            scrollregion=(0, 0, max(ancho, imagen.width()), imagen.height())
+        )
+        self._visor_ancho_pintado = ancho
+        self.var_visor_zoom.set(f"{round(escala * 100)}%")
+
+    def _visor_redimension(self, _evento: tk.Event) -> None:
+        """Reajusta al ancho solo si el ancho cambió de verdad."""
+        if self._visor_imagen is None:
+            return
+        ancho = self.visor_canvas.winfo_width()
+        if self._visor_ajuste and abs(ancho - self._visor_ancho_pintado) > 2:
+            self._visor_aplicar_zoom()
+
+    def _zoom_ajustar(self) -> None:
+        self._visor_ajuste = True
+        self._visor_aplicar_zoom()
+
+    def _zoom_fijar(self, escala: float) -> None:
+        self._visor_ajuste = False
+        self._visor_zoom = escala
+        self._visor_aplicar_zoom()
+
+    def _visor_rueda(self, evento: tk.Event) -> str:
+        arriba = evento.num == 4 or getattr(evento, "delta", 0) > 0
+        self.visor_canvas.yview_scroll(-3 if arriba else 3, "units")
+        return "break"
+
+    def _visor_rueda_zoom(self, evento: tk.Event) -> str:
+        arriba = evento.num == 4 or getattr(evento, "delta", 0) > 0
+        actual = self._visor_escala()
+        self._visor_ajuste = False
+        self._visor_zoom = zoom_siguiente(actual, arriba)
+        self._visor_aplicar_zoom()
+        return "break"
 
     # ------------------------------------------------------------ helpers
     def _cerrar(self) -> None:
@@ -2061,6 +2555,15 @@ class Verificador(tk.Tk):
                     if self._resultado_vigente(dato):
                         if self.var_estado.get().startswith("procesando"):
                             self._estado("listo")
+                elif tipo == "visor_imagen":
+                    token, numero, png = dato
+                    self._visor_pintar(token, numero, png)
+                elif tipo == "visor_error":
+                    token, numero, mensaje = dato
+                    if token == self._visor_token and numero == self._visor_pagina:
+                        self._visor_mensaje(mensaje)
+                elif tipo == "visor_fin":
+                    self._visor_en_curso.discard(f"p{dato[1]}")
                 elif tipo == "call":
                     dato()
         except queue.Empty:
@@ -2383,6 +2886,7 @@ class Verificador(tk.Tk):
         self._mapa_busqueda = []
         self._saltos_busqueda = set()
         self._separadores = []
+        self._visor_reiniciar()
         self._limpiar_busqueda(
             resetear_entrada=True, limpiar_historial=True
         )
@@ -2429,6 +2933,7 @@ class Verificador(tk.Tk):
             self._version_previa = versiones[0] if len(versiones) == 1 else ""
             self._construir_filas(parsed)
             self._cargar_documento(extraido)
+            self._preparar_visor(documento, extraido)
             self._reiniciar_panel_izquierdo()
         except Exception as exc:  # noqa: BLE001
             self._mostrar_fallo(f"no se pudo mostrar: {type(exc).__name__}: {exc}")
@@ -2514,6 +3019,9 @@ class Verificador(tk.Tk):
         self.activo = fila
         fila["barra"].configure(bg=ACCENT)
         fila["frame"].configure(highlightbackground=ACCENT)
+        pagina = fila.get("pagina")
+        if isinstance(pagina, int) and pagina > 0:
+            self._visor_ir_a(pagina)
         if enfocar and "editor" in fila:
             fila["editor"].focus_set()
             fila["editor"].see("1.0")
@@ -3075,6 +3583,7 @@ class Verificador(tk.Tk):
                 "bib_ids": bib_ids,
                 "bib_codigo": bib_codigo,
                 "bib_label": bib_label,
+                "pagina": unidad.get("pagina"),
             }
         )
         self.filas_unidades.append(fila)
@@ -3189,6 +3698,7 @@ class Verificador(tk.Tk):
                 "nota": nota,
                 "estado_label": estado_label,
                 "campos": [editor, nota, unidad_correcta],
+                "pagina": punto.get("pagina"),
             }
         )
         self.filas_puntos.append(fila)
@@ -3401,6 +3911,7 @@ class Verificador(tk.Tk):
                 "nota": nota,
                 "campos": [editor, nota],
                 "estado_cita": estado,
+                "pagina": pagina,
             }
         )
         estado["filas"].append(fila)

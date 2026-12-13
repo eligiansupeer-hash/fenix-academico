@@ -20,6 +20,8 @@ from verificador import (  # noqa: E402
     categoria_ui,
     claves_citas,
     coincidencias_documento,
+    comando_convertir_pdf,
+    comando_render_pagina,
     comparar_registro,
     construir_salida,
     contadores,
@@ -30,6 +32,7 @@ from verificador import (  # noqa: E402
     etiqueta_encabezado,
     firma_texto,
     formatear_pertenece_a,
+    fuente_visual,
     fusionar_entrada,
     guardar_decision_nomenclatura,
     indice_busqueda,
@@ -46,12 +49,19 @@ from verificador import (  # noqa: E402
     normalizar_panel,
     normalizar_pertenece_a,
     pagina_en,
+    pagina_reutilizable,
     parece_regex,
+    parsear_pagina,
     plan_registro,
+    proporcion_escala,
     resumen_lente,
     resumir_registro,
+    ruta_cache_paginas,
+    ruta_pagina_png,
+    ruta_pdf_convertido,
     texto_busqueda_encabezado,
     tipo_por_etiqueta,
+    zoom_siguiente,
 )
 
 
@@ -1020,3 +1030,84 @@ def test_widgets_con_scroll_propio_no_scrollean_el_canvas():
     assert debe_scrollear_canvas("Label")
     assert debe_scrollear_canvas("Button")
 
+
+
+def test_cache_de_paginas_vive_en_work_pages_y_por_numero():
+    proyecto = Path("/proyectos/programa")
+    cache = ruta_cache_paginas(proyecto)
+    assert cache == proyecto / "work" / "pages"
+    assert ruta_pagina_png(cache, 1) == cache / "pagina-0001.png"
+    assert ruta_pagina_png(cache, 123) == cache / "pagina-0123.png"
+
+
+def test_comando_render_pagina_una_sola_pagina_a_110_dpi(tmp_path):
+    pdf = tmp_path / "programa.pdf"
+    cache = ruta_cache_paginas(tmp_path)
+    orden = comando_render_pagina(pdf, 3, cache)
+    assert orden[0] == "pdftoppm"
+    assert orden[orden.index("-f") + 1] == "3"
+    assert orden[orden.index("-l") + 1] == "3"
+    assert orden[orden.index("-r") + 1] == "110"
+    assert "-png" in orden
+    assert "-singlefile" in orden
+    assert orden[-2] == str(pdf)
+    assert orden[-1] == str(cache / "pagina-0003")
+    assert ruta_pagina_png(cache, 3).suffix == ".png"
+
+
+def test_comando_convertir_pdf_deja_el_pdf_con_el_mismo_tallo(tmp_path):
+    origen = tmp_path / "programa.docx"
+    cache = tmp_path / "work" / "pages"
+    orden = comando_convertir_pdf(origen, cache)
+    assert orden[0] == "libreoffice"
+    assert "--headless" in orden
+    assert orden[orden.index("--convert-to") + 1] == "pdf"
+    assert orden[orden.index("--outdir") + 1] == str(cache)
+    assert orden[-1] == str(origen)
+    assert ruta_pdf_convertido(cache, origen) == cache / "programa.pdf"
+
+
+def test_parsear_pagina_entiende_n_barra_m_y_recorta_al_total():
+    assert parsear_pagina("7/12", 12) == 7
+    assert parsear_pagina(" 3 / 9 ", 9) == 3
+    assert parsear_pagina("4", 12) == 4
+    assert parsear_pagina("40/12", 12) == 12
+    assert parsear_pagina("0", 5) == 1
+    assert parsear_pagina("4", 0) == 4
+    assert parsear_pagina("pág. 4", 12) is None
+    assert parsear_pagina("", 12) is None
+
+
+def test_pagina_reutilizable_exige_un_png_con_contenido(tmp_path):
+    png = ruta_pagina_png(tmp_path, 1)
+    assert not pagina_reutilizable(png)
+    png.write_bytes(b"")
+    assert not pagina_reutilizable(png)
+    png.write_bytes(b"\x89PNG\r\n\x1a\n")
+    assert pagina_reutilizable(png)
+
+
+def test_fuente_visual_prefiere_el_pdf_que_fijo_la_paginacion(tmp_path):
+    raiz = tmp_path / "proyecto"
+    original = raiz / "raw" / "originales" / "programa.docx"
+    original.parent.mkdir(parents=True)
+    original.write_bytes(b"docx")
+    docx = tmp_path / "programa.docx"
+    docx.write_bytes(b"docx")
+    assert fuente_visual(docx, raiz) == original
+    pdf = raiz / "raw" / "programa.pdf"
+    pdf.write_bytes(b"%PDF")
+    assert fuente_visual(docx, raiz) == pdf
+    suelto = tmp_path / "otro.pdf"
+    suelto.write_bytes(b"%PDF")
+    assert fuente_visual(suelto, raiz) == suelto
+
+
+def test_zoom_usa_fracciones_acotadas_y_escalera_ordenada():
+    assert proporcion_escala(1.0) == (1, 1)
+    assert proporcion_escala(1.5) == (3, 2)
+    assert proporcion_escala(2 / 3) == (2, 3)
+    assert zoom_siguiente(1.0, True) == 1.2
+    assert zoom_siguiente(1.0, False) == 5 / 6
+    assert zoom_siguiente(2.0, True) == 2.0
+    assert zoom_siguiente(0.5, False) == 0.5

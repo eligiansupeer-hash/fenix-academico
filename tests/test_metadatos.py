@@ -92,6 +92,36 @@ def test_no_se_infiere_vigencia_de_la_fecha_del_archivo():
     assert m["vigencia_origen"] == "desconocida"
 
 
+def test_asignatura_declara_el_nombre_de_la_catedra():
+    """«Asignatura:» es sinónimo del nombre de la cátedra (no crea otro campo)."""
+    m = _p(
+        "UNIVERSIDAD NACIONAL DE SAN JUAN\n"
+        "Asignatura: Historia Social Argentina\n"
+        "AÑO ACADÉMICO: 2026\n"
+    )["metadatos"]
+    assert m["asignatura"] == "Historia Social Argentina"
+    assert m["catedra"] == "Historia Social Argentina"
+    assert set(m) == CLAVES
+
+
+def test_nombre_de_la_asignatura_declara_el_nombre_de_la_catedra():
+    m = _p(
+        "FACULTAD DE CIENCIAS SOCIALES\n"
+        "Nombre de la asignatura: Comunicación Comunitaria\n"
+    )["metadatos"]
+    assert m["catedra"] == "Comunicación Comunitaria"
+
+
+def test_materia_declara_el_nombre_de_la_catedra():
+    m = _p("Materia: Derecho Civil I\n")["metadatos"]
+    assert m["catedra"] == "Derecho Civil I"
+
+
+def test_catedra_numerada_conserva_el_numero_como_prioridad():
+    m = _p("Cátedra 2\nAsignatura: Derecho Civil I Parte General\n")["metadatos"]
+    assert m["catedra"] == "2"
+
+
 def test_schema_del_contrato_declara_metadatos():
     schema = json.loads(
         (REPO / "contract" / "fenix.package.v1.schema.json").read_text(encoding="utf-8")
