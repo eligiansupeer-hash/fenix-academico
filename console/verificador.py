@@ -4700,6 +4700,9 @@ class Verificador(tk.Tk):
     def _ir_a_indice(self, indice: int) -> None:
         if not self.documentos:
             return
+        # Antes de cambiar de documento: no perder lo escrito en Plantilla.
+        if self.modo_actual == "Plantilla":
+            self._pl_autoguardar()
         self._cancelar_avance()
         self.indice_documento = max(0, min(indice, len(self.documentos) - 1))
         self.documento = self.documentos[self.indice_documento]
@@ -4727,6 +4730,14 @@ class Verificador(tk.Tk):
         self.var_guardado.set("")
         self._actualizar_doc()
         self._cargar_actual(self._generacion)
+        if self.modo_actual == "Plantilla":
+            # La plantilla es por documento: recargar la del nuevo y abrir su
+            # original en el visor.
+            self.after(250, self._pl_recargar_documento)
+
+    def _pl_recargar_documento(self) -> None:
+        self._plantilla_al_mostrar()
+        self.after(150, self._pl_abrir_original_automatico)
 
     def _reiniciar_panel_izquierdo(self) -> None:
         """Árbol, scroll y foco del panel izquierdo vuelven al tope."""
