@@ -53,7 +53,7 @@ def _parseado():
 def test_resultado_lleva_version_del_parser():
     r = _parseado()
     assert r["parser_version"] == PARSER_VERSION
-    assert PARSER_VERSION == "2026-12-13.10"
+    assert PARSER_VERSION == "2026-12-13.11"
 
 
 def test_parser_hash_es_sha256_del_archivo_actual():
@@ -146,3 +146,88 @@ def test_a_entero():
     assert a_entero("Primera", 99) == 1
     assert a_entero("B", 99) == 2
     assert a_entero("???", 99) == 99
+
+
+def test_folio_igual_a_la_pagina_no_es_titulo_de_punto():
+    """El número de página suelto no puede abrir un punto (defecto del 08)."""
+    paginas = [
+        {
+            "pagina": 1,
+            "texto": (
+                "UNIVERSIDAD NACIONAL DE SAN JUAN\n"
+                "FACULTAD DE CIENCIAS SOCIALES\n"
+                "PROGRAMA ANALÍTICO\n"
+                "Año 2026\n"
+                "UNIDAD I\n"
+                "TEORÍA DE LOS PRECIOS\n"
+                "CONTENIDOS:\n"
+            ),
+        },
+        {
+            "pagina": 2,
+            "texto": (
+                "2\n"
+                "a.- Demanda, oferta y precio. Teoría de la producción.\n"
+                "b.- Mercado, concepto. Clasificación de los mercados.\n"
+            ),
+        },
+    ]
+    r = parsear(paginas, "F01")
+    puntos = [p for u in r["unidades"] for p in u["puntos"]]
+    assert puntos
+    assert all(p["titulo"].strip() != "2" for p in puntos)
+    assert any("Demanda, oferta y precio" in p["titulo"] for p in puntos)
+
+
+def test_numero_suelto_que_no_es_el_folio_se_conserva():
+    """Un número solo que no coincide con la página es contenido, no folio."""
+    paginas = [
+        {
+            "pagina": 1,
+            "texto": (
+                "UNIVERSIDAD NACIONAL DE SAN JUAN\n"
+                "UNIDAD I\n"
+                "TEORÍA\n"
+                "CONTENIDOS:\n"
+                "a.- El objeto de la relación jurídica.\n"
+                "BIBLIOGRAFÍA\n"
+                "- BENAVENTE, María Isabel (2014). “Los hechos y actos jurídicos”.\n"
+                "Publicado en Sup. Especial 2014 (Noviembre),\n"
+                "25\n"
+            ),
+        }
+    ]
+    r = parsear(paginas, "F01")
+    assert any("25" in c["cruda"] for c in r["citas"])
+
+
+def test_cita_no_termina_con_el_folio_de_la_pagina():
+    """Una cita no termina con una línea que es solo el folio."""
+    paginas = [
+        {
+            "pagina": 1,
+            "texto": (
+                "UNIVERSIDAD NACIONAL DE SAN JUAN\n"
+                "UNIDAD I\n"
+                "TEORÍA\n"
+                "CONTENIDOS:\n"
+                "a.- El sistema de precios.\n"
+                "BIBLIOGRAFÍA\n"
+                "- HAVERMAN, R. y KNOPF, K. (1970). “El sistema de precios”. "
+                "Amorrortu.\n"
+            ),
+        },
+        {
+            "pagina": 2,
+            "texto": (
+                "2\n"
+                "BIBLIOGRAFÍA COMPLEMENTARIA\n"
+                "- SAMUELSON, P. (1994). “Economía”. Mc Graw Hill.\n"
+            ),
+        },
+    ]
+    r = parsear(paginas, "F01")
+    assert r["citas"]
+    primera = r["citas"][0]
+    assert primera["cruda"].rstrip().endswith("Amorrortu.")
+    assert not primera["cruda"].rstrip().endswith(" 2")

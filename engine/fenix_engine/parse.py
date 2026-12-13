@@ -18,7 +18,7 @@ from .segmentar import segmentar
 
 # Versión del parser. Cambiarla invalida todo caché: el verificador reprocesa
 # cuando ``work/parsed.json`` no tiene exactamente esta versión.
-PARSER_VERSION = "2026-12-13.10"
+PARSER_VERSION = "2026-12-13.11"
 
 # Huella del código de este archivo, calculada al importar. El verificador la
 # compara con la guardada en parsed.json para no auditar un código distinto.
@@ -1406,6 +1406,102 @@ def sanear_ocr(texto: str) -> list[str]:
     texto = re.sub(r"(?<=[a-záéíóúñA-ZÁÉÍÓÚÑ])@(?=[a-záéíóúñA-ZÁÉÍÓÚÑ])", "a", texto)
     texto = re.sub(r"(?<=[a-záéíóúñA-ZÁÉÍÓÚÑ])0(?=[a-záéíóúñA-ZÁÉÍÓÚÑ])", "o", texto)
     return texto.split("\n")
+
+
+# --------------------------------------------------------------------------- #
+# Folio de la página
+# --------------------------------------------------------------------------- #
+#
+# El PDF imprime el número de página como una línea suelta, arriba o abajo del
+# texto. Si esa línea entra al parseo, se convierte en el título de un punto
+# ("10") o se pega al final de una cita. El folio no es contenido: se descarta
+# como línea, nunca como texto. El criterio es conservador: el número tiene que
+# coincidir con la página (o con el número impreso detectado) y estar en el
+# borde de su página; un número suelto en el cuerpo es un ítem numerado. En una
+# entrada de bibliografía que cruza la página se conserva si cae en el medio
+# (puede ser la página de la obra citada), pero nunca en el borde de la cita.
+
+_SOLO_NUMERO = re.compile(r"^\s*(\d{1,3})\s*$")
+# Cuántas líneas de cada extremo cuentan como borde (encabezado / pie).
+_BORDE_FOLIO = 3
+
+
+def _indices_por_pagina(lineas: list[tuple[int, str]]) -> dict[int, list[int]]:
+    """Posiciones de ``lineas`` agrupadas por página, en orden."""
+    indices: dict[int, list[int]] = {}
+    for idx, (pagina, _) in enumerate(lineas):
+        indices.setdefault(pagina, []).append(idx)
+    return indices
+
+
+def _desplazamiento_de_folio(lineas: list[tuple[int, str]]) -> int:
+    """Desfase entre la página del PDF y el número impreso del folio.
+
+    Muchos PDF agregan tapas sin numerar: la página 1 del archivo puede traer
+    impreso un "3". El desfase se detecta solo con números solos del borde de
+    la página y se acepta únicamente si lo sostienen varias páginas; un número
+    suelto en el cuerpo (un ítem de una lista) no reescribe la numeración.
+    """
+    por_pagina = _indices_por_pagina(lineas)
+    paginas_por_desfase: dict[int, set[int]] = {}
+    for pagina, indices in por_pagina.items():
+        for idx in indices[:_BORDE_FOLIO] + indices[-_BORDE_FOLIO:]:
+            m = _SOLO_NUMERO.match(lineas[idx][1])
+            if m:
+                desfase = int(m.group(1)) - pagina
+                paginas_por_desfase.setdefault(desfase, set()).add(pagina)
+    if not paginas_por_desfase:
+        return 0
+    desfase, paginas = max(
+        paginas_por_desfase.items(), key=lambda par: len(par[1])
+    )
+    minimo = max(3, round(len(por_pagina) * 0.6))
+    return desfase if len(paginas) >= minimo else 0
+
+
+def _es_folio(lineas: list[tuple[int, str]], idx: int, desfase: int) -> bool:
+    """¿La línea es solo el número de página (folio)?
+
+    No lo es si viene precedida por un marcador de punto (el número pertenece
+    a la numeración del ítem) ni si la siguiente línea abre con dos puntos.
+    """
+    pagina, texto = lineas[idx]
+    m = _SOLO_NUMERO.match(texto)
+    if not m:
+        return False
+    if abs(int(m.group(1)) - (pagina + desfase)) > 1:
+        return False
+    previa = lineas[idx - 1][1].strip() if idx else ""
+    siguiente = lineas[idx + 1][1].strip() if idx + 1 < len(lineas) else ""
+    if previa and (
+        _MARCADOR_PUNTOS.fullmatch(previa) or _NUMERAL_SUELTO.fullmatch(previa)
+    ):
+        return False
+    # Dos números solos seguidos son un número partido por la extracción
+    # ("2", "0", "2 6"): dígitos de un año, no el folio.
+    return not (
+        siguiente.startswith(":")
+        or _SOLO_NUMERO.match(previa)
+        or _SOLO_NUMERO.match(siguiente)
+    )
+
+
+def _indices_de_folio(lineas: list[tuple[int, str]], desfase: int) -> set[int]:
+    """Posiciones de las líneas que son solo el folio de su página.
+
+    El folio no es contenido: no puede abrir un punto ni entrar en una cita.
+    El texto que lo sigue no se pierde: al no abrir un título, se une al ítem
+    anterior o cae en el cuerpo de la unidad como cualquier continuación.
+    """
+    if not lineas:
+        return set()
+    bordes: set[int] = set()
+    for indices in _indices_por_pagina(lineas).values():
+        bordes.update(indices[:_BORDE_FOLIO])
+        bordes.update(indices[-_BORDE_FOLIO:])
+    return {
+        idx for idx in bordes if _es_folio(lineas, idx, desfase)
+    }
 
 
 def _separar_temas(texto: str) -> list[str]:
@@ -3300,6 +3396,8 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         for linea in sanear_ocr(bloque.get("texto", "")):
             if linea.strip() and not _PIE_PAGINA.fullmatch(linea):
                 lineas.append((bloque["pagina"], linea))
+    desfase_folio = _desplazamiento_de_folio(lineas)
+    folios = _indices_de_folio(lineas, desfase_folio)
 
     tiene_contenedores = any(_MACRO.fullmatch(linea.strip()) for _, linea in lineas)
     familia_letras = (
@@ -3317,7 +3415,11 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         3. Respaldo: si no queda ningún encabezado de unidad en el resto del
            documento, también es general.
         """
-        siguientes = [texto.strip() for _, texto in lineas[idx + 1 :] if texto.strip()][:2]
+        siguientes = [
+            texto.strip()
+            for pos, (_, texto) in enumerate(lineas)
+            if pos > idx and pos not in folios and texto.strip()
+        ][:2]
         for siguiente in siguientes:
             if _BIB_GENERAL.fullmatch(siguiente) or es_titulo_general(siguiente):
                 return True
@@ -3470,6 +3572,10 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
 
     # Bibliografía: las entradas ocupan varias líneas en el PDF. Se acumulan.
     bib_buffer: list[str] = []
+    # La última línea acumulada es el folio de la página: si la entrada termina
+    # ahí, el volcado la quita. En medio de la entrada se conserva, porque un
+    # número solo puede ser la página de la obra citada.
+    bib_cola_folio = False
     bib_pagina = 1
     bib_alcance = "UNIDAD"
     bib_unidad = 0
@@ -3511,7 +3617,11 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         bib_marcador = list(puntos)
 
     def volcar_bib() -> None:
-        nonlocal bib_buffer, bib_vistas, bib_entrada_puntos, bib_forzada
+        nonlocal bib_buffer, bib_vistas, bib_entrada_puntos, bib_forzada, bib_cola_folio
+        if bib_cola_folio and bib_buffer:
+            # El folio cerró la entrada: no es parte de la cita.
+            bib_buffer.pop()
+        bib_cola_folio = False
         if not bib_buffer:
             bib_entrada_puntos = []
             return
@@ -3586,6 +3696,28 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         linea_previa = lineas[idx - 1][1].strip() if idx else ""
         linea_siguiente = lineas[idx + 1][1].strip() if idx + 1 < len(lineas) else ""
         unidades_por_linea[idx] = unidad.numero if unidad is not None else None
+
+        # Folio de la página: no abre punto, unidad ni cita. Si cae en medio de
+        # una entrada de bibliografía se conserva (puede ser la página de la
+        # obra citada); el volcado lo quita si queda en el borde de la cita.
+        if idx in folios:
+            inline_abierta = (
+                ultima_inline is not None
+                and ultima_inline_idx == idx - 1
+                and separar_prefijo_bibliografia(linea) is None
+                and not es_entrada_numerada(linea)
+                and continua_cita_abierta(ultima_inline.cruda, linea)
+            )
+            if inline_abierta:
+                # Cita inline partida por el salto de página: el folio queda en
+                # el medio (el flujo de continuación de más abajo lo absorbe).
+                pass
+            elif bib_buffer and estado in ("BIB_UNIDAD", "BIB_GENERAL"):
+                bib_buffer.append(linea)
+                bib_cola_folio = True
+                continue
+            else:
+                continue
 
         # Bibliografía general
         if _BIB_GENERAL.fullmatch(linea):
@@ -3831,6 +3963,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 # documento. La entrada se abre acá y sigue en las líneas
                 # siguientes hasta el próximo autor o rótulo.
                 bib_buffer = [linea]
+                bib_cola_folio = False
                 continue
             corte = _DECIMAL.fullmatch(linea)
             if corte:
@@ -3944,6 +4077,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 bib_entrada_puntos = []
                 bib_forzada = vineta is not None and _parece_entrada_vineta(texto_entrada)
             bib_buffer.append(texto_entrada)
+            bib_cola_folio = False
             continue
 
         # Entrada de bibliografía enumerada fuera de un bloque de
@@ -3962,6 +4096,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 bib_entrada_puntos = list(codigos)
                 bib_pagina = pagina
                 bib_buffer = [linea]
+                bib_cola_folio = False
                 bib_categoria = None
                 bib_rotulo = None
                 estado = "BIB_UNIDAD"
