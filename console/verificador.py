@@ -3910,6 +3910,10 @@ class Verificador(tk.Tk):
         except Exception as exc:  # noqa: BLE001
             self._pl_avisar(f"No se pudo guardar: {exc}", error=True)
             return
+        try:
+            self._pl_borrador().unlink()
+        except OSError:
+            pass
         self._pl_avisar(f"Plantilla guardada: {guardado or destino}")
         self._estado("plantilla guardada")
 
@@ -3917,8 +3921,19 @@ class Verificador(tk.Tk):
         return ruta_verdad(self.proyecto).with_name("borrador.json")
 
     def _pl_autoguardar(self, avisar: bool = False) -> None:
-        """Borrador automático: evita perder la plantilla si se cierra la app."""
-        if not self._pl_tarjetas or self.documento is None:
+        """Borrador automático: es un espejo exacto de lo que hay en pantalla.
+
+        Si la usuaria borra tarjetas, el borrador también las pierde; si deja
+        la plantilla vacía, el borrador se elimina (no resucita nada).
+        """
+        if self.documento is None:
+            return
+        borrador = self._pl_borrador()
+        if not self._pl_tarjetas:
+            try:
+                borrador.unlink()
+            except OSError:
+                pass
             return
         modulo = cargar_modulo_verdad()
         if modulo is None:
