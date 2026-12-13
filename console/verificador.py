@@ -2544,6 +2544,7 @@ class Verificador(tk.Tk):
         if self.modo_actual not in MODOS:
             self.modo_actual = "Tarjetas"
         self.var_modo = tk.StringVar(value="")
+        self.var_programa = tk.StringVar(value="")
         self._botones_modo: dict[str, tk.Button] = {}
         self._caja_modos: ttk.Frame | None = None
         self._geometria_guardada = ""
@@ -2650,8 +2651,19 @@ class Verificador(tk.Tk):
             )
             boton.pack(side="left", padx=(0, 4))
             self._botones_modo[nombre] = boton
+        ttk.Label(modos, text="programa", style="Muted.TLabel").pack(
+            side="right", padx=(8, 4)
+        )
+        self._selector_programa = ttk.Combobox(
+            modos,
+            textvariable=self.var_programa,
+            state="readonly",
+            width=46,
+        )
+        self._selector_programa.pack(side="right")
+        self._selector_programa.bind("<<ComboboxSelected>>", self._elegir_programa)
         ttk.Label(modos, textvariable=self.var_modo, style="Muted.TLabel").pack(
-            side="right"
+            side="right", padx=(0, 8)
         )
 
         barra = ttk.Frame(self, padding=(14, 4, 14, 8))
@@ -2736,6 +2748,7 @@ class Verificador(tk.Tk):
 
         paned.bind("<Configure>", ajustar_sash_principal)
         self.after(60, ajustar_sash_principal)
+        self.after(80, self._refrescar_programas)
 
     def _panel_izquierdo(self, paned: ttk.Panedwindow) -> None:
         caja = ttk.Frame(paned)
@@ -4581,6 +4594,24 @@ class Verificador(tk.Tk):
                 )
         else:
             self.var_doc.set(f"{self.documento.name}  ·  proyecto {self.proyecto}")
+        self._refrescar_programas()
+
+    def _refrescar_programas(self) -> None:
+        """Lista de programas de la carpeta en el selector de la barra."""
+        selector = getattr(self, "_selector_programa", None)
+        if selector is None:
+            return
+        nombres = [documento.name for documento in self.documentos]
+        selector.configure(values=nombres)
+        if self.documento is not None:
+            self.var_programa.set(self.documento.name)
+
+    def _elegir_programa(self, _evento: object | None = None) -> None:
+        nombre = self.var_programa.get()
+        for indice, documento in enumerate(self.documentos):
+            if documento.name == nombre:
+                self._ir_a_indice(indice)
+                return
 
     def _ir_a_indice(self, indice: int) -> None:
         if not self.documentos:
