@@ -1268,19 +1268,19 @@ def _tarjetas_ejemplo() -> list[dict]:
 
 def test_arbol_plantilla_respeta_orden_y_anidamiento():
     arbol = armar_arbol(_tarjetas_ejemplo())
-    assert len(arbol["unidades"]) == 2
+    assert len(arbol["nodos"]) == 2
     assert arbol["sin_ubicar"] == []
-    primera = arbol["unidades"][0]
+    primera = arbol["nodos"][0]
     assert primera["tarjeta"]["texto"].startswith("Unidad I")
-    punto = primera["puntos"][0]
+    punto = primera["hijos"][0]
     assert punto["tarjeta"]["texto"] == "1.1 Concepto de intervención"
     # La cita entró cuando el último abierto era el punto: cuelga de él.
     assert [c["texto"][:12] for c in punto["citas"]] == ["Carballeda, "]
-    subpunto = punto["subpuntos"][0]
+    subpunto = punto["hijos"][0]
     assert subpunto["tarjeta"]["texto"] == "1.1.1 El campo de la intervención"
     # La cita posterior al subpunto cuelga del subpunto.
     assert [c["texto"][:10] for c in subpunto["citas"]] == ["Bourdieu, "]
-    assert arbol["unidades"][1]["puntos"][0]["tarjeta"]["texto"] == "2.1 Instrumentos"
+    assert arbol["nodos"][1]["hijos"][0]["tarjeta"]["texto"] == "2.1 Instrumentos"
 
     profundidad = profundidad_tarjetas(arbol)
     assert profundidad == {1: 0, 2: 1, 3: 2, 4: 2, 5: 3, 6: 0, 7: 1}
@@ -1298,8 +1298,29 @@ def test_arbol_plantilla_cita_sin_punto_va_a_general():
     assert [t["ident"] for t in arbol["sin_ubicar"]] == [3]
 
 
+def test_arbol_plantilla_acepta_tipos_libres_y_dentro():
+    tarjetas = [
+        nueva_tarjeta("nodo", 1, "BLOQUE I", "bloque temático"),
+        nueva_tarjeta("nodo", 2, "Unidad 1", "unidad", padre=1),
+        nueva_tarjeta("nodo", 3, "Punto 1", "punto", padre=2),
+        nueva_tarjeta("cita", 4, "Obra del punto", "general", padre=3),
+        nueva_tarjeta("nodo", 5, "Un nivel inventado", "eje temático", padre=3),
+        nueva_tarjeta("nodo", 6, "Otra cosa", "célula", padre=5),
+    ]
+    arbol = armar_arbol(tarjetas)
+    assert arbol["sin_ubicar"] == []
+    bloque = arbol["nodos"][0]["tarjeta"]
+    assert bloque["categoria"] == "bloque temático"
+    punto = arbol["nodos"][0]["hijos"][0]["hijos"][0]
+    assert [c["texto"] for c in punto["citas"]] == ["Obra del punto"]
+    eje = punto["hijos"][0]
+    assert [h["tarjeta"]["categoria"] for h in eje["hijos"]] == ["célula"]
+    assert profundidad_tarjetas(arbol) == {1: 0, 2: 1, 3: 2, 4: 3, 5: 3, 6: 4}
+
+
 def test_destino_tarjeta_respeta_el_orden_de_insercion():
     assert destino_tarjeta([], "unidad") == "raiz"
+    assert destino_tarjeta([], "nodo") == "raiz"
     assert destino_tarjeta([], "punto") is None
     assert destino_tarjeta([nueva_tarjeta("unidad", 1, "U", "unidad")], "punto") == "unidad"
     assert destino_tarjeta([nueva_tarjeta("unidad", 1, "U", "unidad")], "subpunto") is None
@@ -1313,7 +1334,7 @@ def test_destino_tarjeta_respeta_el_orden_de_insercion():
 
 
 def test_validar_tarjetas_antes_de_guardar():
-    assert validar_tarjetas([]) == ["la plantilla está vacía: empezá con «+ Unidad»"]
+    assert validar_tarjetas([]) == ["la plantilla está vacía: empezá con «+ Unidad» o «+ N»"]
     solo_unidad = [nueva_tarjeta("unidad", 1, "Unidad I", "unidad")]
     assert validar_tarjetas(solo_unidad) == []
 
@@ -1327,7 +1348,7 @@ def test_validar_tarjetas_antes_de_guardar():
     huerfano = [nueva_tarjeta("punto", 1, "Punto sin unidad")]
     errores = validar_tarjetas(huerfano)
     assert any("no tiene unidad que la contenga" in error for error in errores)
-    assert any("no hay ninguna unidad" in error for error in errores)
+    assert any("no hay ningún nodo raíz" in error for error in errores)
 
     categoria_mala = [
         nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
@@ -1336,8 +1357,15 @@ def test_validar_tarjetas_antes_de_guardar():
     ]
     assert any("categoría de cita" in e for e in validar_tarjetas(categoria_mala))
 
+    # El tipo libre no se valida contra ninguna lista.
+    libre = [
+        nueva_tarjeta("nodo", 1, "Bloque", "bloque temático"),
+        nueva_tarjeta("nodo", 2, "Rareza", "tipo inexistente", padre=1),
+    ]
+    assert validar_tarjetas(libre) == []
 
-def test_construir_verdad_produce_el_esquema_del_modulo(tmp_path, monkeypatch):
+
+def test_construir_verdad_produce_el_esquema_v2(tmp_path, monkeypatch):
     monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
     from fenix_engine import verdad as modulo_verdad
 
@@ -1350,20 +1378,45 @@ def test_construir_verdad_produce_el_esquema_del_modulo(tmp_path, monkeypatch):
         base=modulo_verdad.verdad_vacia("programa.pdf", "teoria-iii"),
     )
     assert modulo_verdad.validar(verdad) == []
-    assert verdad["esquema"] == modulo_verdad.ESQUEMA_VERSION
+    assert verdad["esquema"] == modulo_verdad.ESQUEMA_VERSION == 2
+    assert "unidades" not in verdad
     assert verdad["formato"] == "bolilla"
     assert verdad["metadatos"]["catedra"] == "Teoría III"
-    primera = verdad["unidades"][0]
+    primera = verdad["nodos"][0]
     assert primera["tipo"] == "unidad"
     assert primera["titulo"].startswith("Unidad I")
-    assert primera["puntos"][0]["titulo"] == "1.1 Concepto de intervención"
+    assert primera["hijos"][0]["titulo"] == "1.1 Concepto de intervención"
     # La tilde de la UI viaja al esquema sin tilde.
-    cita = primera["puntos"][0]["citas"][0]
+    cita = primera["hijos"][0]["citas"][0]
     assert cita["categoria"] == "especifica"
-    assert verdad["unidades"][1]["tipo"] == "eje"
+    assert verdad["nodos"][1]["tipo"] == "eje"
     # El aplanado conserva el orden del documento con rutas.
     rutas = [item["ruta"] for item in verdad["esperado"]]
     assert rutas == ["1", "1.1", "1.1.1", "1.1.1", "1.1", "2", "2.1"]
+
+
+def test_construir_verdad_con_tipos_libres_y_observaciones(tmp_path, monkeypatch):
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    from fenix_engine import verdad as modulo_verdad
+
+    tarjetas = [
+        nueva_tarjeta("nodo", 1, "Bloque I", "bloque temático"),
+        nueva_tarjeta("nodo", 2, "Unidad 1", "unidad", padre=1),
+        nueva_tarjeta("nodo", 3, "Punto 1", "punto", padre=2),
+        nueva_tarjeta("nodo", 4, "Eje inventado", "eje de tensión", padre=3),
+    ]
+    verdad = construir_verdad(
+        tarjetas,
+        documento="p.pdf",
+        proyecto="p",
+        observaciones="El parser junta los anexos; revisar 12-15.",
+    )
+    assert modulo_verdad.validar(verdad) == []
+    assert verdad["observaciones"].startswith("El parser junta")
+    bloque = verdad["nodos"][0]
+    assert bloque["tipo"] == "bloque temático"
+    eje = bloque["hijos"][0]["hijos"][0]["hijos"][0]
+    assert eje["tipo"] == "eje de tensión"
 
 
 def test_tarjetas_desde_verdad_ida_y_vuelta():
@@ -1374,13 +1427,114 @@ def test_tarjetas_desde_verdad_ida_y_vuelta():
     tarjetas, metadatos, formato = tarjetas_desde_verdad(verdad)
     assert formato["unidad"] == "unidad"
     assert metadatos["catedra"] == ""
-    # Mismo árbol y mismo orden, aunque los ident se renumeran.
-    assert [
-        (t["tipo"], t["texto"], t["categoria"]) for t in tarjetas
-    ] == [(t["tipo"], t["texto"], t["categoria"]) for t in original]
+    # Mismo orden y mismo texto, aunque los ident se renumeran y el tipo libre
+    # se explicita en la tarjeta (la UI puede cambiarlo).
+    assert [t["texto"] for t in tarjetas] == [t["texto"] for t in original]
+    assert tarjetas[0]["categoria"] == "unidad"
+    assert tarjetas[5]["categoria"] == "eje"
     arbol = armar_arbol(tarjetas)
-    subpunto = arbol["unidades"][0]["puntos"][0]["subpuntos"][0]
+    assert [nodo["tarjeta"]["texto"] for nodo in arbol["nodos"]][0].startswith("Unidad I")
+    subpunto = arbol["nodos"][0]["hijos"][0]["hijos"][0]
     assert [c["texto"][:10] for c in subpunto["citas"]] == ["Bourdieu, "]
+    assert subpunto["tarjeta"]["categoria"] == "subpunto"
+
+
+class _TextoFalso:
+    """Sustituto mínimo de ``tk.Text`` para probar la plantilla sin ventana."""
+
+    def __init__(self, valor: str = "") -> None:
+        self.valor = valor
+
+    def get(self, *_args: object) -> str:
+        return self.valor
+
+
+def test_pl_verdad_incluye_observaciones_y_tipos_libres(tmp_path, monkeypatch):
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    from fenix_engine import verdad as modulo_verdad
+
+    app = _app_plantilla(
+        [
+            nueva_tarjeta("nodo", 1, "Bloque I", "bloque temático"),
+            nueva_tarjeta("nodo", 2, "Unidad 1", "unidad", padre=1),
+            nueva_tarjeta("nodo", 3, "Eje raro", "eje inventado", padre=2),
+        ]
+    )
+    app.documento = Path("programa.pdf")
+    app._pl_observaciones = _TextoFalso("El parser junta los anexos.")
+    verdad = app._pl_verdad()
+    assert modulo_verdad.validar(verdad) == []
+    assert verdad["observaciones"] == "El parser junta los anexos."
+    bloque = verdad["nodos"][0]
+    assert bloque["tipo"] == "bloque temático"
+    assert bloque["hijos"][0]["hijos"][0]["tipo"] == "eje inventado"
+
+    # Se persiste en verdad.json y vuelve al cargar la plantilla.
+    destino = ruta_verdad(app.proyecto)
+    modulo_verdad.guardar(verdad, destino)
+    reelida = modulo_verdad.cargar(destino)
+    assert reelida["observaciones"] == "El parser junta los anexos."
+    assert reelida["nodos"][0]["hijos"][0]["hijos"][0]["tipo"] == "eje inventado"
+
+
+def test_migracion_v1_a_v2_sin_perdida(tmp_path, monkeypatch):
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    from fenix_engine import verdad as modulo_verdad
+
+    destino = ruta_verdad("demo")
+    destino.parent.mkdir(parents=True)
+    v1 = {
+        "esquema": 1,
+        "documento": "programa.pdf",
+        "proyecto": "demo",
+        "metadatos": {"catedra": "Inglés"},
+        "formato": "otro",
+        "unidades": [
+            {
+                "tipo": "otro",
+                "titulo": "CONTENIDOS DECLARATIVOS",
+                "citas": [],
+                "puntos": [
+                    {
+                        "titulo": "Aspectos morfológicos",
+                        "citas": [{"texto": "Texto 1", "categoria": "obligatoria", "paginas": ""}],
+                        "subpuntos": [{"titulo": "Aspectos lexicales", "citas": []}],
+                    }
+                ],
+            }
+        ],
+        "citas_generales": [],
+        "provenance": {"fecha": "", "autor": "SOVEREIGN", "nota": ""},
+    }
+    destino.write_text(json.dumps(v1, ensure_ascii=False), encoding="utf-8")
+
+    datos = modulo_verdad.cargar(destino)
+    tarjetas, metadatos, formato = tarjetas_desde_verdad(datos)
+    # Se ve igual: los tres niveles y las citas están en las tarjetas.
+    assert [(t["tipo"], t["texto"]) for t in tarjetas] == [
+        ("nodo", "CONTENIDOS DECLARATIVOS"),
+        ("punto", "Aspectos morfológicos"),
+        ("cita", "Texto 1"),
+        ("subpunto", "Aspectos lexicales"),
+    ]
+    assert metadatos["catedra"] == "Inglés"
+    assert formato["unidad"] == "otro"
+
+    verdad = construir_verdad(
+        tarjetas,
+        metadatos=metadatos,
+        formato=formato,
+        documento="programa.pdf",
+        proyecto="demo",
+    )
+    modulo_verdad.guardar(verdad, destino)
+    crudo = json.loads(destino.read_text(encoding="utf-8"))
+    assert crudo["esquema"] == 2
+    assert "unidades" not in crudo
+    nodo = crudo["nodos"][0]
+    assert nodo["tipo"] == "otro"
+    assert nodo["hijos"][0]["citas"][0]["texto"] == "Texto 1"
+    assert nodo["hijos"][0]["hijos"][0]["titulo"] == "Aspectos lexicales"
 
 
 def test_auditoria_sin_diferencias_no_muestra_nada():
@@ -1450,7 +1604,13 @@ class _ModuloVerdadFalso:
         self.guardados: list[tuple[dict, Path]] = []
 
     def verdad_vacia(self, documento: str, proyecto: str = "") -> dict:
-        return {"esquema": 1, "documento": documento, "proyecto": proyecto}
+        return {
+            "esquema": 2,
+            "documento": documento,
+            "proyecto": proyecto,
+            "nodos": [],
+            "observaciones": "",
+        }
 
     def validar(self, verdad: dict) -> list[str]:
         return list(self.errores)
@@ -1476,14 +1636,14 @@ def _app_plantilla(tarjetas: list[dict]) -> Verificador:
 
 def test_guardar_plantilla_no_escribe_si_validar_devuelve_errores(tmp_path, monkeypatch):
     monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
-    modulo = _ModuloVerdadFalso(["unidades[0].titulo: no puede estar vacío"])
+    modulo = _ModuloVerdadFalso(["nodos[0].titulo: no puede estar vacío"])
     monkeypatch.setattr(verificador, "cargar_modulo_verdad", lambda: modulo)
     app = _app_plantilla([nueva_tarjeta("unidad", 1, "Unidad I", "unidad")])
     app._pl_guardar()
     assert modulo.guardados == []
     assert not ruta_verdad("proyecto").exists()
     assert "No se guardó" in app.var_plantilla_estado.get()
-    assert "unidades[0].titulo" in app.var_plantilla_estado.get()
+    assert "nodos[0].titulo" in app.var_plantilla_estado.get()
 
 
 def test_guardar_plantilla_escribe_en_proyecto_verdad(tmp_path, monkeypatch):
@@ -1497,7 +1657,7 @@ def test_guardar_plantilla_escribe_en_proyecto_verdad(tmp_path, monkeypatch):
     assert ruta == ruta_verdad("proyecto")
     assert ruta.name == "verdad.json"
     assert ruta.parent.name == "verdad"
-    assert verdad["unidades"][0]["titulo"].startswith("Unidad I")
+    assert verdad["nodos"][0]["titulo"].startswith("Unidad I")
     assert "guardada" in app.var_plantilla_estado.get()
 
 

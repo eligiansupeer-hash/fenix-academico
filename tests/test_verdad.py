@@ -1,4 +1,4 @@
-"""Plantilla de verdad humana: esquema, validación, comparación y CLI."""
+"""Plantilla de verdad humana v2: esquema, migración, comparación y CLI."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from fenix_engine.verdad import (
     ESQUEMA_VERSION,
     cargar,
     comparar,
+    comparar_observaciones,
     guardar,
     normalizar,
     resumen,
@@ -39,49 +40,84 @@ def _cita(texto: str, categoria: str = "general") -> dict:
     return {"texto": texto, "categoria": categoria, "paginas": ""}
 
 
-def _unidad(titulo: str, puntos: list[dict] | None = None, citas: list[dict] | None = None) -> dict:
+def _nodo(
+    tipo: str,
+    titulo: str,
+    hijos: list[dict] | None = None,
+    citas: list[dict] | None = None,
+) -> dict:
     return {
-        "tipo": "unidad",
+        "tipo": tipo,
         "titulo": titulo,
         "citas": citas or [],
-        "puntos": puntos or [],
+        "hijos": hijos or [],
     }
 
 
-def _punto(
-    titulo: str, subpuntos: list[dict] | None = None, citas: list[dict] | None = None
-) -> dict:
-    return {"titulo": titulo, "citas": citas or [], "subpuntos": subpuntos or []}
-
-
 def _parsed_de(verdad: dict) -> dict:
-    """Convierte una plantilla en un ``parsed.json`` equivalente (copia exacta)."""
+    """Convierte una plantilla en un ``parsed.json`` equivalente (3 niveles).
+
+    El parser real solo anida ``unidades`` → ``puntos`` → ``subpuntos``; los
+    niveles más profundos de la plantilla no se representan.
+    """
     parsed = {"metadatos": {}, "citas": [], "unidades": []}
-    for indice, unidad in enumerate(verdad["unidades"]):
-        unidad_parsed = {
+    for indice, nodo in enumerate(verdad.get("nodos") or []):
+        unidad = {
             "numero": indice + 1,
-            "titulo": unidad["titulo"],
-            "citas": list(unidad.get("citas") or []),
+            "titulo": nodo.get("titulo", ""),
+            "citas": list(nodo.get("citas") or []),
             "puntos": [],
         }
-        parsed["unidades"].append(unidad_parsed)
-        for posicion, punto in enumerate(unidad.get("puntos") or []):
-            punto_parsed = {
+        parsed["unidades"].append(unidad)
+        for posicion, punto in enumerate(nodo.get("hijos") or []):
+            item = {
                 "codigo": f"{indice + 1}.{posicion + 1}",
-                "titulo": punto["titulo"],
+                "titulo": punto.get("titulo", ""),
                 "citas": list(punto.get("citas") or []),
                 "subpuntos": [],
             }
-            unidad_parsed["puntos"].append(punto_parsed)
-            for numero, sub in enumerate(punto.get("subpuntos") or []):
-                punto_parsed["subpuntos"].append(
+            unidad["puntos"].append(item)
+            for numero, sub in enumerate(punto.get("hijos") or []):
+                item["subpuntos"].append(
                     {
                         "codigo": f"{indice + 1}.{posicion + 1}.{numero + 1}",
-                        "titulo": sub["titulo"],
+                        "titulo": sub.get("titulo", ""),
                         "citas": list(sub.get("citas") or []),
                     }
                 )
     return parsed
+
+
+def _v1_minima() -> dict:
+    """Plantilla v1 con los tres niveles y citas en cada uno."""
+    return {
+        "esquema": 1,
+        "documento": "programa.pdf",
+        "proyecto": "demo",
+        "metadatos": {"catedra": "2"},
+        "formato": "bolilla",
+        "unidades": [
+            {
+                "tipo": "bolilla",
+                "titulo": "Bolilla I",
+                "citas": [_cita("Manual de la bolilla", "obligatoria")],
+                "puntos": [
+                    {
+                        "titulo": "1.1 La ley",
+                        "citas": [_cita("Cita del punto", "general")],
+                        "subpuntos": [
+                            {
+                                "titulo": "1.1.1 Fuentes",
+                                "citas": [_cita("Cita del subpunto", "especifica")],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+        "citas_generales": [_cita("Cita general", "general")],
+        "provenance": {"fecha": "", "autor": "SOVEREIGN", "nota": ""},
+    }
 
 
 def _ejecutar_cli(home: Path, *argumentos: str) -> subprocess.CompletedProcess:
@@ -102,40 +138,55 @@ def _ejecutar_cli(home: Path, *argumentos: str) -> subprocess.CompletedProcess:
 
 def test_esquema_vacio_valido():
     plantilla = verdad_vacia("02-derecho", "02-derecho")
-    assert plantilla["esquema"] == ESQUEMA_VERSION
+    assert plantilla["esquema"] == ESQUEMA_VERSION == 2
     assert plantilla["formato"] == "unidad"
-    assert plantilla["unidades"] == []
+    assert plantilla["nodos"] == []
+    assert plantilla["observaciones"] == ""
     assert plantilla["provenance"]["autor"] == "SOVEREIGN"
+    assert "unidades" not in plantilla
     assert validar(plantilla) == []
 
 
 def test_validar_detecta_titulo_vacio():
     plantilla = _verdad()
-    plantilla["unidades"] = [_unidad("   ")]
+    plantilla["nodos"] = [_nodo("unidad", "   ")]
     errores = validar(plantilla)
-    assert any("unidades[0].titulo" in error for error in errores)
+    assert any("nodos[0].titulo" in error for error in errores)
+
+
+def test_validar_detecta_tipo_vacio_y_no_lo_limita_a_una_lista():
+    plantilla = _verdad()
+    plantilla["nodos"] = [_nodo("", "Unidad I")]
+    errores = validar(plantilla)
+    assert any("nodos[0].tipo" in error for error in errores)
+
+    # Cualquier texto es un tipo válido: no hay lista cerrada.
+    plantilla["nodos"] = [_nodo("materia cuántica", "Unidad I")]
+    assert validar(plantilla) == []
 
 
 def test_validar_detecta_categoria_invalida():
     plantilla = _verdad()
-    plantilla["unidades"] = [_unidad("Unidad I", citas=[_cita("Obra", "imprescindible")])]
+    plantilla["nodos"] = [
+        _nodo("unidad", "Unidad I", citas=[_cita("Obra", "imprescindible")])
+    ]
     errores = validar(plantilla)
     assert any("categoria" in error and "imprescindible" in error for error in errores)
 
 
-def test_validar_detecta_tipo_invalido():
-    plantilla = _verdad()
-    unidad = _unidad("Unidad I")
-    unidad["tipo"] = "materia"
-    plantilla["unidades"] = [unidad]
-    errores = validar(plantilla)
-    assert any("unidades[0].tipo" in error and "materia" in error for error in errores)
-
-
 def test_validar_detecta_ciclo_imposible():
     plantilla = _verdad()
-    unidad = _unidad("Unidad I")
-    unidad["puntos"].append(unidad)  # el objeto se contiene a sí mismo
+    unidad = _nodo("unidad", "Unidad I")
+    unidad["hijos"].append(unidad)  # el objeto se contiene a sí mismo
+    plantilla["nodos"] = [unidad]
+    errores = validar(plantilla)
+    assert any("ciclo" in error for error in errores)
+
+
+def test_validar_detecta_ciclo_en_v1_antes_de_convertir():
+    unidad = _nodo("unidad", "Unidad I")
+    unidad["puntos"] = [unidad]  # forma v1 con ciclo
+    plantilla = _v1_minima()
     plantilla["unidades"] = [unidad]
     errores = validar(plantilla)
     assert any("ciclo" in error for error in errores)
@@ -143,22 +194,126 @@ def test_validar_detecta_ciclo_imposible():
 
 def test_validar_detecta_esquema_incorrecto():
     plantilla = _verdad()
-    plantilla["esquema"] = 2
+    plantilla["esquema"] = 3
     errores = validar(plantilla)
     assert any("esquema" in error for error in errores)
+
+
+def test_validar_tres_y_cuatro_niveles_y_tipos_libres():
+    plantilla = _verdad()
+    plantilla["nodos"] = [
+        _nodo(
+            "bloque temático",
+            "Bloque I",
+            hijos=[
+                _nodo(
+                    "unidad",
+                    "Unidad I",
+                    hijos=[
+                        _nodo(
+                            "punto",
+                            "Punto 1",
+                            hijos=[
+                                _nodo(
+                                    "subpunto",
+                                    "Sub 1",
+                                    hijos=[_nodo("inciso inventado", "Inciso a")],
+                                )
+                            ],
+                        )
+                    ],
+                )
+            ],
+        )
+    ]
+    assert validar(plantilla) == []
+    assert plantilla["nodos"][0]["tipo"] == "bloque temático"
+
+
+# ---------------------------------------------------------------------------
+# Migración v1 -> v2
+# ---------------------------------------------------------------------------
+
+
+def test_v1_a_v2_conserva_arbol_tipos_y_citas():
+    plantilla = cargar_de_dict(_v1_minima())
+    assert plantilla["esquema"] == 2
+    assert "unidades" not in plantilla
+    assert plantilla["formato"] == "bolilla"
+    assert len(plantilla["nodos"]) == 1
+    bolilla = plantilla["nodos"][0]
+    assert bolilla["tipo"] == "bolilla"
+    assert bolilla["titulo"] == "Bolilla I"
+    assert [c["texto"] for c in bolilla["citas"]] == ["Manual de la bolilla"]
+    punto = bolilla["hijos"][0]
+    assert punto["tipo"] == "punto"
+    assert punto["titulo"] == "1.1 La ley"
+    assert [c["texto"] for c in punto["citas"]] == ["Cita del punto"]
+    sub = punto["hijos"][0]
+    assert sub["tipo"] == "subpunto"
+    assert sub["titulo"] == "1.1.1 Fuentes"
+    assert [c["categoria"] for c in sub["citas"]] == ["especifica"]
+    assert plantilla["citas_generales"][0]["texto"] == "Cita general"
+
+
+def cargar_de_dict(datos: dict) -> dict:
+    """Pasa por ``cargar`` usando un archivo temporal (misma ruta de código)."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as carpeta:
+        ruta = Path(carpeta) / "verdad.json"
+        ruta.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+        return cargar(ruta)
+
+
+def test_cargar_v1_y_guardar_lo_escribe_v2(tmp_path: Path):
+    ruta = tmp_path / "verdad.json"
+    ruta.write_text(json.dumps(_v1_minima(), ensure_ascii=False), encoding="utf-8")
+    plantilla = cargar(ruta)
+    assert validar(plantilla) == []
+
+    guardar(plantilla, ruta)
+    crudo = json.loads(ruta.read_text(encoding="utf-8"))
+    assert crudo["esquema"] == 2
+    assert "unidades" not in crudo
+    assert crudo["nodos"][0]["hijos"][0]["hijos"][0]["titulo"] == "1.1.1 Fuentes"
+    assert cargar(ruta) == plantilla
+
+
+def test_guardar_una_v1_en_memoria_escribe_v2(tmp_path: Path):
+    destino = tmp_path / "verdad.json"
+    guardar(_v1_minima(), destino)
+    crudo = json.loads(destino.read_text(encoding="utf-8"))
+    assert crudo["esquema"] == 2
+    assert crudo["nodos"][0]["tipo"] == "bolilla"
+
+
+# ---------------------------------------------------------------------------
+# Lectura y escritura
+# ---------------------------------------------------------------------------
 
 
 def test_guardar_y_cargar_ida_y_vuelta(tmp_path: Path):
     plantilla = _verdad()
     plantilla["metadatos"]["catedra"] = "2"
-    plantilla["unidades"] = [
-        _unidad("Unidad I", puntos=[_punto("1.1 La ley", citas=[_cita("Obra", "obligatoria")])])
+    plantilla["nodos"] = [
+        _nodo(
+            "unidad",
+            "Unidad I",
+            hijos=[
+                _nodo(
+                    "punto",
+                    "1.1 La ley",
+                    citas=[_cita("Obra", "obligatoria")],
+                )
+            ],
+        )
     ]
     destino = tmp_path / "verdad" / "verdad.json"
     assert guardar(plantilla, destino) == destino
     cargada = cargar(destino)
     assert cargada == plantilla
-    assert json.loads(destino.read_text(encoding="utf-8"))["esquema"] == 1
+    assert json.loads(destino.read_text(encoding="utf-8"))["esquema"] == 2
     assert list(destino.parent.glob("*.tmp")) == []
 
 
@@ -167,7 +322,7 @@ def test_guardar_invalido_no_pisa_el_archivo(tmp_path: Path):
     guardar(_verdad(), destino)
     original = destino.read_text(encoding="utf-8")
     rota = _verdad()
-    rota["unidades"] = [_unidad("")]
+    rota["nodos"] = [_nodo("unidad", "")]
     with pytest.raises(ValueError, match="no es válida"):
         guardar(rota, destino)
     assert destino.read_text(encoding="utf-8") == original
@@ -176,7 +331,7 @@ def test_guardar_invalido_no_pisa_el_archivo(tmp_path: Path):
 def test_cargar_invalido_lanza_value_error(tmp_path: Path):
     destino = tmp_path / "verdad.json"
     rota = _verdad()
-    rota["unidades"] = [_unidad("Unidad I", citas=[_cita("Obra", "rara")])]
+    rota["nodos"] = [_nodo("unidad", "Unidad I", citas=[_cita("Obra", "rara")])]
     destino.write_text(json.dumps(rota, ensure_ascii=False), encoding="utf-8")
     with pytest.raises(ValueError, match="categor"):
         cargar(destino)
@@ -189,16 +344,18 @@ def test_cargar_invalido_lanza_value_error(tmp_path: Path):
 
 def test_comparar_copia_exacta_sin_diferencias():
     plantilla = _verdad()
-    plantilla["unidades"] = [
-        _unidad(
+    plantilla["nodos"] = [
+        _nodo(
+            "unidad",
             "Unidad I",
-            puntos=[
-                _punto(
+            citas=[_cita("Manual", "general")],
+            hijos=[
+                _nodo(
+                    "punto",
                     "La ley",
-                    subpuntos=[{"titulo": "Fuentes", "citas": [_cita("Obra", "obligatoria")]}],
+                    hijos=[_nodo("subpunto", "Fuentes", citas=[_cita("Obra", "obligatoria")])],
                 )
             ],
-            citas=[_cita("Manual", "general")],
         )
     ]
     assert comparar(plantilla, _parsed_de(plantilla)) == []
@@ -206,7 +363,7 @@ def test_comparar_copia_exacta_sin_diferencias():
 
 def test_comparar_detecta_falta():
     plantilla = _verdad()
-    plantilla["unidades"] = [_unidad("Unidad I"), _unidad("Unidad II")]
+    plantilla["nodos"] = [_nodo("unidad", "Unidad I"), _nodo("unidad", "Unidad II")]
     parsed = _parsed_de(plantilla)
     parsed["unidades"] = parsed["unidades"][:1]
     diffs = comparar(plantilla, parsed)
@@ -219,7 +376,7 @@ def test_comparar_detecta_falta():
 
 def test_comparar_detecta_sobra():
     plantilla = _verdad()
-    plantilla["unidades"] = [_unidad("Unidad I")]
+    plantilla["nodos"] = [_nodo("unidad", "Unidad I")]
     parsed = _parsed_de(plantilla)
     parsed["unidades"].append({"numero": 2, "titulo": "Unidad II", "puntos": [], "citas": []})
     diffs = comparar(plantilla, parsed)
@@ -228,8 +385,8 @@ def test_comparar_detecta_sobra():
 
 def test_comparar_texto_truncado():
     plantilla = _verdad()
-    plantilla["unidades"] = [
-        _unidad("Unidad I", puntos=[_punto("Derecho civil parte general")])
+    plantilla["nodos"] = [
+        _nodo("unidad", "Unidad I", hijos=[_nodo("punto", "Derecho civil parte general")])
     ]
     parsed = _parsed_de(plantilla)
     parsed["unidades"][0]["puntos"][0]["titulo"] = "Derecho civil"
@@ -238,6 +395,66 @@ def test_comparar_texto_truncado():
     assert diffs[0]["tipo"] == "texto"
     assert diffs[0]["nivel"] == "punto"
     assert diffs[0]["detalle"] == "truncado"
+
+
+def test_comparar_en_niveles_profundos_usa_contexto_por_tipo():
+    plantilla = _verdad()
+    plantilla["nodos"] = [
+        _nodo(
+            "bloque temático",
+            "Bloque I",
+            hijos=[
+                _nodo(
+                    "unidad",
+                    "Unidad 1",
+                    hijos=[
+                        _nodo(
+                            "punto",
+                            "Punto 1",
+                            hijos=[_nodo("punto", "Sub 1", hijos=[_nodo("inciso", "Literal a")])],
+                        )
+                    ],
+                )
+            ],
+        )
+    ]
+    # Copia exacta con cuatro niveles anidados en el parser (puntos/subpuntos).
+    parsed = {
+        "metadatos": {},
+        "citas": [],
+        "unidades": [
+            {
+                "numero": 1,
+                "titulo": "Bloque I",
+                "puntos": [
+                    {
+                        "codigo": "1.1",
+                        "titulo": "Unidad 1",
+                        "subpuntos": [
+                            {
+                                "codigo": "1.1.1",
+                                "titulo": "Punto 1",
+                                "subpuntos": [
+                                    {"codigo": "1.1.1.1", "titulo": "Sub 1",
+                                     "subpuntos": [{"titulo": "Literal a"}]}
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    assert comparar(plantilla, parsed) == []
+
+    parsed["unidades"][0]["puntos"][0]["subpuntos"][0]["subpuntos"][0]["subpuntos"][
+        0
+    ]["titulo"] = "Literal z"
+    diffs = comparar(plantilla, parsed)
+    assert len(diffs) == 1
+    assert diffs[0]["tipo"] == "texto"
+    assert diffs[0]["nivel"] == "nodo"
+    assert diffs[0]["contexto"] == "B1 · U1 · P1 · P1 · N1"
 
 
 def test_comparar_fusion_de_dos_citas_en_una():
@@ -265,8 +482,8 @@ def test_comparar_fusion_de_dos_citas_en_una():
 
 def test_comparar_partido_de_un_punto_en_dos():
     plantilla = _verdad()
-    plantilla["unidades"] = [
-        _unidad("Unidad I", puntos=[_punto("Derecho de familia y sucesiones")])
+    plantilla["nodos"] = [
+        _nodo("unidad", "Unidad I", hijos=[_nodo("punto", "Derecho de familia y sucesiones")])
     ]
     parsed = {
         "unidades": [
@@ -290,7 +507,7 @@ def test_comparar_partido_de_un_punto_en_dos():
 
 def test_comparar_orden_invertido():
     plantilla = _verdad()
-    plantilla["unidades"] = [_unidad("Unidad I"), _unidad("Unidad II")]
+    plantilla["nodos"] = [_nodo("unidad", "Unidad I"), _nodo("unidad", "Unidad II")]
     parsed = _parsed_de(plantilla)
     parsed["unidades"] = list(reversed(parsed["unidades"]))
     diffs = comparar(plantilla, parsed)
@@ -311,6 +528,23 @@ def test_comparar_metadato_distinto():
     assert diffs[0]["obtenido"] == "2016"
 
 
+def test_observaciones_no_generan_diferencias():
+    plantilla = _verdad()
+    plantilla["nodos"] = [_nodo("unidad", "Unidad I")]
+    plantilla["observaciones"] = "Ojo: el parser no separa los anexos.\nRevisar citas 12-15."
+    parsed = _parsed_de(plantilla)
+    assert comparar(plantilla, parsed) == []
+    assert resumen(comparar(plantilla, parsed))["total"] == 0
+
+    # El aviso informativo existe, pero no es una diferencia estructural.
+    nota = comparar_observaciones(plantilla, parsed)
+    assert "no comparadas como estructura" in nota
+    assert nota.split(": ", 1)[1].startswith("Ojo:")
+
+    plantilla["observaciones"] = ""
+    assert comparar_observaciones(plantilla, parsed) == ""
+
+
 def test_normalizacion_de_marcadores_sin_falso_positivo():
     assert normalizar("1.1. La ley") == normalizar("1.1 La ley")
     assert normalizar("1.- La ley") == "la ley"
@@ -320,10 +554,15 @@ def test_normalizacion_de_marcadores_sin_falso_positivo():
     assert normalizar("2015 Régimen") == "2015 regimen"
 
     plantilla = _verdad()
-    plantilla["unidades"] = [
-        _unidad(
+    plantilla["nodos"] = [
+        _nodo(
+            "unidad",
             "UNIDAD I",
-            puntos=[_punto("1.1. La ley"), _punto("a) Fuentes"), _punto("1.- Objeto")],
+            hijos=[
+                _nodo("punto", "1.1. La ley"),
+                _nodo("punto", "a) Fuentes"),
+                _nodo("punto", "1.- Objeto"),
+            ],
         )
     ]
     parsed = {
@@ -346,8 +585,12 @@ def test_normalizacion_de_marcadores_sin_falso_positivo():
 
 def test_normalizacion_de_acentos():
     plantilla = _verdad()
-    plantilla["unidades"] = [
-        _unidad("Aplicación e interpretación", puntos=[_punto("Evolución histórica")])
+    plantilla["nodos"] = [
+        _nodo(
+            "unidad",
+            "Aplicación e interpretación",
+            hijos=[_nodo("punto", "Evolución histórica")],
+        )
     ]
     parsed = {
         "unidades": [
@@ -376,8 +619,8 @@ def _parsed_con_titulos(*titulos: str) -> dict:
 
 def test_rotulo_contenedor_solo_en_la_plantilla_no_es_diferencia():
     plantilla = _verdad()
-    plantilla["unidades"] = [
-        _unidad("UNIDAD TEMÁTICA IV: El Trabajo Social Comunitario. Una perspectiva")
+    plantilla["nodos"] = [
+        _nodo("unidad", "UNIDAD TEMÁTICA IV: El Trabajo Social Comunitario. Una perspectiva")
     ]
     parsed = _parsed_con_titulos("El Trabajo Social Comunitario. Una perspectiva")
     assert comparar(plantilla, parsed) == []
@@ -386,15 +629,13 @@ def test_rotulo_contenedor_solo_en_la_plantilla_no_es_diferencia():
 def test_rotulo_contenedor_en_ambos_lados_no_es_diferencia():
     titulo = "UNIDAD TEMÁTICA IV: El Trabajo Social Comunitario. Una perspectiva"
     plantilla = _verdad()
-    plantilla["unidades"] = [_unidad(titulo)]
+    plantilla["nodos"] = [_nodo("unidad", titulo)]
     assert comparar(plantilla, _parsed_con_titulos(titulo)) == []
 
 
 def test_rotulo_agregado_por_el_parser_sigue_siendo_texto():
     plantilla = _verdad()
-    plantilla["unidades"] = [
-        _unidad("El Trabajo Social Comunitario. Una perspectiva")
-    ]
+    plantilla["nodos"] = [_nodo("unidad", "El Trabajo Social Comunitario. Una perspectiva")]
     parsed = _parsed_con_titulos(
         "UNIDAD TEMÁTICA IV: El Trabajo Social Comunitario. Una perspectiva"
     )
@@ -406,7 +647,7 @@ def test_rotulo_agregado_por_el_parser_sigue_siendo_texto():
 
 def test_rotulo_distinto_del_parser_no_se_tapa():
     plantilla = _verdad()
-    plantilla["unidades"] = [_unidad("UNIDAD IV: El Trabajo Social Comunitario")]
+    plantilla["nodos"] = [_nodo("unidad", "UNIDAD IV: El Trabajo Social Comunitario")]
     parsed = _parsed_con_titulos("BOLILLA IV: El Trabajo Social Comunitario")
     diffs = comparar(plantilla, parsed)
     assert len(diffs) == 1
@@ -415,7 +656,7 @@ def test_rotulo_distinto_del_parser_no_se_tapa():
 
 def test_unidad_sin_numeral_ni_dos_puntos_no_se_recorta():
     plantilla = _verdad()
-    plantilla["unidades"] = [_unidad("Unidad de análisis de datos")]
+    plantilla["nodos"] = [_nodo("unidad", "Unidad de análisis de datos")]
     parsed = _parsed_con_titulos("de análisis de datos")
     diffs = comparar(plantilla, parsed)
     assert len(diffs) == 1
@@ -433,8 +674,12 @@ def test_plantilla_vacia_no_produce_ruido():
 
 def test_cita_falta_con_contexto():
     plantilla = _verdad()
-    plantilla["unidades"] = [
-        _unidad("Unidad I", citas=[_cita("Manual de derecho civil", "obligatoria")])
+    plantilla["nodos"] = [
+        _nodo(
+            "unidad",
+            "Unidad I",
+            citas=[_cita("Manual de derecho civil", "obligatoria")],
+        )
     ]
     parsed = _parsed_de(plantilla)
     parsed["unidades"][0]["citas"] = []
@@ -448,8 +693,12 @@ def test_cita_falta_con_contexto():
 
 def test_categoria_de_cita_distinta():
     plantilla = _verdad()
-    plantilla["unidades"] = [
-        _unidad("Unidad I", citas=[_cita("Manual de derecho civil", "obligatoria")])
+    plantilla["nodos"] = [
+        _nodo(
+            "unidad",
+            "Unidad I",
+            citas=[_cita("Manual de derecho civil", "obligatoria")],
+        )
     ]
     parsed = _parsed_de(plantilla)
     parsed["unidades"][0]["citas"] = [_cita("Manual de derecho civil", "general")]
@@ -460,18 +709,20 @@ def test_categoria_de_cita_distinta():
     assert diffs[0]["detalle"].startswith("categoría esperada")
 
 
-def test_resumen_cuenta_tipos_y_niveles():
+def test_resumen_cuenta_tipos_y_niveles_libres():
     diffs = [
         {"tipo": "falta", "nivel": "unidad"},
         {"tipo": "falta", "nivel": "unidad"},
         {"tipo": "sobra", "nivel": "cita"},
+        {"tipo": "texto", "nivel": "bloque temático"},
     ]
     totales = resumen(diffs)
-    assert totales["total"] == 3
+    assert totales["total"] == 4
     assert totales["por_tipo"]["falta"] == 2
     assert totales["por_tipo"]["meta"] == 0
     assert totales["por_nivel"]["unidad"] == 2
     assert totales["por_nivel"]["cita"] == 1
+    assert totales["por_nivel"]["bloque temático"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -485,6 +736,7 @@ def test_cli_nuevo_validar_y_no_pisa(tmp_path: Path):
     assert proceso.returncode == 0, proceso.stderr
     destino = home / "proyectos" / "demo" / "verdad" / "verdad.json"
     assert destino.is_file()
+    assert json.loads(destino.read_text(encoding="utf-8"))["esquema"] == 2
 
     proceso = _ejecutar_cli(home, "validar", str(destino))
     assert proceso.returncode == 0
@@ -498,7 +750,36 @@ def test_cli_nuevo_validar_y_no_pisa(tmp_path: Path):
     assert proceso.returncode == 0
 
 
-def test_cli_comparar_codigos_de_salida(tmp_path: Path):
+def test_cli_validar_acepta_v1(tmp_path: Path):
+    ruta = tmp_path / "v1.json"
+    ruta.write_text(json.dumps(_v1_minima(), ensure_ascii=False), encoding="utf-8")
+    proceso = _ejecutar_cli(tmp_path / "home", "validar", str(ruta))
+    assert proceso.returncode == 0, proceso.stdout
+    assert "OK" in proceso.stdout
+
+
+def test_cli_arbol_muestra_jerarquia(tmp_path: Path):
+    home = tmp_path / "home"
+    verdad_ruta = home / "proyectos" / "demo" / "verdad" / "verdad.json"
+    verdad_ruta.parent.mkdir(parents=True)
+    plantilla = _verdad()
+    plantilla["nodos"] = [
+        _nodo(
+            "bloque temático",
+            "Bloque I",
+            hijos=[_nodo("unidad", "Unidad I", hijos=[_nodo("punto", "Punto 1")])],
+        )
+    ]
+    guardar(plantilla, verdad_ruta)
+    proceso = _ejecutar_cli(home, "arbol", "demo")
+    assert proceso.returncode == 0, proceso.stderr
+    lineas = [linea for linea in proceso.stdout.splitlines() if linea.strip()]
+    assert lineas[1].startswith("bloque temático: Bloque I")
+    assert lineas[2].startswith("  unidad: Unidad I")
+    assert lineas[3].startswith("    punto: Punto 1")
+
+
+def test_cli_comparar_imprime_arbol_y_diferencias(tmp_path: Path):
     home = tmp_path / "home"
     trabajo = home / "proyectos" / "demo" / "work"
     trabajo.mkdir(parents=True)
@@ -514,10 +795,12 @@ def test_cli_comparar_codigos_de_salida(tmp_path: Path):
     assert "sin diferencias" in proceso.stdout
 
     plantilla = _verdad()
-    plantilla["unidades"] = [_unidad("Unidad I")]
+    plantilla["nodos"] = [_nodo("unidad", "Unidad I")]
     guardar(plantilla, verdad_ruta)
     proceso = _ejecutar_cli(home, "comparar", "demo")
     assert proceso.returncode == 1
+    assert "árbol de la plantilla" in proceso.stdout
+    assert "unidad: Unidad I" in proceso.stdout
     assert "falta" in proceso.stdout
 
     verdad_ruta.unlink()
@@ -554,10 +837,18 @@ def _verdad_minima_02() -> dict:
             "regimen": "semestral",
         }
     )
-    plantilla["unidades"] = [
-        _unidad("Bolilla I", puntos=[_punto("El Derecho objetivo")]),
-        _unidad("Bolilla II", puntos=[_punto("Aplicación e interpretación de la ley")]),
-        _unidad("Bolilla III", puntos=[_punto("El sujeto de la relación jurídica")]),
+    plantilla["nodos"] = [
+        _nodo("bolilla", "Bolilla I", hijos=[_nodo("punto", "El Derecho objetivo")]),
+        _nodo(
+            "bolilla",
+            "Bolilla II",
+            hijos=[_nodo("punto", "Aplicación e interpretación de la ley")],
+        ),
+        _nodo(
+            "bolilla",
+            "Bolilla III",
+            hijos=[_nodo("punto", "El sujeto de la relación jurídica")],
+        ),
     ]
     plantilla["citas_generales"] = [_cita(texto, "general") for texto in CITAS_REALES]
     return plantilla

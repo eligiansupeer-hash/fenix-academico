@@ -9,19 +9,31 @@ El módulo no conoce PDFs, ni perfiles, ni el estado del motor. Recibe y
 devuelve diccionarios; el único efecto de escritura es :func:`guardar`, que
 valida antes y reemplaza el archivo de forma atómica.
 
-Esquema (``ESQUEMA_VERSION = 1``)::
+Esquema (``ESQUEMA_VERSION = 2``)::
 
-    {"esquema": 1, "documento": "...", "proyecto": "...",
-     "metadatos": {...}, "formato": "unidad",
-     "unidades": [{"tipo": "...", "titulo": "...", "citas": [...],
-                   "puntos": [{"titulo": "...", "citas": [...],
-                               "subpuntos": [{"titulo": "...", "citas": [...]}]}]}],
+    {"esquema": 2, "documento": "...", "proyecto": "...",
+     "metadatos": {...},
+     "observaciones": "texto libre para el sistema/agente",
+     "formato": "unidad",
+     "nodos": [
+        {"tipo": "bloque temático", "titulo": "...", "citas": [...],
+         "hijos": [
+            {"tipo": "unidad", "titulo": "...",
+             "hijos": [{"tipo": "punto", "titulo": "...", "hijos": []}]}
+         ]}
+     ],
      "citas_generales": [...],
      "provenance": {"fecha": "ISO", "autor": "SOVEREIGN", "nota": ""}}
 
-La comparación (:func:`comparar`) normaliza **los dos lados** por igual, alinea
-por secuencia dentro de cada contenedor y clasifica cada desvío. Ver
-:data:`TIPOS_DIF` y :data:`NIVELES`.
+``tipo`` es **texto libre** (minúsculas, sin lista cerrada); ``titulo`` es
+obligatorio y la profundidad es ilimitada (con protección contra ciclos). La
+versión 1 (``unidades`` → ``puntos`` → ``subpuntos``) se sigue leyendo:
+:func:`cargar` la convierte **en memoria** a ``nodos`` y :func:`guardar`
+escribe siempre la versión 2.
+
+La comparación (:func:`comparar`) normaliza **los dos lados** por igual,
+recorre el árbol completo (1..N niveles), alinea por secuencia dentro de cada
+contenedor y clasifica cada desvío. Ver :data:`TIPOS_DIF` y :data:`NIVELES`.
 """
 
 from __future__ import annotations
@@ -36,9 +48,21 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
-ESQUEMA_VERSION = 1
+ESQUEMA_VERSION = 2
 
-TIPOS_UNIDAD = ("unidad", "bolilla", "eje", "nucleo", "bloque", "capitulo", "guia", "otro")
+# Vocabularios de apoyo. ``TIPOS_UNIDAD`` ya no valida nada: ``tipo`` es texto
+# libre en el esquema v2. Se conserva como sugerencia para quien escribe.
+TIPOS_UNIDAD = (
+    "unidad",
+    "bolilla",
+    "eje",
+    "nucleo",
+    "bloque",
+    "bloque temático",
+    "capitulo",
+    "guia",
+    "otro",
+)
 CATEGORIAS = (
     "obligatoria",
     "complementaria",
@@ -60,7 +84,10 @@ CAMPOS_META = (
     "equipo",
 )
 TIPOS_DIF = ("falta", "sobra", "fusion", "partido", "texto", "orden", "meta")
-NIVELES = ("unidad", "punto", "subpunto", "cita", "metadato")
+# Niveles con nombre fijo; cualquier ``tipo`` libre se suma en ``resumen``.
+NIVELES = ("unidad", "punto", "subpunto", "nodo", "cita", "metadato")
+# Techo de niveles con nombre propio; de ahí para abajo todo es «nodo».
+_NIVELES_NOMBRADOS = ("unidad", "punto", "subpunto")
 
 # Claves del parser que alimentan cada campo de la plantilla. El parser usa
 # nombres propios (``universidad``, ``anio_documento``); la plantilla usa uno
@@ -101,12 +128,28 @@ _CIERRE = " \t\r\n.:;,·•-–—"
 # numeral + dos puntos, para no tocar títulos como «Unidad de análisis…».
 _ROTULO_CONTENEDOR = re.compile(
     r"^(?:unidad(?:\s+tematic[ao])?|bolilla|eje(?:\s+tematic[ao])?"
-    r"|nucleo|bloque|modulo|capitulo|taller)"
+    r"|nucleo|bloque(?:\s+tematico)?|modulo|capitulo|taller)"
     r"\s+(?:[ivxlcdm]+|\d+)\s*:\s*"
 )
-_NIVELES_CON_ROTULO = frozenset({"unidad", "punto", "subpunto"})
 # Restos aceptables al comprobar un «partido»: conectores entre los dos trozos.
 _CONECTORES = re.compile(r"\b(?:y|e|o|u|de|del|la|el|los|las)\b", re.IGNORECASE)
+# Abreviaturas de contexto. Se buscan por prefijo sobre el tipo normalizado.
+_ABREVIATURAS = (
+    ("subpunto", "S"),
+    ("bloque", "B"),
+    ("bolilla", "B"),
+    ("unidad", "U"),
+    ("punto", "P"),
+    ("guia", "G"),
+    ("eje", "E"),
+    ("nucleo", "N"),
+    ("capitulo", "C"),
+    ("tema", "T"),
+    ("parte", "P"),
+    ("seccion", "S"),
+    ("modulo", "M"),
+    ("taller", "T"),
+)
 
 
 # ---------------------------------------------------------------------------
@@ -126,8 +169,9 @@ def verdad_vacia(documento: str, proyecto: str = "") -> dict[str, Any]:
         "documento": documento,
         "proyecto": proyecto,
         "metadatos": {campo: "" for campo in CAMPOS_META},
+        "observaciones": "",
         "formato": "unidad",
-        "unidades": [],
+        "nodos": [],
         "citas_generales": [],
         "provenance": {
             "fecha": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -138,30 +182,148 @@ def verdad_vacia(documento: str, proyecto: str = "") -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Conversión v1 -> v2
+# ---------------------------------------------------------------------------
+
+
+def _es_v1(datos: dict) -> bool:
+    """¿El diccionario trae la forma vieja (sin ``nodos``)?"""
+    if not isinstance(datos, dict):
+        return False
+    return datos.get("esquema") == 1 or (
+        "nodos" not in datos and isinstance(datos.get("unidades"), list)
+    )
+
+
+def _nodo(tipo: Any, titulo: Any, citas: Any, hijos: list[dict]) -> dict[str, Any]:
+    return {
+        "tipo": tipo if tipo is not None else "",
+        "titulo": titulo if titulo is not None else "",
+        "citas": list(citas) if isinstance(citas, list) else [],
+        "hijos": hijos,
+    }
+
+
+def _desde_v1(datos: dict) -> dict[str, Any]:
+    """Convierte una plantilla v1 en v2 sin perder títulos, citas ni tipos.
+
+    Los tres niveles documentados (unidad → punto → subpunto) se conservan
+    como ``nodos`` anidados y el ``tipo`` de la unidad viaja tal cual. Las
+    claves desconocidas (por ejemplo ``esperado``) se mantienen para no
+    descartar información al migrar un archivo escrito a mano.
+    """
+    copia = {clave: valor for clave, valor in datos.items() if clave != "unidades"}
+
+    def convertir_sub(sub: Any) -> dict[str, Any]:
+        sub = sub if isinstance(sub, dict) else {}
+        nietos = [convertir_sub(hijo) for hijo in sub.get("subpuntos") or []]
+        return _nodo("subpunto", sub.get("titulo", ""), sub.get("citas"), nietos)
+
+    def convertir_punto(punto: Any) -> dict[str, Any]:
+        punto = punto if isinstance(punto, dict) else {}
+        hijos = [convertir_sub(sub) for sub in punto.get("subpuntos") or []]
+        return _nodo("punto", punto.get("titulo", ""), punto.get("citas"), hijos)
+
+    nodos: list[dict] = []
+    for unidad in datos.get("unidades") or []:
+        unidad = unidad if isinstance(unidad, dict) else {}
+        tipo = unidad.get("tipo")
+        hijos = [convertir_punto(punto) for punto in unidad.get("puntos") or []]
+        nodos.append(
+            _nodo(
+                tipo if tipo else "unidad",
+                unidad.get("titulo", ""),
+                unidad.get("citas"),
+                hijos,
+            )
+        )
+
+    copia["esquema"] = ESQUEMA_VERSION
+    copia["nodos"] = nodos
+    copia.setdefault("observaciones", "")
+    copia.setdefault("metadatos", {})
+    copia.setdefault("formato", "unidad")
+    copia.setdefault("citas_generales", [])
+    copia.setdefault("provenance", {"fecha": "", "autor": "", "nota": ""})
+    return copia
+
+
+def _normalizar_tipo(valor: Any) -> Any:
+    """``tipo`` en minúsculas y sin espacios sobrantes; lo no textual se deja."""
+    if not isinstance(valor, str):
+        return valor
+    return _ESPACIOS.sub(" ", valor).strip().lower()
+
+
+def _canonico(datos: Any) -> Any:
+    """Forma v2 estable en memoria: convierte v1 y normaliza los ``tipo``.
+
+    No valida ni descarta claves: solo garantiza que exista ``nodos`` y que
+    cada nodo tenga el mismo aspecto (``tipo``/``titulo``/``citas``/``hijos``).
+    Las claves extra del nodo se conservan.
+    """
+    if not isinstance(datos, dict):
+        return datos
+    base = _desde_v1(datos) if _es_v1(datos) else dict(datos)
+    base["esquema"] = ESQUEMA_VERSION
+    base.setdefault("observaciones", "")
+    nodos = base.get("nodos", [])
+    base["nodos"] = _nodos_canonicos(nodos) if isinstance(nodos, list) else nodos
+    return base
+
+
+def _nodos_canonicos(nodos: list[Any]) -> list[Any]:
+    resultado: list[Any] = []
+    for nodo in nodos:
+        if not isinstance(nodo, dict):
+            resultado.append(nodo)
+            continue
+        canonico = dict(nodo)
+        canonico["tipo"] = _normalizar_tipo(nodo.get("tipo", ""))
+        canonico["titulo"] = nodo.get("titulo", "")
+        canonico["citas"] = nodo.get("citas", [])
+        hijos = nodo.get("hijos", [])
+        canonico["hijos"] = (
+            _nodos_canonicos(hijos) if isinstance(hijos, list) else hijos
+        )
+        resultado.append(canonico)
+    return resultado
+
+
+# ---------------------------------------------------------------------------
 # Validación
 # ---------------------------------------------------------------------------
 
 
-def _ciclo(obj: Any, pila: set[int], ruta: str, errores: list[str]) -> None:
-    """Detecta referencias circulares antes de recorrer el árbol.
+def _ciclo(obj: Any, errores: list[str]) -> None:
+    """Detecta referencias circulares sin recursión (profundidad libre).
 
     Un JSON cargado nunca las tiene, pero un dict armado en memoria sí puede
-    apuntarse a sí mismo. Detectar el ciclo evita recursión infinita y da un
-    error legible en lugar de un ``RecursionError``.
+    apuntarse a sí mismo. Se recorre el grafo con una pila y se recuerda el
+    camino actual: un objeto que reaparece en su propio camino es un ciclo.
+    Las referencias compartidas entre ramas distintas no son ciclo.
     """
-    if not isinstance(obj, (dict, list)):
-        return
-    if id(obj) in pila:
-        errores.append(f"{ruta or 'raíz'}: ciclo imposible (referencia circular)")
-        return
-    pila.add(id(obj))
-    if isinstance(obj, dict):
-        for clave, valor in obj.items():
-            _ciclo(valor, pila, f"{ruta}.{clave}" if ruta else str(clave), errores)
-    else:
-        for indice, valor in enumerate(obj):
-            _ciclo(valor, pila, f"{ruta}[{indice}]", errores)
-    pila.discard(id(obj))
+    pila: list[tuple[Any, str, bool]] = [(obj, "", True)]
+    camino: set[int] = set()
+    while pila:
+        actual, ruta, entrar = pila.pop()
+        if not isinstance(actual, (dict, list)):
+            continue
+        if not entrar:
+            camino.discard(id(actual))
+            continue
+        if id(actual) in camino:
+            errores.append(f"{ruta or 'raíz'}: ciclo imposible (referencia circular)")
+            continue
+        camino.add(id(actual))
+        pila.append((actual, ruta, False))
+        if isinstance(actual, dict):
+            for clave, valor in actual.items():
+                sub = f"{ruta}.{clave}" if ruta else str(clave)
+                pila.append((valor, sub, True))
+        else:
+            for indice, valor in enumerate(actual):
+                pila.append((valor, f"{ruta}[{indice}]", True))
 
 
 def _validar_cita(cita: Any, ruta: str, errores: list[str]) -> None:
@@ -190,82 +352,71 @@ def _validar_citas(citas: Any, ruta: str, errores: list[str]) -> None:
         _validar_cita(cita, f"{ruta}[{indice}]", errores)
 
 
-def _validar_subpunto(sub: Any, ruta: str, errores: list[str]) -> None:
-    if not isinstance(sub, dict):
-        errores.append(f"{ruta}: debe ser un objeto")
+def _validar_arbol(nodos: Any, errores: list[str]) -> None:
+    """Valida ``nodos`` en profundidad arbitraria, sin recursión.
+
+    ``tipo`` solo se exige no vacío: es **texto libre**. No hay lista cerrada
+    de tipos ni máximo de niveles.
+    """
+    if not isinstance(nodos, list):
+        errores.append("nodos: debe ser una lista")
         return
-    titulo = sub.get("titulo")
-    if not isinstance(titulo, str) or not titulo.strip():
-        errores.append(f"{ruta}.titulo: no puede estar vacío")
-    _validar_citas(sub.get("citas", []), f"{ruta}.citas", errores)
-    if "subpuntos" in sub:
-        errores.append(f"{ruta}.subpuntos: el esquema solo admite un nivel de subpuntos")
-
-
-def _validar_punto(punto: Any, ruta: str, errores: list[str]) -> None:
-    if not isinstance(punto, dict):
-        errores.append(f"{ruta}: debe ser un objeto")
-        return
-    titulo = punto.get("titulo")
-    if not isinstance(titulo, str) or not titulo.strip():
-        errores.append(f"{ruta}.titulo: no puede estar vacío")
-    _validar_citas(punto.get("citas", []), f"{ruta}.citas", errores)
-    subpuntos = punto.get("subpuntos", [])
-    if not isinstance(subpuntos, list):
-        errores.append(f"{ruta}.subpuntos: debe ser una lista")
-    else:
-        for indice, sub in enumerate(subpuntos):
-            _validar_subpunto(sub, f"{ruta}.subpuntos[{indice}]", errores)
-
-
-def _validar_unidad(unidad: Any, ruta: str, errores: list[str]) -> None:
-    if not isinstance(unidad, dict):
-        errores.append(f"{ruta}: debe ser un objeto")
-        return
-    tipo = unidad.get("tipo")
-    if tipo not in TIPOS_UNIDAD:
-        errores.append(
-            f"{ruta}.tipo: {tipo!r} no es válido; usá uno de {', '.join(TIPOS_UNIDAD)}"
-        )
-    titulo = unidad.get("titulo")
-    if not isinstance(titulo, str) or not titulo.strip():
-        errores.append(f"{ruta}.titulo: no puede estar vacío")
-    _validar_citas(unidad.get("citas", []), f"{ruta}.citas", errores)
-    puntos = unidad.get("puntos", [])
-    if not isinstance(puntos, list):
-        errores.append(f"{ruta}.puntos: debe ser una lista")
-    else:
-        for indice, punto in enumerate(puntos):
-            _validar_punto(punto, f"{ruta}.puntos[{indice}]", errores)
+    pila: list[tuple[Any, str]] = [
+        (nodo, f"nodos[{indice}]")
+        for indice, nodo in reversed(list(enumerate(nodos)))
+    ]
+    while pila:
+        nodo, ruta = pila.pop()
+        if not isinstance(nodo, dict):
+            errores.append(f"{ruta}: debe ser un objeto")
+            continue
+        tipo = nodo.get("tipo")
+        if not isinstance(tipo, str) or not tipo.strip():
+            errores.append(f"{ruta}.tipo: no puede estar vacío (texto libre)")
+        titulo = nodo.get("titulo")
+        if not isinstance(titulo, str) or not titulo.strip():
+            errores.append(f"{ruta}.titulo: no puede estar vacío")
+        _validar_citas(nodo.get("citas", []), f"{ruta}.citas", errores)
+        hijos = nodo.get("hijos", [])
+        if not isinstance(hijos, list):
+            errores.append(f"{ruta}.hijos: debe ser una lista")
+        else:
+            pila.extend(
+                (hijo, f"{ruta}.hijos[{indice}]")
+                for indice, hijo in reversed(list(enumerate(hijos)))
+            )
 
 
 def validar(v: dict) -> list[str]:
     """Errores legibles de la plantilla; ``[]`` si está bien.
 
-    Un campo vacío del contenido (unidad, punto, subpunto) es un error: el
-    contenedor existe porque tiene nombre. En cambio los metadatos y
-    ``documento`` pueden quedar vacíos mientras la persona completa la
-    plantilla.
+    Acepta v1 (la convierte en memoria antes de validar) y v2. Un nodo sin
+    ``tipo`` o sin ``titulo`` es un error: el contenedor existe porque tiene
+    nombre. En cambio los metadatos, ``documento`` y ``observaciones`` pueden
+    quedar vacíos mientras la persona completa la plantilla.
     """
-    errores: list[str] = []
     if not isinstance(v, dict):
         return ["raíz: la plantilla debe ser un objeto JSON"]
-    _ciclo(v, set(), "", errores)
+    errores: list[str] = []
+    # El ciclo se busca sobre lo recibido: convertir antes podría recursar sin
+    # fin sobre un objeto que se contiene a sí mismo.
+    _ciclo(v, errores)
     if errores:
         return errores
 
-    if v.get("esquema") != ESQUEMA_VERSION:
+    datos = _desde_v1(v) if _es_v1(v) else v
+    if datos.get("esquema") != ESQUEMA_VERSION:
         errores.append(
-            f"esquema: debe ser {ESQUEMA_VERSION} (encontrado {v.get('esquema')!r})"
+            f"esquema: debe ser {ESQUEMA_VERSION} (encontrado {datos.get('esquema')!r})"
         )
-    for campo in ("documento", "proyecto"):
-        if not isinstance(v.get(campo, ""), str):
+    for campo in ("documento", "proyecto", "observaciones"):
+        if not isinstance(datos.get(campo, ""), str):
             errores.append(f"{campo}: debe ser texto")
-    formato = v.get("formato", "unidad")
+    formato = datos.get("formato", "unidad")
     if not isinstance(formato, str) or not formato.strip():
         errores.append("formato: debe ser texto no vacío")
 
-    metadatos = v.get("metadatos", {})
+    metadatos = datos.get("metadatos", {})
     if not isinstance(metadatos, dict):
         errores.append("metadatos: debe ser un objeto")
     else:
@@ -273,16 +424,10 @@ def validar(v: dict) -> list[str]:
             if not isinstance(valor, str):
                 errores.append(f"metadatos.{clave}: debe ser texto")
 
-    unidades = v.get("unidades", [])
-    if not isinstance(unidades, list):
-        errores.append("unidades: debe ser una lista")
-    else:
-        for indice, unidad in enumerate(unidades):
-            _validar_unidad(unidad, f"unidades[{indice}]", errores)
+    _validar_arbol(datos.get("nodos", []), errores)
+    _validar_citas(datos.get("citas_generales", []), "citas_generales", errores)
 
-    _validar_citas(v.get("citas_generales", []), "citas_generales", errores)
-
-    provenance = v.get("provenance", {})
+    provenance = datos.get("provenance", {})
     if not isinstance(provenance, dict):
         errores.append("provenance: debe ser un objeto")
     else:
@@ -304,7 +449,7 @@ def validar(v: dict) -> list[str]:
 
 
 def guardar(v: dict, ruta: Path) -> Path:
-    """Valida y escribe la plantilla de forma atómica; devuelve la ruta.
+    """Valida y escribe la plantilla **siempre en v2**, de forma atómica.
 
     La escritura va a un temporal en el mismo directorio y se publica con
     ``os.replace``: nunca queda un JSON a medio escribir. Si la plantilla no
@@ -317,7 +462,7 @@ def guardar(v: dict, ruta: Path) -> Path:
     destino = Path(ruta)
     destino.parent.mkdir(parents=True, exist_ok=True)
     temporal = destino.with_name(f".{destino.name}.{os.getpid()}.tmp")
-    datos = json.dumps(v, ensure_ascii=False, indent=2) + "\n"
+    datos = json.dumps(_canonico(v), ensure_ascii=False, indent=2) + "\n"
     try:
         with temporal.open("w", encoding="utf-8") as archivo:
             archivo.write(datos)
@@ -331,13 +476,17 @@ def guardar(v: dict, ruta: Path) -> Path:
 
 
 def cargar(ruta: Path) -> dict:
-    """Lee una plantilla y la valida; ``ValueError`` con los errores si no vale."""
+    """Lee una plantilla y la devuelve **en v2**; ``ValueError`` si no vale.
+
+    Un archivo v1 se convierte en memoria (no se reescribe): quien lo abra ve
+    el árbol ``nodos`` completo y, al guardar, queda migrado.
+    """
     datos = json.loads(Path(ruta).read_text(encoding="utf-8"))
     errores = validar(datos)
     if errores:
         detalle = "\n".join(f"  - {error}" for error in errores)
         raise ValueError(f"la plantilla no es válida:\n{detalle}")
-    return datos
+    return _canonico(datos)
 
 
 # ---------------------------------------------------------------------------
@@ -462,6 +611,25 @@ def _etiqueta_hija(prefijo: str, contexto: str):
     return etiqueta
 
 
+def _nivel_por_profundidad(profundidad: int) -> str:
+    if 1 <= profundidad <= len(_NIVELES_NOMBRADOS):
+        return _NIVELES_NOMBRADOS[profundidad - 1]
+    return "nodo"
+
+
+def _abreviatura(tipo: Any, profundidad: int) -> str:
+    """Letra de contexto: B (bloque), U (unidad), P (punto), S (subpunto)…
+
+    El ``tipo`` del nodo manda; si no hay (nodo del parser) se cae a la letra
+    por profundidad. Es solo presentación: no valida ni restringe nada.
+    """
+    plano = normalizar(tipo)
+    for prefijo, letra in _ABREVIATURAS:
+        if plano.startswith(prefijo):
+            return letra
+    return _nivel_por_profundidad(profundidad)[0].upper()
+
+
 def _normalizar_esperados(
     esperados: list[Any], obtenidos: list[str], *, nivel: str, texto
 ) -> list[str]:
@@ -482,7 +650,7 @@ def _normalizar_esperados(
     normalizados: list[str] = []
     for item in esperados:
         canonico = normalizar(texto(item))
-        if nivel in _NIVELES_CON_ROTULO:
+        if nivel not in ("cita", "metadato"):
             coincidencia = _ROTULO_CONTENEDOR.match(canonico)
             if coincidencia and coincidencia.group(0).rstrip() not in rotulos:
                 canonico = canonico[coincidencia.end() :]
@@ -919,59 +1087,81 @@ def _comparar_citas(
     )
 
 
-def _comparar_punto(
-    esperado: dict,
-    obtenido: dict,
+def _hijos_de(nodo: Any) -> list[Any]:
+    """Hijos de un nodo, sea de la plantilla (``hijos``) o del parser.
+
+    El parser anida en ``puntos`` (unidad) y ``subpuntos`` (punto); la
+    plantilla usa ``hijos`` a cualquier profundidad. Se respeta el orden de
+    preferencia para no mezclar niveles.
+    """
+    if not isinstance(nodo, dict):
+        return []
+    for clave in ("hijos", "puntos", "subpuntos"):
+        valor = nodo.get(clave)
+        if isinstance(valor, list):
+            return valor
+    return []
+
+
+def _citas_nodo(obtenido: Any, indice_citas: dict[str, Any], profundidad: int) -> list[dict]:
+    """Citas del nodo del parser según el nivel: 1 unidad, 2 punto, 3 subpunto."""
+    if profundidad <= len(_NIVELES_NOMBRADOS):
+        tipo = _NIVELES_NOMBRADOS[profundidad - 1]
+    else:
+        tipo = ""
+    return _citas_de(obtenido, indice_citas, tipo)
+
+
+def _comparar_nodos(
+    esperados: list[Any],
+    obtenidos: list[Any],
+    *,
+    profundidad: int,
     contexto: str,
     indice_citas: dict[str, Any],
     diffs: list[dict],
 ) -> None:
-    if not isinstance(esperado, dict) or not isinstance(obtenido, dict):
-        return
+    """Compara un nivel del árbol y baja a los hijos de cada par alineado.
+
+    Funciona igual con 1, 3 o N niveles: la plantilla aporta ``hijos`` y el
+    parser ``puntos``/``subpuntos``. Cada desvío lleva ``contexto`` con la
+    cadena de abreviaturas (``B1 · U2 · P3``).
+    """
+    nivel = _nivel_por_profundidad(profundidad)
+
+    def etiqueta(indice: int, item: Any) -> str:
+        tipo = item.get("tipo") if isinstance(item, dict) else ""
+        letra = _abreviatura(tipo, profundidad)
+        actual = f"{letra}{indice + 1}"
+        return f"{contexto} · {actual}" if contexto else actual
+
+    def emparejar(esperado: Any, obtenido: Any, ctx: str) -> None:
+        esperado = esperado if isinstance(esperado, dict) else {}
+        obtenido = obtenido if isinstance(obtenido, dict) else {}
+        _comparar_citas(
+            esperado.get("citas") or [],
+            _citas_nodo(obtenido, indice_citas, profundidad),
+            ctx,
+            diffs,
+        )
+        _comparar_nodos(
+            esperado.get("hijos") or [],
+            _hijos_de(obtenido),
+            profundidad=profundidad + 1,
+            contexto=ctx,
+            indice_citas=indice_citas,
+            diffs=diffs,
+        )
+
     _comparar_lista(
-        esperado.get("subpuntos") or [],
-        obtenido.get("subpuntos") or [],
-        nivel="subpunto",
+        esperados,
+        obtenidos,
+        nivel=nivel,
         texto=_titulo,
         pagina=_pagina,
-        etiqueta=_etiqueta_hija("S", contexto),
-        emparejar=lambda e, o, ctx: _comparar_citas(
-            e.get("citas") or [], _citas_de(o, indice_citas, "subpunto"), ctx, diffs
-        ),
+        etiqueta=etiqueta,
+        emparejar=emparejar,
         diffs=diffs,
-    )
-    _comparar_citas(
-        esperado.get("citas") or [],
-        _citas_de(obtenido, indice_citas, "punto"),
-        contexto,
-        diffs,
-    )
-
-
-def _comparar_unidad(
-    esperado: dict,
-    obtenido: dict,
-    contexto: str,
-    indice_citas: dict[str, Any],
-    diffs: list[dict],
-) -> None:
-    if not isinstance(esperado, dict) or not isinstance(obtenido, dict):
-        return
-    _comparar_lista(
-        esperado.get("puntos") or [],
-        obtenido.get("puntos") or [],
-        nivel="punto",
-        texto=_titulo,
-        pagina=_pagina,
-        etiqueta=_etiqueta_hija("P", contexto),
-        emparejar=lambda e, o, ctx: _comparar_punto(e, o, ctx, indice_citas, diffs),
-        diffs=diffs,
-    )
-    _comparar_citas(
-        esperado.get("citas") or [],
-        _citas_de(obtenido, indice_citas, "unidad"),
-        contexto,
-        diffs,
     )
 
 
@@ -1036,9 +1226,11 @@ def _comparar_metadatos(v: dict, parsed: dict, diffs: list[dict]) -> None:
 def comparar(v: dict, parsed: dict) -> list[dict]:
     """Diferencias entre la plantilla humana ``v`` y un ``parsed.json``.
 
-    Recorre la plantilla (unidades -> puntos -> subpuntos -> citas) y alinea
-    contra el parser por texto normalizado. Solo se compara lo que la
-    plantilla declara: una lista o un campo vacío no genera diferencias.
+    Recorre la plantilla completa (``nodos`` → ``hijos`` → citas, en cualquier
+    profundidad) y alinea contra el parser por texto normalizado. Solo se
+    compara lo que la plantilla declara: una lista o un campo vacío no genera
+    diferencias. ``observaciones`` no es estructura y nunca produce un desvío
+    (ver :func:`comparar_observaciones`).
 
     ``parsed`` se acepta en la forma del motor: ``unidades`` con ``puntos`` y
     ``subpuntos``, más ``citas`` de nivel superior con ``alcance_nodo`` (o
@@ -1048,21 +1240,20 @@ def comparar(v: dict, parsed: dict) -> list[dict]:
     diffs: list[dict] = []
     if not isinstance(v, dict):
         return diffs
+    plantilla = _canonico(v)
     parsed = parsed if isinstance(parsed, dict) else {}
-    _comparar_metadatos(v, parsed, diffs)
+    _comparar_metadatos(plantilla, parsed, diffs)
     indice_citas = _indice_citas(parsed)
-    _comparar_lista(
-        v.get("unidades") or [],
+    _comparar_nodos(
+        plantilla.get("nodos") or [],
         parsed.get("unidades") or [],
-        nivel="unidad",
-        texto=_titulo,
-        pagina=_pagina,
-        etiqueta=_etiqueta_simple("U"),
-        emparejar=lambda e, o, ctx: _comparar_unidad(e, o, ctx, indice_citas, diffs),
+        profundidad=1,
+        contexto="",
+        indice_citas=indice_citas,
         diffs=diffs,
     )
     _comparar_citas(
-        v.get("citas_generales") or [],
+        plantilla.get("citas_generales") or [],
         indice_citas["general"],
         "general",
         diffs,
@@ -1070,8 +1261,33 @@ def comparar(v: dict, parsed: dict) -> list[dict]:
     return diffs
 
 
+def comparar_observaciones(v: dict, parsed: dict) -> str:
+    """Aviso informativo si la plantilla declara observaciones y no coinciden.
+
+    Devuelve ``""`` cuando la plantilla no tiene observaciones o cuando el
+    parser trae el mismo texto. **No** es una diferencia estructural: no entra
+    en :func:`comparar` ni en :func:`resumen`.
+    """
+    plantilla = _canonico(v) if isinstance(v, dict) else {}
+    observaciones = plantilla.get("observaciones") or ""
+    if not isinstance(observaciones, str) or not observaciones.strip():
+        return ""
+    otra = parsed.get("observaciones") if isinstance(parsed, dict) else ""
+    otra = otra if isinstance(otra, str) else ""
+    if normalizar(observaciones) == normalizar(otra):
+        return ""
+    recorte = " ".join(observaciones.split())
+    if len(recorte) > 100:
+        recorte = recorte[:99] + "…"
+    return f"observaciones de la plantilla (no comparadas como estructura): {recorte}"
+
+
 def resumen(difs: list[dict]) -> dict[str, Any]:
-    """Totales por tipo y por nivel, con las claves siempre presentes."""
+    """Totales por tipo y por nivel, con las claves estándar siempre presentes.
+
+    Los ``tipo`` libres de la plantilla se suman a ``por_nivel`` aunque no
+    estén en :data:`NIVELES`: el resumen no impone un vocabulario cerrado.
+    """
     por_tipo = dict.fromkeys(TIPOS_DIF, 0)
     por_nivel = dict.fromkeys(NIVELES, 0)
     for dif in difs:
@@ -1079,6 +1295,6 @@ def resumen(difs: list[dict]) -> dict[str, Any]:
         nivel = dif.get("nivel")
         if tipo in por_tipo:
             por_tipo[tipo] += 1
-        if nivel in por_nivel:
-            por_nivel[nivel] += 1
+        if isinstance(nivel, str) and nivel:
+            por_nivel[nivel] = por_nivel.get(nivel, 0) + 1
     return {"total": len(difs), "por_tipo": por_tipo, "por_nivel": por_nivel}

@@ -4,6 +4,7 @@
 Uso:
     python tools/verdad.py nuevo <proyecto> [--salida RUTA] [--forzar]
     python tools/verdad.py validar RUTA
+    python tools/verdad.py arbol <proyecto> [--verdad RUTA]
     python tools/verdad.py comparar <proyecto> [--verdad RUTA] [--json]
 
 La plantilla vive por defecto en
@@ -13,6 +14,8 @@ La plantilla vive por defecto en
 Códigos de salida de ``comparar``: 0 sin diferencias, 1 con diferencias,
 2 si falta la plantilla (o el ``parsed.json``). ``nuevo`` no pisa una
 plantilla existente salvo ``--forzar`` (la verdad es humana: no se regenera).
+``validar`` acepta v1 y v2; ``arbol`` y ``comparar`` muestran siempre el árbol
+v2 (una plantilla v1 se convierte en memoria).
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from fenix_engine.paths import raiz, slug  # noqa: E402
 from fenix_engine.verdad import (  # noqa: E402
     cargar,
     comparar,
+    comparar_observaciones,
     guardar,
     resumen,
     validar,
@@ -53,7 +57,7 @@ def _tabla(difs: list[dict]) -> str:
             (
                 str(dif.get("tipo", "")),
                 str(dif.get("nivel", "")),
-                _recortar(dif.get("contexto"), 18),
+                _recortar(dif.get("contexto"), 22),
                 _recortar(dif.get("esperado")),
                 _recortar(dif.get("obtenido")),
                 str(dif.get("pagina") or ""),
@@ -72,8 +76,36 @@ def _tabla(difs: list[dict]) -> str:
     return "\n".join(lineas)
 
 
+def _lineas_arbol(nodos: list, profundidad: int = 0) -> list[str]:
+    """Árbol legible con sangría; sirve para ver la jerarquía de un vistazo."""
+    lineas: list[str] = []
+    for nodo in nodos or []:
+        nodo = nodo if isinstance(nodo, dict) else {}
+        tipo = _recortar(nodo.get("tipo") or "(sin tipo)", 24)
+        titulo = _recortar(nodo.get("titulo"), 62)
+        citas = nodo.get("citas") or []
+        marca = f"  [{len(citas)} cita(s)]" if citas else ""
+        lineas.append("  " * profundidad + f"{tipo}: {titulo}{marca}")
+        lineas.extend(_lineas_arbol(nodo.get("hijos") or [], profundidad + 1))
+    return lineas
+
+
+def _arbol_texto(plantilla: dict) -> str:
+    lineas = _lineas_arbol(plantilla.get("nodos") or [])
+    generales = plantilla.get("citas_generales") or []
+    if generales:
+        lineas.append(f"citas generales  [{len(generales)}]")
+    if not lineas:
+        return "(sin nodos)"
+    return "\n".join(lineas)
+
+
 def _ruta_proyecto(nombre: str) -> Path:
     return raiz() / "proyectos" / slug(nombre)
+
+
+def _ruta_verdad(proyecto: Path, opcion: str | None) -> Path:
+    return Path(opcion).expanduser() if opcion else proyecto / "verdad" / "verdad.json"
 
 
 def _cmd_nuevo(args: argparse.Namespace) -> int:
@@ -113,25 +145,38 @@ def _cmd_validar(args: argparse.Namespace) -> int:
     return 1
 
 
+def _cargar_plantilla(ruta: Path) -> dict | None:
+    if not ruta.is_file():
+        print(f"[error] falta la plantilla de verdad: {ruta}")
+        print("        creala con: python tools/verdad.py nuevo <proyecto>")
+        return None
+    try:
+        return cargar(ruta)
+    except (json.JSONDecodeError, ValueError) as error:
+        print(f"[error] plantilla inválida ({ruta}):\n{error}")
+        return None
+
+
+def _cmd_arbol(args: argparse.Namespace) -> int:
+    proyecto = _ruta_proyecto(args.proyecto)
+    verdad_ruta = _ruta_verdad(proyecto, args.verdad)
+    plantilla = _cargar_plantilla(verdad_ruta)
+    if plantilla is None:
+        return 2
+    print(f"verdad:  {verdad_ruta}")
+    print(_arbol_texto(plantilla))
+    return 0
+
+
 def _cmd_comparar(args: argparse.Namespace) -> int:
     proyecto = _ruta_proyecto(args.proyecto)
-    verdad_ruta = (
-        Path(args.verdad).expanduser()
-        if args.verdad
-        else proyecto / "verdad" / "verdad.json"
-    )
-    if not verdad_ruta.is_file():
-        print(f"[error] falta la plantilla de verdad: {verdad_ruta}")
-        print(f"        creala con: python tools/verdad.py nuevo {args.proyecto}")
+    verdad_ruta = _ruta_verdad(proyecto, args.verdad)
+    plantilla = _cargar_plantilla(verdad_ruta)
+    if plantilla is None:
         return 2
     parsed_ruta = proyecto / "work" / "parsed.json"
     if not parsed_ruta.is_file():
         print(f"[error] falta el parseo del proyecto: {parsed_ruta}")
-        return 2
-    try:
-        plantilla = cargar(verdad_ruta)
-    except (json.JSONDecodeError, ValueError) as error:
-        print(f"[error] plantilla inválida ({verdad_ruta}):\n{error}")
         return 2
     try:
         parsed = json.loads(parsed_ruta.read_text(encoding="utf-8"))
@@ -141,13 +186,24 @@ def _cmd_comparar(args: argparse.Namespace) -> int:
 
     diffs = comparar(plantilla, parsed)
     totales = resumen(diffs)
+    nota = comparar_observaciones(plantilla, parsed)
 
     if args.json:
-        print(json.dumps({"diferencias": diffs, "resumen": totales}, ensure_ascii=False, indent=2))
+        salida = {"diferencias": diffs, "resumen": totales}
+        if nota:
+            salida["observaciones"] = nota
+        print(json.dumps(salida, ensure_ascii=False, indent=2))
         return 1 if diffs else 0
 
     print(f"verdad:  {verdad_ruta}")
     print(f"parsed:  {parsed_ruta}")
+    print()
+    print("árbol de la plantilla:")
+    print(_arbol_texto(plantilla))
+    if nota:
+        print()
+        print(f"[observaciones] {nota}")
+    print()
     if not diffs:
         print("sin diferencias: el parser reproduce la plantilla")
         return 0
@@ -165,15 +221,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     subparsers = parser.add_subparsers(dest="comando", required=True)
 
-    nuevo = subparsers.add_parser("nuevo", help="crea una plantilla vacía")
+    nuevo = subparsers.add_parser("nuevo", help="crea una plantilla vacía (v2)")
     nuevo.add_argument("proyecto")
     nuevo.add_argument("--salida", help="ruta destino (por defecto verdad/verdad.json)")
     nuevo.add_argument("--forzar", action="store_true", help="pisa una plantilla existente")
     nuevo.set_defaults(func=_cmd_nuevo)
 
-    validar_parser = subparsers.add_parser("validar", help="valida una plantilla")
+    validar_parser = subparsers.add_parser("validar", help="valida una plantilla (v1 o v2)")
     validar_parser.add_argument("ruta")
     validar_parser.set_defaults(func=_cmd_validar)
+
+    arbol_parser = subparsers.add_parser("arbol", help="imprime el árbol de la plantilla")
+    arbol_parser.add_argument("proyecto")
+    arbol_parser.add_argument("--verdad", help="ruta de la plantilla")
+    arbol_parser.set_defaults(func=_cmd_arbol)
 
     comparar_parser = subparsers.add_parser("comparar", help="compara contra work/parsed.json")
     comparar_parser.add_argument("proyecto")
