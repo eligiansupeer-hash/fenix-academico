@@ -9,8 +9,14 @@ import unicodedata
 from pathlib import Path
 
 
+def raiz() -> Path:
+    """Raíz del estado del motor. ``FENIX_HOME`` manda; si no, ``~/.fenix-academico``."""
+    base = os.environ.get("FENIX_HOME") or Path.home() / ".fenix-academico"
+    return Path(base).expanduser()
+
+
 def home() -> Path:
-    return Path(os.environ.get("FENIX_HOME", Path.home() / ".fenix-academico")) / "proyectos"
+    return raiz() / "proyectos"
 
 
 def slug(texto: str) -> str:

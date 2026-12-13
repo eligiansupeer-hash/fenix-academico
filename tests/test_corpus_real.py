@@ -22,6 +22,15 @@ ESPERADO = {
     "programacion": {"unidades": 7, "estilo": "SECCIONES_LETRADAS"},
 }
 
+# P1: el gate no puede declarar `ok` con defectos que un lector humano marca.
+# `derecho` trae una cita sin título y títulos con el autor adentro; Programación
+# trae una entrada sin título. Contabilidad está limpio.
+ESPERADO_CALIDAD = {
+    "derecho": ("dudoso", {"cita_sin_titulo", "cita_con_autor_en_titulo"}),
+    "contabilidad": ("ok", set()),
+    "programacion": ("dudoso", {"cita_sin_titulo"}),
+}
+
 
 def _paginas(nombre: str) -> list[dict]:
     """Convierte el fixture ([[PAG n]] + texto) al formato de parsear()."""
@@ -40,10 +49,12 @@ def _paginas(nombre: str) -> list[dict]:
 
 
 @pytest.mark.parametrize("nombre", ESPERADO)
-def test_corpus_real_procesa_con_calidad_ok(nombre):
+def test_corpus_real_declara_su_calidad(nombre):
     r = parsear(_paginas(nombre), "F01")
     assert r["tipo_documento"] == "programa"
-    assert r["calidad"]["nivel"] == "ok", r["calidad"]["motivos"]
+    nivel, motivos = ESPERADO_CALIDAD[nombre]
+    assert r["calidad"]["nivel"] == nivel, r["calidad"]["motivos"]
+    assert motivos <= set(r["calidad"]["motivos"])
     assert len(r["unidades"]) == ESPERADO[nombre]["unidades"]
     assert r["estilo_jerarquia"] == ESPERADO[nombre]["estilo"]
 

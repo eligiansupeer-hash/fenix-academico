@@ -18,7 +18,7 @@ from .segmentar import segmentar
 
 # Versión del parser. Cambiarla invalida todo caché: el verificador reprocesa
 # cuando ``work/parsed.json`` no tiene exactamente esta versión.
-PARSER_VERSION = "2026-12-12.9"
+PARSER_VERSION = "2026-12-13.10"
 
 # Huella del código de este archivo, calculada al importar. El verificador la
 # compara con la guardada en parsed.json para no auditar un código distinto.
@@ -250,6 +250,12 @@ _PIE_PAGINA = re.compile(
 )
 # Conteo de viñetas del documento (incluye las que el FSM no usa como límite).
 _VINETA_LINEA = re.compile(r"^\s*[✔✓⮚►•·◦*\-–—■□▪▫➢➤➔→]\s+")
+# Una línea que EMPIEZA con viñeta abre ítem, aunque el PDF no haya dejado
+# espacio después del guion ("-Comunicación comunitaria…"). El guion sin
+# espacio solo cuenta para los guiones: "*NOTA" sigue siendo una nota.
+_ABRE_VINETA = re.compile(
+    r"^\s*(?:[-–—]\s*\S|[•*➢➤⮚►■□▪▫·✔✓⮞→]\s+\S)"
+)
 # Invariante de cita: año de 4 cifras, "s/f" o "s.d.".
 _ANIO_VALIDO = re.compile(r"\b(1[89]\d{2}|20[0-3]\d)\b|\bs\s*/\s*f\b|\bs\.\s?d\.?", re.IGNORECASE)
 # Año entre paréntesis/corchetes: "Samaja, J. (2004)", "Muro, A. (1999)".
@@ -451,6 +457,25 @@ def _inicia_por_rotulo_obra(linea: str) -> bool:
     if not partes:
         return False
     return partes[0].strip(".,:;()[]{}") in _ROTULOS_OBRA
+
+
+def _parece_entrada_vineta(texto: str) -> bool:
+    """¿Una línea con viñeta, dentro de bibliografía, tiene forma de cita?
+
+    La viñeta sola no alcanza: en secciones administrativas también hay
+    viñetas ("▪ La eficacia de la metodología aplicada") y la línea de pie
+    editorial de una entrada anterior puede empezar con guion ("– Diciembre
+    2019. Pp. 112-115"). Una entrada de bibliografía empieza como autor, obra
+    o "Apellido, Nombre".
+    """
+    t = texto.strip()
+    if not t:
+        return False
+    if _DETECTOR_CITA.match(t) or _DETECTOR_CITA_SIN_COMA.match(t):
+        return True
+    if _inicia_por_apellido_mayusculas(t) or _inicia_por_rotulo_obra(t):
+        return True
+    return bool(_ENTRADA_MIXTA.match(t) and "," in t[:80])
 
 
 def inicia_entrada_bibliografia(linea: str, previo: str = "") -> bool:
@@ -998,9 +1023,10 @@ def _cita_cerrada(texto: str) -> bool:
 
 def _vineta_continua_wrap(acumulador, linea: str) -> bool:
     """¿La línea es el resto de un ítem con viñeta partido por el ancho del PDF?"""
-    if not acumulador.partes:
+    es_vineta = getattr(acumulador, "vineta", False)
+    if not es_vineta and not acumulador.partes:
         return False
-    if not _VINETA_BIB.match(acumulador.partes[0].strip()):
+    if not es_vineta and not _VINETA_BIB.match(acumulador.partes[0].strip()):
         return False
     t = linea.strip()
     if not t or _VINETA_BIB.match(t) or _es_item(t):
@@ -2225,11 +2251,14 @@ class _Acumulador:
 
     tipo: "unidad" (cabecera), "punto"/"subpunto" (ítem codificado, se acumula
     todo hasta un límite) o "libre" (ítem sin código: une solo continuaciones).
+    ``vineta`` marca que el ítem abrió con viñeta: sus líneas cortas de
+    continuación (sin viñeta) se pegan a él aunque empiecen en mayúscula.
     """
 
     tipo: str
     ref: object
     partes: list[str] = field(default_factory=list)
+    vineta: bool = False
 
 
 def _finalizar_item(acum: _Acumulador) -> None:
@@ -2491,6 +2520,286 @@ def _titulo_de_cita(cruda: str, apellido: str, anio: int | None) -> str:
     return _recortar_titulo_colgado(trabajo)
 
 
+# --------------------------------------------------------------------------- #
+# Corte de obra dentro de una entrada acumulada (P6)
+# --------------------------------------------------------------------------- #
+#
+# El PDF pega dos obras en una misma entrada cuando la segunda empieza en la
+# misma línea o cuando el salto de página pierde el separador. La señal es un
+# autor CON AÑO ADYACENTE distinto del autor de apertura: "Azuero A. (2018)",
+# "Colombres, Adolfo. 1993.", "Gonzalez de la Rocha, M. 2005.". Un nombre de
+# editorial, una ciudad o un rótulo nunca abren obra.
+
+_ANIO_OBRA_RE = re.compile(r"\b(1[89]\d{2}|20[0-3]\d)\b")
+_PALABRA_SIN_PUNTO = r"[A-ZÁÉÍÓÚÑÜ][\wÁÉÍÓÚÑÜáéíóúñü'’\-]*"
+_PARTICULA_OBRA = r"(?:de|del|la|las|los|van|von|da|do|dos|das|di)"
+_APELLIDO_OBRA = (
+    rf"{_PALABRA_SIN_PUNTO}(?:(?:\s+{_PARTICULA_OBRA})*\s+{_PALABRA_SIN_PUNTO}){{0,2}}"
+)
+_PIEZA_NOMBRE = rf"(?:{_PALABRA_SIN_PUNTO}|[A-ZÁÉÍÓÚÑÜ]\.)"
+_NOMBRE_OBRA = rf"{_PIEZA_NOMBRE}(?:\s+{_PIEZA_NOMBRE}){{0,3}}"
+
+_RE_AUTOR_PAREN = re.compile(
+    rf"(?<![\wÁÉÍÓÚÑÜáéíóúñü])(?P<sur>{_APELLIDO_OBRA})"
+    rf"(?:,\s*(?P<nom>{_NOMBRE_OBRA}))?"
+    rf"(?P<ini>(?:\s*[A-ZÁÉÍÓÚÑÜ]\.){{0,3}})$"
+)
+_RE_PREFIJO_NUM = r"(?:\d{1,2}(?:\.\d{1,2})+\.?|\d{1,2}[.)])\s*"
+_BORDE_IZQUIERDO = r"(?<![\wÁÉÍÓÚÑÜáéíóúñü])"
+_RE_AUTOR_PUNTO = re.compile(
+    rf"{_BORDE_IZQUIERDO}(?:{_RE_PREFIJO_NUM})?(?P<sur>{_APELLIDO_OBRA})"
+    rf"(?P<ini>(?:\s+[A-ZÁÉÍÓÚÑÜ]\.)?),\s*(?P<nom>{_NOMBRE_OBRA})\.$"
+)
+_RE_AUTOR_ESPACIO = re.compile(
+    rf"{_BORDE_IZQUIERDO}(?:{_RE_PREFIJO_NUM})?(?P<sur>{_APELLIDO_OBRA})"
+    rf"(?P<ini>(?:\s+[A-ZÁÉÍÓÚÑÜ]\.)?),\s*(?P<nom>{_NOMBRE_OBRA})$"
+)
+_RE_ACRONIMO_PUNTO = re.compile(
+    rf"{_BORDE_IZQUIERDO}(?:{_RE_PREFIJO_NUM})?(?P<sur>[A-ZÁÉÍÓÚÑÜ]{{2,}})\.$"
+)
+
+# Palabras que nunca son apellido en una cita: lugares, editoriales, meses,
+# tipos de documento. Se comparan sin acentos y en minúsculas.
+_NO_APELLIDOS_OBRA = _NO_APELLIDOS | {
+    "revista", "editorial", "ediciones", "edicion", "tomo", "volumen", "vol",
+    "pagina", "paginas", "pag", "pags", "pp", "capitulo", "cap", "universidad",
+    "facultad", "departamento", "instituto", "escuela", "centro", "consejo",
+    "ministerio", "secretaria", "gobierno", "provincia", "municipalidad",
+    "buenos", "aires", "argentina", "mexico", "madrid", "espana", "barcelona",
+    "santiago", "chile", "colombia", "lima", "brasil", "paris", "bogota",
+    "quilmes", "plata", "rosario", "cordoba", "tucuman", "salta", "mendoza",
+    "san", "juan", "santa", "fe", "montevideo", "uruguay", "cuba", "ecuador",
+    "peru", "bolivia", "venezuela", "disponible", "consultado", "recuperado",
+    "publicado", "imprenta", "grafica", "grupo", "plan", "programa", "serie",
+    "coleccion", "cuadernos", "cuaderno", "anales", "actas", "documentos",
+    "estudios", "boletin", "anuario", "ed", "eds", "comp", "comps", "coord",
+    "coords", "dir", "trad", "version", "num", "nº", "n°", "ano", "mes",
+    "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
+    "septiembre", "setiembre", "octubre", "noviembre", "diciembre", "ley",
+    "decreto", "resolucion", "ordenanza", "codigo", "constitucion", "siglo",
+    "eudeba", "paidós", "paidos", "sudamericana", "santillana", "kapelusz",
+    "alianza", "cátedra", "catedra", "fondo", "cultura", "económica",
+    "economica", "amorrortu", "prometeo", "humanitas", "biblos", "clacso",
+    # Palabras que abren títulos de obras, no apellidos: una fila de tabla
+    # ("Arquitectura del Siglo XX, V. I Taschen 2010") no es una cita nueva.
+    "arquitectura", "historia", "teoria", "manual", "introduccion",
+    "fundamentos", "elementos", "bases", "principios", "conceptos", "problemas",
+    "analisis", "gestion", "politica", "sociedad", "salud", "nutricion",
+    "alimentacion", "produccion", "ciencia", "ciencias", "tecnicas", "metodos",
+    "modelos", "sistemas", "procesos", "proyecto", "planificacion", "national",
+    "academy", "press", "university", "investigacion", "metodologia",
+    "epistemologia", "sociologia", "antropologia", "psicologia", "pedagogia",
+    "didactica", "comunicacion", "literatura", "filosofia", "geografia",
+    "matematica", "fisica", "quimica", "biologia", "medicina", "veterinaria",
+    "agronomia", "ingenieria", "contabilidad", "administracion",
+}
+
+
+def _apellido_valido(apellido: str, nombre: str) -> bool:
+    """¿El candidato puede ser el apellido de una obra? (ni lugar ni rótulo)"""
+    if not apellido:
+        return False
+    primera = normalizar(apellido.split()[0])
+    if len(primera.strip(".")) < 2:
+        return False
+    # Un numeral romano ("XX") o una sigla de dos letras no es un apellido.
+    if apellido.isupper() and (
+        len(apellido.strip(".")) < 3 or es_numeral_romano(apellido)
+    ):
+        return False
+    if primera in _NO_APELLIDOS_OBRA or primera in _STOPWORDS:
+        return False
+    return not any(
+        normalizar(palabra) in _NO_APELLIDOS_OBRA for palabra in (nombre or "").split()
+    )
+
+
+def _candidato_obra(pre: str) -> tuple[int, str, str] | None:
+    """Autor con año adyacente al final de ``pre``: ``(inicio, apellido, nombre)``.
+
+    Se prueban ventanas de las últimas palabras (de la más corta a la más
+    larga) para quedarse con el autor inmediatamente anterior al año, nunca con
+    un fragmento que arrastre el pie editorial de la obra anterior.
+    """
+    limpio = pre.rstrip()
+    if not limpio:
+        return None
+
+    def ventana(tokens: list[str], k: int) -> str:
+        return " ".join(tokens[-k:])
+
+    if limpio[-1] in "([":
+        cabeza = limpio[:-1].rstrip()
+        tokens = cabeza.split()
+        for k in range(1, min(7, len(tokens)) + 1):
+            trozo = ventana(tokens, k)
+            m = _RE_AUTOR_PAREN.fullmatch(trozo)
+            if not m:
+                continue
+            apellido = m.group("sur")
+            nombre = m.group("nom") or ""
+            # La inicial ("A.") puede venir dentro del apellido capturado.
+            inicial = bool(m.group("ini")) or bool(
+                re.search(r"\s[A-ZÁÉÍÓÚÑÜ]\.$", apellido)
+            )
+            if not nombre and not inicial and not apellido.isupper():
+                continue
+            primera = normalizar(apellido.split()[0])
+            if len(primera.strip(".")) < 2:
+                continue
+            if primera in _NO_APELLIDOS_OBRA or primera in _STOPWORDS:
+                continue
+            return len(cabeza) - len(trozo) + m.start(), apellido, nombre
+        return None
+
+    tokens = limpio.split()
+    # Año con punto: "Colombres, Adolfo. 1993." / "Gonzalez de la Rocha, M. 2005."
+    for patron, con_nombre in (
+        (_RE_AUTOR_PUNTO, True),
+        (_RE_ACRONIMO_PUNTO, False),
+        (_RE_AUTOR_ESPACIO, True),
+    ):
+        pos = 0
+        while True:
+            m = patron.search(limpio, pos)
+            if not m:
+                break
+            nombre = (m.group("nom") or "") if con_nombre else ""
+            if _apellido_valido(m.group("sur"), nombre):
+                if con_nombre and patron is _RE_AUTOR_ESPACIO:
+                    apellido = m.group("sur")
+                    fuerte = (
+                        bool(m.groupdict().get("ini"))
+                        or bool(re.search(rf"{_PALABRA_SIN_PUNTO}\s+[A-ZÁÉÍÓÚÑÜ]\.$", apellido))
+                        or apellido.isupper()
+                        or bool(re.search(rf"\s{_PARTICULA_OBRA}\s", apellido))
+                        or len([p for p in nombre.split() if len(p.strip(".")) >= 3]) >= 2
+                    )
+                    if not fuerte:
+                        pos = m.start() + 1
+                        continue
+                return m.start("sur"), m.group("sur"), nombre
+            pos = m.start() + 1
+    return None
+
+
+def _cortes_de_obra(texto: str, apellido: str = "") -> list[int]:
+    """Posiciones donde una entrada acumulada pasa a ser otra obra.
+
+    Solo se busca DESPUÉS del primer año de la entrada (el de apertura): así
+    una lista de coautores antes del año ("Batthyanyk., K. Cabrera, M. (2011)")
+    no se parte. El autor del corte tiene que ser distinto del de apertura.
+    """
+    if not texto:
+        return []
+    primero = _ANIO_OBRA_RE.search(texto)
+    if not primero:
+        return []
+    apertura = normalizar(apellido.split(",")[0].strip()) if apellido else ""
+    cortes: list[int] = []
+    for anio in _ANIO_OBRA_RE.finditer(texto, primero.end()):
+        candidato = _candidato_obra(texto[: anio.start()])
+        if candidato is None:
+            continue
+        inicio, sur, nombre = candidato
+        primera = normalizar(sur.split()[0])
+        if len(primera.strip(".")) < 2:
+            continue
+        if primera in _NO_APELLIDOS_OBRA or primera in _STOPWORDS:
+            continue
+        if any(
+            normalizar(palabra) in _NO_APELLIDOS_OBRA
+            for palabra in nombre.split()
+        ):
+            continue
+        if apertura and primera == apertura:
+            continue
+        antes = normalizar(texto[max(0, inicio - 28) : inicio])
+        if re.search(r"\b(?:op\.?\s*cit|ibidem|ibídem|idem)\b", antes):
+            continue
+        # Coautor ("and Ryle, M.") o fuente del capítulo ("en Chomsky, N."):
+        # no es una obra nueva, es parte de la misma entrada.
+        previo_corto = texto[max(0, inicio - 14) : inicio]
+        if re.search(r"(?:\b(?:and|y|e|&)|[,;])\s*$", previo_corto, re.IGNORECASE):
+            continue
+        if re.search(
+            r"(?:\ben\b|editado\s+por|comp\.|coords?\.|dir\.)\s*$",
+            previo_corto,
+            re.IGNORECASE,
+        ):
+            continue
+        # El número de la entrada ("2.2.") viaja con la obra nueva. Nunca un
+        # número precedido por guion o dígito: "Pág. 67-73." no es "73.".
+        numero = re.search(
+            r"(?<![\w\-–—.])(\d{1,2}(?:\.\d{1,2})+\.?|\d{1,2}[.)])\s*$",
+            texto[:inicio],
+        )
+        if numero:
+            inicio = numero.start()
+        if inicio < primero.end() + 2:
+            continue
+        if not cortes or inicio - cortes[-1] > 3:
+            cortes.append(inicio)
+    return cortes
+
+
+def _copiar_metadatos(original: Cita, nueva: Cita) -> Cita:
+    """Una obra separada conserva página, alcance, bloque y categoría."""
+    nueva.fuente_id = original.fuente_id
+    nueva.pagina = original.pagina
+    nueva.alcance_nodo = dict(original.alcance_nodo)
+    nueva.categoria = original.categoria
+    nueva.categoria_origen = original.categoria_origen
+    nueva.rotulo = original.rotulo
+    nueva.confianza = original.confianza
+    nueva._linea = original._linea
+    nueva._bloque = original._bloque
+    nueva._bloque_linea = original._bloque_linea
+    nueva._bloque_texto = original._bloque_texto
+    nueva._bloque_general = original._bloque_general
+    nueva._marcador = list(original._marcador)
+    return nueva
+
+
+def _partir_obras(cita: Cita) -> list[Cita]:
+    """Divide una cita acumulada en una cita por obra, sin perder texto.
+
+    Si algún fragmento no se puede leer como cita, se devuelve la entrada
+    original completa: una separación a medias perdería la entrada.
+    """
+    cortes = _cortes_de_obra(cita.cruda, cita.autores[0] if cita.autores else "")
+    if not cortes:
+        return [cita]
+    fragmentos: list[str] = []
+    inicio = 0
+    for corte in cortes:
+        fragmento = cita.cruda[inicio:corte].strip()
+        if fragmento:
+            fragmentos.append(fragmento)
+        inicio = corte
+    resto = cita.cruda[inicio:].strip()
+    if resto:
+        fragmentos.append(resto)
+    if len(fragmentos) < 2:
+        return [cita]
+    nuevas: list[Cita] = []
+    for fragmento in fragmentos:
+        if len(fragmento) < 10:
+            return [cita]
+        nueva = _leer_cita(
+            fragmento,
+            cita.alcance,
+            cita.unidad,
+            cita.punto,
+            alcance_mapeo=cita.alcance_mapeo,
+            puntos=list(cita.puntos),
+        )
+        if nueva is None:
+            return [cita]
+        nuevas.append(_copiar_metadatos(cita, nueva))
+    return nuevas
+
+
 def _leer_cita(
     linea: str,
     alcance: str,
@@ -2621,6 +2930,73 @@ def _titulo_colgado(titulo: str) -> bool:
     return ultima in _CONECTORES_COLGADOS
 
 
+# --- Defectos estructurales que el gate no puede ignorar (P1) ---------------- #
+#
+# Un `ok` es una afirmación sobre el documento completo. Si el parser dejó un
+# título vacío, un número suelto al inicio de un título, un autor dentro del
+# título de una cita, dos obras fusionadas o un título mutilado, el gate tiene
+# que declararlo: un lector humano lo marcaría.
+
+_NUMERAL_TITULO = re.compile(r"^\s*(?:\(\d{1,3}\)|\d{1,3}(?:[.)]\s|\s))\S")
+_AUTOR_EN_TITULO = re.compile(
+    r"(?:En\s*:?\s*|editado\s+por\s+)"
+    r"([A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü'’\-]{1,30}),\s*"
+    r"([A-ZÁÉÍÓÚÑÜ]\.|[A-ZÁÉÍÓÚÑÜ][a-záéíóúñü]{2,})"
+    r"(?=\s*[.;:,)]|\s+[A-ZÁÉÍÓÚÑÜ]\.|\s*$)"
+)
+# Nombres de pila que en realidad son disciplinas, lugares o pie editorial:
+# "En Explora, Pedagogía" no es "En Tonon, G.".
+_NO_NOMBRES_TITULO = {
+    "alemania", "america", "analisis", "antropologia", "argentina", "australia",
+    "belgica", "biologia", "bolivia", "brasil", "canada", "chile", "china",
+    "comunicacion", "cultura", "derecho", "didactica", "dinamarca", "economia",
+    "educacion", "espana", "estados", "europa", "explora", "filosofia", "fisica",
+    "francia", "geografia", "grecia", "historia", "holanda", "india", "inglaterra",
+    "israel", "italia", "japon", "latina", "linguistica", "literatura", "matematica",
+    "medicina", "mexico", "noruega", "pedagogia", "peru", "polonia", "politica",
+    "portugal", "psicologia", "quimica", "revista", "reino", "rusia", "sociologia",
+    "suecia", "suiza", "turquia", "unidos", "uruguay", "venezuela",
+}
+
+
+def _titulo_con_numeral(titulo: str) -> bool:
+    """¿El título de un punto empieza con un número suelto ("04 DE ABRIL")?"""
+    return bool(_NUMERAL_TITULO.match(titulo or ""))
+
+
+def _titulo_con_autor(titulo: str, autores: list[str] | None) -> bool:
+    """¿El título de la cita empieza con su autor o trae otro autor adentro?
+
+    ``BORDA, Guillermo A. actualizado por…`` empieza con el autor de la
+    entrada; ``… En Tonon, G. (compiladora)`` inyecta otro autor en el título.
+    Una coma entre dos palabras comunes ("Bioética, Genética y Derecho") no
+    es un autor, y un "autor" que es en realidad el título, la editorial o la
+    disciplina de la publicación ("Pearson Educación, 2004", "En Explora,
+    Pedagogía") tampoco.
+    """
+    limpio = (titulo or "").strip()
+    if not limpio:
+        return False
+    apellido = (autores[0].split(",")[0].strip() if autores else "")
+    # Solo un apellido simple ("BORDA", "CROVI", "Vigliarolo") puede repetirse
+    # al inicio del título como autor. "Teórico- Metodológica" o "Pearson
+    # Educación" son fragmentos del título, no apellidos.
+    simple = bool(re.fullmatch(r"[A-Za-zÁÉÍÓÚÑÜáéíóúñü'’]{2,}", apellido))
+    if simple and len(apellido) >= 3:
+        inicio = re.match(
+            rf"{re.escape(apellido)},\s*([A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü'’\-]*)",
+            limpio,
+            re.IGNORECASE,
+        )
+        if inicio and normalizar(inicio.group(1)) not in _NO_NOMBRES_TITULO:
+            return True
+    for hallazgo in _AUTOR_EN_TITULO.finditer(limpio):
+        if normalizar(hallazgo.group(2)).strip(".") not in _NO_NOMBRES_TITULO:
+            return True
+    return False
+
+
+
 def _texto_sustantivo(lineas: list[tuple[int, str]]) -> bool:
     """¿El PDF trae cuerpo suficiente para intentar parsearlo como programa?
 
@@ -2704,6 +3080,35 @@ def evaluar_calidad(
         motivos.append("bibliografia_no_encontrada")
     if _hay_desbalance(unidades):
         motivos.append("desbalance")
+
+    # Defectos estructurales deterministas (P1): cualquier caso alcanza para
+    # que el documento deje de ser `ok`.
+    puntos = [punto for u in unidades for punto in u.puntos]
+    vacios = sum(1 for punto in puntos if not (punto.titulo or "").strip())
+    numerales = sum(1 for punto in puntos if _titulo_con_numeral(punto.titulo or ""))
+    mutilados = sum(1 for punto in puntos if _titulo_colgado(punto.titulo or ""))
+    sin_titulo = sum(1 for cita in citas if not (cita.titulo or "").strip())
+    autor_en_titulo = sum(
+        1 for cita in citas if _titulo_con_autor(cita.titulo or "", cita.autores)
+    )
+    fusionadas = sum(
+        1
+        for cita in citas
+        if _cortes_de_obra(cita.cruda, cita.autores[0] if cita.autores else "")
+    )
+    if vacios:
+        motivos.append("punto_titulo_vacio")
+    if numerales:
+        motivos.append("titulo_con_numeral")
+    if mutilados:
+        motivos.append("titulo_mutilado")
+    if sin_titulo:
+        motivos.append("cita_sin_titulo")
+    if autor_en_titulo:
+        motivos.append("cita_con_autor_en_titulo")
+    if fusionadas:
+        motivos.append("obras_fusionadas")
+
     fallido = any(m.startswith("sin_unidades") for m in motivos) or any(
         m.startswith("una_sola_unidad_con_") and int(m.rsplit("_", 2)[-2]) > 50 for m in motivos
     )
@@ -2717,6 +3122,12 @@ def evaluar_calidad(
         "unidades_con_pocos_puntos": flojas,
         "citas": len(citas),
         "citas_rechazadas": len(rechazadas),
+        "puntos_titulo_vacio": vacios,
+        "puntos_con_numeral": numerales,
+        "puntos_titulo_mutilado": mutilados,
+        "citas_sin_titulo": sin_titulo,
+        "citas_con_autor_en_titulo": autor_en_titulo,
+        "citas_obras_fusionadas": fusionadas,
     }
 
 
@@ -2962,10 +3373,10 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             _finalizar_item(acumulador)
             acumulador = None
 
-    def abrir_item(tipo: str, ref: object, texto: str) -> None:
+    def abrir_item(tipo: str, ref: object, texto: str, *, vineta: bool = False) -> None:
         nonlocal acumulador
         cerrar_item()
-        acumulador = _Acumulador(tipo, ref, [texto] if texto else [])
+        acumulador = _Acumulador(tipo, ref, [texto] if texto else [], vineta)
 
     def nodo_unidad_de(u: Unidad | None) -> dict:
         if u is None:
@@ -2983,7 +3394,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         elif unidad is not None:
             unidad.cuerpo = colapsar(f"{unidad.cuerpo} {texto}")
 
-    def nuevo_punto_libre(texto: str, linea: int = 0) -> Punto:
+    def nuevo_punto_libre(texto: str, linea: int = 0, *, vineta: bool = False) -> Punto:
         nonlocal punto, nodo_abierto
         codigo = f"{unidad.numero}.{len(unidad.puntos) + 1}" if unidad else "1.1"
         punto = Punto(codigo, "", pagina_actual, "")
@@ -2991,7 +3402,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             unidad.puntos.append(punto)
         nodo_abierto = {"tipo": "punto", "codigo": codigo}
         registrar_nodo("punto", codigo, linea, unidad.numero if unidad else 0)
-        abrir_item("libre", punto, texto)
+        abrir_item("libre", punto, texto, vineta=vineta)
         return punto
 
     # Puntos cuyo número pertenece a una unidad que todavía no apareció: el PDF
@@ -3080,6 +3491,9 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     # cita). Manda sobre el marcador de bloque: la entrada dice a qué punto va.
     bib_entrada_puntos: list[str] = []
     bib_inicio_idx = 0
+    # La entrada nació de una viñeta que cortó la anterior: es una entrada por
+    # estructura, aunque no traiga año ("RED INTERUNIVERSITARIA… (RICCAP)").
+    bib_forzada = False
     # Cantidad de entradas ya volcadas: distingue la prosa de apertura de la de
     # cierre (el párrafo final del programa no es parte de ninguna cita).
     bib_vistas = 0
@@ -3097,7 +3511,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         bib_marcador = list(puntos)
 
     def volcar_bib() -> None:
-        nonlocal bib_buffer, bib_vistas, bib_entrada_puntos
+        nonlocal bib_buffer, bib_vistas, bib_entrada_puntos, bib_forzada
         if not bib_buffer:
             bib_entrada_puntos = []
             return
@@ -3105,11 +3519,13 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         bib_buffer = []
         entrada_puntos = bib_entrada_puntos
         bib_entrada_puntos = []
+        forzada = bib_forzada
+        bib_forzada = False
         if len(bloque) < 12:
             return
         tiene_anio = bool(_ANIO_VALIDO.search(bloque))
         parece = inicia_entrada_bibliografia(bloque)
-        if not tiene_anio and not parece:
+        if not tiene_anio and not parece and not forzada:
             rechazadas.append({"pagina": bib_pagina, "cruda": bloque, "motivo": "no_es_cita"})
             return
         if entrada_puntos:
@@ -3157,7 +3573,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         cita._bloque_texto = bib_bloque_texto
         cita._bloque_general = bib_bloque_general
         cita._marcador = list(entrada_puntos or bib_marcador)
-        citas.append(cita)
+        citas.extend(_partir_obras(cita))
         bib_vistas += 1
 
     # Unidad vigente por línea: alimenta la verificación de cobertura
@@ -3512,7 +3928,10 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             if _ROTULO_SECCION_BIB.fullmatch(linea):
                 volcar_bib()
                 continue
-            if bib_buffer and inicia_entrada_bibliografia(texto_entrada, previo):
+            if bib_buffer and (
+                (vineta is not None and _parece_entrada_vineta(texto_entrada))
+                or inicia_entrada_bibliografia(texto_entrada, previo)
+            ):
                 volcar_bib()
             if not bib_buffer:
                 bib_pagina = pagina
@@ -3523,6 +3942,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     # de esa unidad puede venir después).
                     bib_unidad = int(codigo_nodo.split(".")[0])
                 bib_entrada_puntos = []
+                bib_forzada = vineta is not None and _parece_entrada_vineta(texto_entrada)
             bib_buffer.append(texto_entrada)
             continue
 
@@ -3606,7 +4026,13 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             else:
                 if acumulador is not None and acumulador.tipo == "unidad":
                     cerrar_item()
-                if (
+                if _ABRE_VINETA.match(linea):
+                    # La línea empieza con viñeta (aunque el PDF no haya dejado
+                    # espacio tras el guion): abre un ítem nuevo. Solo las
+                    # continuaciones SIN viñeta se pegan al ítem abierto.
+                    cerrar_item()
+                    nuevo_punto_libre(_texto_sin_vineta(linea), idx, vineta=True)
+                elif (
                     acumulador is not None
                     and acumulador.tipo == "libre"
                     and _vineta_continua_wrap(acumulador, linea)
@@ -3793,7 +4219,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         if vineta:
             cerrar_item()
             if estado == "CONTENIDOS" and unidad is not None:
-                nuevo_punto_libre(vineta.group(1).strip(), idx)
+                nuevo_punto_libre(vineta.group(1).strip(), idx, vineta=True)
                 continue
             anotar_cuerpo(vineta.group(1).strip())
             continue

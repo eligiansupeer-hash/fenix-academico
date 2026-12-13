@@ -47,6 +47,21 @@ para auditar lo que recibe el parser. No usa LLM ni modifica `extracted.json`.
 Los datos viven en `$FENIX_HOME` (por defecto `~/.fenix-academico/proyectos`).
 La carpeta del proyecto **es** el estado. No hay base de datos de sesiones.
 
+Antes de auditar, un solo comando dice si el sistema está en condiciones:
+
+```bash
+tools/verificar.sh           # ruff + tests + aceptación + cobertura del corpus
+tools/verificar.sh --rapido  # sin cobertura
+```
+
+Termina en `PASS: listo para auditar` o en `FALLO` con el paso que falló.
+
+**Qué significa PASS**: no hay regresiones en lo ya medido (tests, arnés de
+verdades humanas, cobertura del corpus). **No** certifica la estructura del
+parseo: el arnés compara por contención, no por jerarquía. La verdad estructural
+sale de lectores independientes con rubric (ver `docs/ARQUITECTURA_INGESTA.md`
+§6); el arnés es la red de no-regresión, no el certificado.
+
 ## Invariantes del ejecutor
 
 Derivadas de tres programas reales (UTN FRBA, UNLP Informática, UNLP Jurídicas):

@@ -1,0 +1,129 @@
+{
+  "version": 1,
+  "clases": {
+    "contenedor": {
+      "umbral": 0.55,
+      "sesgo": -3.2,
+      "pesos": {
+        "tamano_rel": 1.6,
+        "negrita": 1.6,
+        "mayusculas": 2.0,
+        "largo": -0.35,
+        "numeral": 0.7,
+        "rotulo": 2.6,
+        "espacio_previo": 0.15,
+        "posicion_rel": -0.4,
+        "autor_anio": -1.0,
+        "rango_paginas": -0.5,
+        "editorial": -0.5,
+        "vineta": -0.6,
+        "termina_conector": -0.3,
+        "dos_puntos": 0.2,
+        "repetido": -0.5,
+        "borde": -0.5,
+        "seccion": -2.0,
+        "en_bibliografia": -0.5
+      }
+    },
+    "punto": {
+      "umbral": 0.5,
+      "sesgo": -2.6,
+      "pesos": {
+        "numeral": 2.4,
+        "largo": 0.55,
+        "sangria": -0.3,
+        "termina_conector": 0.35,
+        "dos_puntos": 0.3,
+        "espacio_previo": 0.1,
+        "tamano_rel": 0.25,
+        "negrita": -0.9,
+        "mayusculas": -1.6,
+        "rotulo": -2.2,
+        "vineta": 0.9,
+        "posicion_rel": 0.1,
+        "autor_anio": -0.5,
+        "rango_paginas": -0.2,
+        "editorial": -0.2,
+        "repetido": -0.3,
+        "borde": -0.3,
+        "seccion": -1.5,
+        "en_bibliografia": -1.2
+      }
+    },
+    "cita": {
+      "umbral": 0.55,
+      "sesgo": -2.4,
+      "pesos": {
+        "autor_anio": 2.2,
+        "numeral": 1.8,
+        "rango_paginas": 1.0,
+        "editorial": 0.8,
+        "sangria": -0.2,
+        "largo": 0.5,
+        "termina_conector": 0.5,
+        "vineta": 0.5,
+        "dos_puntos": -0.2,
+        "mayusculas": -0.8,
+        "negrita": -0.5,
+        "rotulo": -1.8,
+        "tamano_rel": -0.2,
+        "espacio_previo": 0.05,
+        "posicion_rel": 0.1,
+        "repetido": -0.6,
+        "borde": -0.3,
+        "seccion": -0.5,
+        "en_bibliografia": 3.0
+      }
+    },
+    "ruido": {
+      "umbral": 0.55,
+      "sesgo": -3.0,
+      "pesos": {
+        "borde": 3.0,
+        "repetido": 2.8,
+        "largo": -0.5,
+        "posicion_rel": 0.3,
+        "tamano_rel": -0.5,
+        "numeral": 0.2,
+        "mayusculas": 0.2,
+        "rotulo": -0.5,
+        "autor_anio": -0.5,
+        "editorial": -0.5,
+        "rango_paginas": -0.5,
+        "dos_puntos": -0.2,
+        "seccion": -0.5,
+        "numero_pagina": 3.0
+      }
+    }
+  },
+  "documentacion": {
+    "tamano_rel": "Tamaño / cuerpo de la página (1.0 = cuerpo); títulos y unidades suelen superarlo.",
+    "negrita": "Proporción de caracteres en spans con flag bold; predice títulos, aunque hay cuerpos enteros en negrita.",
+    "mayusculas": "Proporción de letras mayúsculas; contenedores y rótulos suelen ir enteros en mayúsculas.",
+    "sangria": "x0 relativo al margen de la página, en unidades de 12 pt; distingue columna, sangría y centrados.",
+    "largo": "Caracteres de la línea / 80; los títulos son cortos y los ítems de contenido son párrafos largos.",
+    "numeral": "Marcador inicial: decimal 1.0, letra 0.7, ordinal en palabras 0.7, romano 0.6; abre ítem.",
+    "vineta": "La línea empieza con viñeta tipográfica; abre ítem de lista.",
+    "termina_conector": "La última palabra es conector ('y', 'de', ...); la línea queda colgada y sigue abajo.",
+    "dos_puntos": "La línea termina en dos puntos; abre bloque o rótulo y rara vez cierra una cita.",
+    "espacio_previo": "Aire vertical sobre el avance mediano de la página, en unidades de 12 pt; separa bloques.",
+    "rotulo": "La línea abre con un rótulo de contenedor (UNIDAD, BOLILLA, EJE, NÚCLEO...); no administrativo.",
+    "posicion_rel": "y0 / alto de página (0 arriba, 1 abajo); pies y encabezados viven en los bordes.",
+    "autor_anio": "Arranca como entrada bibliográfica de autor con año ('APELLIDO, Nombre (2019)').",
+    "rango_paginas": "Contiene un rango de páginas ('pp. 45-67'), típico del pie editorial de una cita.",
+    "editorial": "Menciona editorial, ediciones, imprenta o 'Ed.'; señal de pie de entrada bibliográfica.",
+    "repetido": "El mismo texto normalizado aparece en tres páginas o más; es encabezado o pie, no contenido.",
+    "borde": "La línea cae en el 10% superior o inferior de la página; zona de encabezado o pie.",
+    "seccion": "La línea abre con un rótulo administrativo (BIBLIOGRAFÍA, CONTENIDOS, OBJETIVOS...); es sección, no unidad.",
+    "en_bibliografia": "Hay una bibliografía abierta por su rótulo antes de la línea y ningún rótulo de cierre posterior.",
+    "numero_pagina": "La línea es solo un número de 1 a 3 cifras; es el pie de página, no contenido."
+  },
+  "provenance": {
+    "calibrado": false,
+    "fecha": "2026-12-13",
+    "documentos": [],
+    "f1": {},
+    "commit_parser": "2726172d8aed5b0d115c0a0515a5c82e2e546653",
+    "nota": "Pesos iniciales puestos a mano y explicados feature por feature. Se calibran offline con tools/calibrar_senales.py; mientras 'calibrado' sea false no hay evidencia empírica que los respalde."
+  }
+}

@@ -1,0 +1,132 @@
+{
+  "version": 1,
+  "arboles": [
+    {
+      "id": "cont-rotulo",
+      "clase": "contenedor",
+      "peso": 1.2,
+      "condiciones": [
+        {"feature": "rotulo", "op": ">=", "valor": 1.0}
+      ]
+    },
+    {
+      "id": "cont-titulo-mayusculas",
+      "clase": "contenedor",
+      "peso": 1.1,
+      "condiciones": [
+        {"feature": "tamano_rel", "op": ">=", "valor": 1.2},
+        {"feature": "mayusculas", "op": ">=", "valor": 0.6}
+      ]
+    },
+    {
+      "id": "cont-corto-mayusculas",
+      "clase": "contenedor",
+      "peso": 0.9,
+      "condiciones": [
+        {"feature": "mayusculas", "op": ">=", "valor": 0.85},
+        {"feature": "largo", "op": "<=", "valor": 1.0}
+      ]
+    },
+    {
+      "id": "punto-numeral",
+      "clase": "punto",
+      "peso": 1.2,
+      "condiciones": [
+        {"feature": "numeral", "op": ">=", "valor": 0.6},
+        {"feature": "negrita", "op": "<=", "valor": 0.5}
+      ]
+    },
+    {
+      "id": "punto-vineta",
+      "clase": "punto",
+      "peso": 1.0,
+      "condiciones": [
+        {"feature": "vineta", "op": ">=", "valor": 1.0},
+        {"feature": "numeral", "op": "<=", "valor": 0.0}
+      ]
+    },
+    {
+      "id": "punto-numeral-sangrado",
+      "clase": "punto",
+      "peso": 0.8,
+      "condiciones": [
+        {"feature": "numeral", "op": ">=", "valor": 0.6},
+        {"feature": "sangria", "op": ">=", "valor": 0.5}
+      ]
+    },
+    {
+      "id": "cita-autor-anio",
+      "clase": "cita",
+      "peso": 1.3,
+      "condiciones": [
+        {"feature": "autor_anio", "op": ">=", "valor": 1.0}
+      ]
+    },
+    {
+      "id": "cita-rango-paginas",
+      "clase": "cita",
+      "peso": 0.9,
+      "condiciones": [
+        {"feature": "rango_paginas", "op": ">=", "valor": 1.0},
+        {"feature": "largo", "op": ">=", "valor": 0.4}
+      ]
+    },
+    {
+      "id": "cita-continuacion-sangrada",
+      "clase": "cita",
+      "peso": 0.7,
+      "condiciones": [
+        {"feature": "termina_conector", "op": ">=", "valor": 1.0},
+        {"feature": "sangria", "op": ">=", "valor": 0.5}
+      ]
+    },
+    {
+      "id": "ruido-repetido",
+      "clase": "ruido",
+      "peso": 1.2,
+      "condiciones": [
+        {"feature": "repetido", "op": ">=", "valor": 1.0}
+      ]
+    },
+    {
+      "id": "ruido-borde-corto",
+      "clase": "ruido",
+      "peso": 1.1,
+      "condiciones": [
+        {"feature": "borde", "op": ">=", "valor": 1.0},
+        {"feature": "largo", "op": "<=", "valor": 0.6}
+      ]
+    },
+    {
+      "id": "ruido-pie-sin-apertura",
+      "clase": "ruido",
+      "peso": 0.7,
+      "condiciones": [
+        {"feature": "posicion_rel", "op": ">=", "valor": 0.95},
+        {"feature": "rotulo", "op": "<=", "valor": 0.0}
+      ]
+    }
+  ],
+  "documentacion": {
+    "cont-rotulo": "La línea abre con un rótulo conocido (UNIDAD, BIBLIOGRAFÍA, CONTENIDOS…).",
+    "cont-titulo-mayusculas": "La línea es más grande que el cuerpo y va en mayúsculas: título o unidad.",
+    "cont-corto-mayusculas": "La línea es corta y entera en mayúsculas: encabezado de bloque.",
+    "punto-numeral": "La línea abre con numeral (1., 1.1, a., I.) y no está en negrita de título.",
+    "punto-vineta": "La línea abre con viñeta tipográfica y no con numeral.",
+    "punto-numeral-sangrado": "La línea abre con numeral y está sangrada respecto del margen: ítem de lista.",
+    "cita-autor-anio": "La línea arranca como entrada bibliográfica de autor con año.",
+    "cita-rango-paginas": "La línea es larga y contiene un rango de páginas: pie de cita.",
+    "cita-continuacion-sangrada": "La línea va sangrada y termina en conector: cita que sigue abajo.",
+    "ruido-repetido": "El mismo texto aparece en tres páginas o más: encabezado o pie.",
+    "ruido-borde-corto": "La línea es corta y cae en el 10% superior o inferior de la página.",
+    "ruido-pie-sin-apertura": "La línea está al pie de página y no abre con rótulo."
+  },
+  "provenance": {
+    "calibrado": false,
+    "fecha": "2026-12-13",
+    "documentos": [],
+    "f1": {},
+    "commit_parser": "2726172d8aed5b0d115c0a0515a5c82e2e546653",
+    "nota": "Doce árboles escritos a mano, tres por clase, con una explicación de una línea cada uno. Se calibran offline con las verdades humanas; mientras 'calibrado' sea false no hay evidencia empírica que los respalde."
+  }
+}

@@ -9,22 +9,24 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from collections import Counter
 from pathlib import Path
 from xml.etree import ElementTree
 
 from . import __version__
 from .batch import imprimir_tabla, procesar_carpeta
 from .exportar import exportar_markdown
-from .ingest import auditar_extraccion, estado, ingerir
-from .parse import parsear_proyecto
-from .paths import crear, escribir_json, proyecto
+from .fidelidad import FidelidadNoDisponible, evaluar_fuente, guardar_fidelidad
+from .ingest import auditar_extraccion, es_fuente_sintetica, estado, ingerir
+from .parse import PARSER_HASH, PARSER_VERSION, parsear_proyecto, sanear_ocr
+from .paths import crear, escribir_json, leer_json, proyecto
+from .reparar import verificar
 
 WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 OFICINA = (".docx", ".odt")
 
 PENDIENTES = {
     "profile": "síntesis por perfil",
-    "validate": "verificación de citas contra el texto extraído",
     "assemble": "paquete .fenix + PDF/DOCX",
 }
 
@@ -86,6 +88,20 @@ def _paginas_docx(archivo: Path) -> list[dict]:
     ]
 
 
+def _imprimir_clasificacion_fuentes(datos: dict) -> None:
+    """Marca cada fuente como real o sintética, antes del detalle de extracción."""
+    for fuente in datos.get("fuentes") or []:
+        nombre = str(fuente.get("archivo") or fuente.get("id") or "fuente")
+        sintetica, marcas = es_fuente_sintetica(fuente.get("texto") or [])
+        if sintetica:
+            print(
+                f"[fuente] {nombre}: sintetica (marcas: {', '.join(marcas)}) "
+                "— excluida del corpus (fuente_sintetica)"
+            )
+        else:
+            print(f"[fuente] {nombre}: real")
+
+
 def _imprimir_auditoria(informe: dict) -> None:
     """Tabla legible del informe de extracción (determinista, sin LLM)."""
     for fuente in informe["fuentes"]:
@@ -116,6 +132,200 @@ def _imprimir_auditoria(informe: dict) -> None:
     )
 
 
+def _fuentes_fidelidad(ruta: Path) -> list[Path]:
+    """Fuentes originales a evaluar: PDFs de raw/ y ofimáticos con su original.
+
+    La CLI convierte DOCX/ODT a PDF y mueve el original a ``raw/originales/``.
+    Cuando ese original existe se evalúa él (cubre el PDF convertido y el
+    reflow); el PDF convertido no se evalúa dos veces.
+    """
+    raw = ruta / "raw"
+    originales = raw / "originales"
+    ofimaticos = (
+        sorted(p for p in originales.iterdir() if p.suffix.lower() in OFICINA)
+        if originales.is_dir()
+        else []
+    )
+    ofimaticos += sorted(p for p in raw.iterdir() if p.suffix.lower() in OFICINA)
+    reclamados = {p.stem for p in ofimaticos}
+    pdfs = sorted(
+        p
+        for p in raw.iterdir()
+        if p.suffix.lower() == ".pdf" and p.stem not in reclamados
+    )
+    return pdfs + ofimaticos
+
+
+def _imprimir_fidelidad(evaluaciones: list[dict], destino: Path) -> None:
+    """Tabla legible: por página, acuerdo, orden, densidad, artefactos y bandera."""
+    for evaluacion in evaluaciones:
+        nombre = str(evaluacion.get("fuente") or "fuente")
+        paginas = evaluacion.get("paginas") or []
+        pdf = evaluacion.get("pdf")
+        detalle = f" · pdf {pdf}" if pdf else ""
+        print(f"[fidelidad] {nombre}{detalle} · {len(paginas)} página(s)")
+        reflujo = evaluacion.get("reflow")
+        if reflujo and reflujo.get("reflow"):
+            print(
+                f"  reflow: acuerdo {reflujo['acuerdo']:.4f} < "
+                f"{reflujo['umbral']:.2f} (docx/PDF)"
+            )
+        if not paginas:
+            motivo = evaluacion.get("motivo") or (reflujo or {}).get("motivo") or "-"
+            print(f"  sin páginas evaluables: {motivo}")
+            continue
+        print(
+            f"  {'pág.':>4}  {'acuerdo':>7}  {'orden':>6}  {'densidad':>8}  "
+            f"{'artef.':>6}  bandera"
+        )
+        for pagina in paginas:
+            motivo = f" ({pagina['motivo']})" if pagina.get("motivo") else ""
+            print(
+                f"  {pagina['pagina']:>4}  {pagina['acuerdo']:>7.4f}  "
+                f"{pagina['orden']:>6.4f}  {pagina['densidad_rel']:>8.4f}  "
+                f"{pagina['artefactos']['total']:>6}  {pagina['bandera']}{motivo}"
+            )
+    resumen = {clave: 0 for clave in ("ok", "dudosas", "rotas")}
+    for evaluacion in evaluaciones:
+        for clave in resumen:
+            resumen[clave] += int(evaluacion.get("resumen", {}).get(clave, 0))
+    documentos = {clave: 0 for clave in ("ok", "dudosa", "rota")}
+    for evaluacion in evaluaciones:
+        bandera = evaluacion.get("bandera")
+        documentos[bandera if bandera in documentos else "rota"] += 1
+    print(
+        f"[fidelidad] resumen: ok={resumen['ok']} dudosas={resumen['dudosas']} "
+        f"rotas={resumen['rotas']} · documentos: ok={documentos['ok']} "
+        f"dudosos={documentos['dudosa']} rotos={documentos['rota']} -> {destino}"
+    )
+
+
+def _evaluar_fidelidad(ruta: Path) -> int:
+    """``fenix ingest --fidelidad``: mide la extracción y escribe el artefacto.
+
+    Código de salida: 0 sin páginas rotas, 1 con páginas rotas, 2 si no se pudo
+    medir (por ejemplo, falta ``pdftotext``). No toca ``extracted.json``.
+    """
+    archivos = _fuentes_fidelidad(ruta)
+    if not archivos:
+        print("[fidelidad] no hay fuentes evaluables en raw/")
+    evaluaciones: list[dict] = []
+    for archivo in archivos:
+        try:
+            evaluaciones.append(evaluar_fuente(archivo))
+        except FidelidadNoDisponible as exc:
+            print(f"[error] fidelidad no disponible en {archivo.name}: {exc}")
+            return 2
+    destino = guardar_fidelidad(ruta, evaluaciones)
+    _imprimir_fidelidad(evaluaciones, destino)
+    rotas = sum(evaluacion["resumen"]["rotas"] for evaluacion in evaluaciones)
+    return 1 if rotas else 0
+
+
+def _lineas_de_extraccion(ruta: Path, resultado: dict) -> list[dict]:
+    """Líneas del texto extraído de la fuente rectora (solo lectura)."""
+    archivo = ruta / "work" / "extracted.json"
+    if not archivo.exists():
+        return []
+    datos = leer_json(archivo)
+    fuentes = [f for f in datos.get("fuentes") or [] if f.get("texto")]
+    rectora = resultado.get("fuente_rectora")
+    fuente = next((f for f in fuentes if f.get("id") == rectora), None)
+    if fuente is None and len(fuentes) == 1:
+        fuente = fuentes[0]
+    if fuente is None:
+        return []
+    lineas: list[dict] = []
+    for bloque in fuente.get("texto") or []:
+        for texto in sanear_ocr(bloque.get("texto") or ""):
+            lineas.append(
+                {"indice": len(lineas), "pagina": bloque.get("pagina"), "texto": texto}
+            )
+    return lineas
+
+
+def _hallazgo_desactualizado(resultado: dict) -> dict | None:
+    """El parseo guardado se midió con otro motor: no se puede validar en serio."""
+    version = resultado.get("parser_version")
+    huella = resultado.get("parser_hash")
+    if version == PARSER_VERSION and huella == PARSER_HASH:
+        return None
+    return {
+        "restriccion": "parseo_desactualizado",
+        "severidad": "alta",
+        "indice": None,
+        "pagina": None,
+        "texto": f"parsed.json: parser {version or '?'} / motor {PARSER_VERSION}",
+        "evidencia": {
+            "parser_version_guardada": version,
+            "parser_version_actual": PARSER_VERSION,
+            "parser_hash_guardado": str(huella or "")[:12],
+            "parser_hash_actual": PARSER_HASH[:12],
+        },
+        "reparacion": {
+            "accion": "reparsear",
+            "segura": False,
+            "nota": "volver a correr 'fenix parse' antes de validar",
+        },
+    }
+
+
+def _imprimir_hallazgos(nombre: str, resultado: dict, hallazgos: list[dict]) -> int:
+    """Tabla determinista de hallazgos. Devuelve el código de salida estable."""
+    puntos = sum(len(u.get("puntos") or []) for u in resultado.get("unidades") or [])
+    print(
+        f"[validate] {nombre} · {len(resultado.get('unidades') or [])} unidad(es) · "
+        f"{puntos} punto(s) · {len(resultado.get('citas') or [])} cita(s)"
+    )
+    if not hallazgos:
+        print("[validate] sin hallazgos")
+        return 0
+    print(f"  {'severidad':<9} {'restricción':<28} {'pág.':>5} {'índice':>6}  texto")
+    for hallazgo in hallazgos:
+        pagina = "-" if hallazgo.get("pagina") is None else str(hallazgo["pagina"])
+        indice = "-" if hallazgo.get("indice") is None else str(hallazgo["indice"])
+        texto = str(hallazgo.get("texto") or "")[:70]
+        print(
+            f"  {hallazgo['severidad']:<9} {hallazgo['restriccion']:<28} "
+            f"{pagina:>5} {indice:>6}  {texto}"
+        )
+    conteo = Counter(h["restriccion"] for h in hallazgos)
+    severidad = Counter(h["severidad"] for h in hallazgos)
+    print(
+        "[validate] por restricción: "
+        + ", ".join(f"{clave}={valor}" for clave, valor in sorted(conteo.items()))
+    )
+    print(
+        "[validate] severidad: "
+        + ", ".join(f"{clave}={severidad[clave]}" for clave in ("alta", "media", "baja"))
+    )
+    altas = severidad.get("alta", 0)
+    if altas:
+        print(f"[validate] resultado: FALLA ({altas} hallazgo(s) de severidad alta)")
+        return 1
+    print("[validate] resultado: OK (sin hallazgos de severidad alta)")
+    return 0
+
+
+def _validar(ruta: Path) -> int:
+    """``fenix validate``: restricciones duras sobre ``work/parsed.json``.
+
+    No cambia el parseo ni escribe nada. El código de salida es estable:
+    0 sin hallazgos de severidad alta, 1 con ellos, 2 si falta el parseo.
+    """
+    archivo = ruta / "work" / "parsed.json"
+    if not archivo.exists():
+        print(f"[error] no existe {archivo}: corré 'fenix parse' primero")
+        return 2
+    resultado = leer_json(archivo)
+    lineas = _lineas_de_extraccion(ruta, resultado)
+    hallazgos = verificar(resultado, lineas)
+    desactualizado = _hallazgo_desactualizado(resultado)
+    if desactualizado is not None:
+        hallazgos.insert(0, desactualizado)
+    return _imprimir_hallazgos(ruta.name, resultado, hallazgos)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="fenix", description="Motor académico Fénix")
     parser.add_argument("--version", action="version", version=f"fenix {__version__}")
@@ -131,6 +341,19 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="informe determinista por fuente y página (caracteres, palabras, banderas)",
     )
+    p.add_argument(
+        "--formato",
+        action="store_true",
+        help="además de extracted.json, escribe work/lineas.json con tamaño, negrita y sangría",
+    )
+    p.add_argument(
+        "--fidelidad",
+        action="store_true",
+        help=(
+            "compara dos extracciones (PyMuPDF/Poppler) y escribe work/fidelidad.json "
+            "sin cambiar extracted.json"
+        ),
+    )
 
     pa = sub.add_parser("parse", help="estructura unidades, puntos y citas")
     pa.add_argument("proyecto")
@@ -143,6 +366,11 @@ def main(argv: list[str] | None = None) -> int:
 
     s = sub.add_parser("status", help="estado de las etapas")
     s.add_argument("proyecto")
+
+    v = sub.add_parser(
+        "validate", help="verifica restricciones duras sobre work/parsed.json"
+    )
+    v.add_argument("proyecto")
 
     for nombre in PENDIENTES:
         sp = sub.add_parser(nombre)
@@ -170,41 +398,35 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[ok] {archivo.name} -> {pdf.name} (LibreOffice)")
             elif not tenia_pdf and archivo.suffix.lower() == ".docx":
                 paginas = _paginas_docx(archivo)
-                escribir_json(
-                    ruta / "work" / "extracted.json",
-                    {
-                        "fuentes": [
-                            {
-                                "id": "F01",
-                                "archivo": archivo.name,
-                                "paginas": len(paginas),
-                                "texto": paginas,
-                            }
-                        ]
-                    },
-                )
+                datos = {
+                    "fuentes": [
+                        {
+                            "id": "F01",
+                            "archivo": archivo.name,
+                            "paginas": len(paginas),
+                            "texto": paginas,
+                        }
+                    ]
+                }
+                escribir_json(ruta / "work" / "extracted.json", datos)
                 print(f"[ok] docx sin LibreOffice: {len(paginas)} página(s) -> {ruta / 'work'}")
                 if args.verificar:
-                    _imprimir_auditoria(
-                        auditar_extraccion(
-                            {
-                                "fuentes": [
-                                    {
-                                        "id": "F01",
-                                        "archivo": archivo.name,
-                                        "texto": paginas,
-                                    }
-                                ]
-                            }
-                        )
-                    )
+                    _imprimir_clasificacion_fuentes(datos)
+                    _imprimir_auditoria(auditar_extraccion(datos))
+                if args.fidelidad:
+                    return _evaluar_fidelidad(ruta)
                 return 0
 
-        datos = ingerir(ruta)
+        datos = ingerir(ruta, formato=args.formato)
         total = sum(f.get("paginas", 0) for f in datos["fuentes"])
         print(f"[ok] {len(datos['fuentes'])} fuente(s), {total} página(s) -> {ruta / 'work'}")
+        if args.formato:
+            print(f"[ok] líneas con formato -> {ruta / 'work' / 'lineas.json'}")
         if args.verificar:
+            _imprimir_clasificacion_fuentes(datos)
             _imprimir_auditoria(auditar_extraccion(datos))
+        if args.fidelidad:
+            return _evaluar_fidelidad(ruta)
         return 0
 
     if args.cmd == "parse":
@@ -229,6 +451,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "status":
         print(json.dumps(estado(proyecto(args.proyecto)), ensure_ascii=False, indent=2))
         return 0
+
+    if args.cmd == "validate":
+        return _validar(proyecto(args.proyecto))
 
     if args.cmd in PENDIENTES:
         proyecto(args.proyecto)

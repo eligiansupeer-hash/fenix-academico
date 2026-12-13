@@ -3,9 +3,27 @@
 from __future__ import annotations
 
 import hashlib
+import re
+import statistics
+import unicodedata
 from pathlib import Path
 
+# El vocabulario del parser está congelado en el tag ``parser-2026-12-12.9``.
+# Se reutiliza su regex de viñeta en vez de reimplementarla: la ingesta debe
+# medir exactamente lo que mide el motor.
+from .parse import _VINETA_LINEA
 from .paths import escribir_json, leer_json
+
+# Marcas que deja nuestro propio pipeline en un documento generado. No son
+# señales de extracción defectuosa: son señales de que la fuente no es un
+# programa real. Un programa real declara institución, facultad, carrera y año.
+MARCAS_SINTETICAS = (
+    "Modo: core_v21",
+    "Estrategia Fenix",
+    "Proyecto persistente",
+    "Inventario presente",
+    "Universidad: Sin especificar",
+)
 
 
 def sha256(archivo: Path) -> str:
@@ -30,13 +48,75 @@ def extraer_pdf(archivo: Path) -> list[dict]:
     return paginas
 
 
-def ingerir(ruta: Path) -> dict:
+# Bit 4 de los flags de un span en PyMuPDF = negrita.
+FLAG_NEGRITA = 16
+
+
+def lineas_de_pdf(archivo: Path) -> list[dict]:
+    """Líneas de un PDF con la forma que ``get_text("text")`` tira a la basura.
+
+    Una entrada por línea visual, en el orden en que PyMuPDF la lee. ``indice``
+    es global y 0-based. ``sangria`` es el x0 de la línea menos el margen
+    izquierdo de su página, así que la primera columna vale 0. ``negrita`` es
+    la proporción de caracteres en spans con el flag de negrita. ``alto_pagina``
+    viaja con la línea para que las señales puedan usar la posición relativa.
+
+    No interpreta nada: extrae y mide. El parser actual sigue leyendo solo
+    ``extracted.json``; este formato es aditivo.
+    """
+    try:
+        import pymupdf
+    except ImportError as exc:  # pragma: no cover - dependencia declarada
+        raise SystemExit("[error] falta PyMuPDF: pip install pymupdf") from exc
+
+    lineas: list[dict] = []
+    with pymupdf.open(archivo) as doc:
+        for numero, pagina in enumerate(doc, start=1):
+            datos = pagina.get_text("dict")
+            bloques = [b for b in datos.get("blocks") or [] if b.get("type") == 0]
+            margen = min(
+                (float(b["bbox"][0]) for b in bloques if b.get("lines")),
+                default=0.0,
+            )
+            alto = float(pagina.rect.height or 0.0)
+            for bloque in bloques:
+                for linea in bloque.get("lines") or []:
+                    spans = [s for s in linea.get("spans") or [] if s.get("text")]
+                    texto = "".join(str(s["text"]) for s in spans).strip()
+                    if not texto:
+                        continue
+                    tamanos = [float(s.get("size") or 0.0) for s in spans]
+                    caracteres = sum(len(str(s["text"])) for s in spans)
+                    en_negrita = sum(
+                        len(str(s["text"]))
+                        for s in spans
+                        if int(s.get("flags") or 0) & FLAG_NEGRITA
+                    )
+                    x0 = float(linea["bbox"][0])
+                    lineas.append(
+                        {
+                            "texto": texto,
+                            "pagina": numero,
+                            "indice": len(lineas),
+                            "tamano": round(statistics.median(tamanos), 2) if tamanos else 0.0,
+                            "negrita": round(en_negrita / caracteres, 3) if caracteres else 0.0,
+                            "sangria": round(max(0.0, x0 - margen), 2),
+                            "y0": round(float(linea["bbox"][1]), 2),
+                            "es_vineta": bool(_VINETA_LINEA.match(texto)),
+                            "alto_pagina": round(alto, 2),
+                        }
+                    )
+    return lineas
+
+
+def ingerir(ruta: Path, formato: bool = False) -> dict:
     raw = ruta / "raw"
     archivos = sorted(p for p in raw.iterdir() if p.is_file() and not p.name.startswith("."))
     if not archivos:
         raise SystemExit(f"[error] no hay archivos en {raw}")
 
     fuentes = []
+    lineas_fuentes: list[dict] = []
     for idx, archivo in enumerate(archivos, start=1):
         entrada = {
             "id": f"F{idx:02d}",
@@ -48,13 +128,64 @@ def ingerir(ruta: Path) -> dict:
             paginas = extraer_pdf(archivo)
             entrada["paginas"] = len(paginas)
             entrada["texto"] = paginas
+            if formato:
+                lineas_fuentes.append(
+                    {
+                        "id": entrada["id"],
+                        "archivo": archivo.name,
+                        "lineas": lineas_de_pdf(archivo),
+                    }
+                )
         else:
             entrada["estado"] = "sin_extractor"
         fuentes.append(entrada)
 
     salida = {"fuentes": fuentes}
     escribir_json(ruta / "work" / "extracted.json", salida)
+    if formato:
+        # Archivo aparte: `extracted.json` conserva exactamente su contrato.
+        escribir_json(
+            ruta / "work" / "lineas.json",
+            {
+                "fuentes": lineas_fuentes,
+                "totales": {
+                    "fuentes": len(lineas_fuentes),
+                    "lineas": sum(len(f["lineas"]) for f in lineas_fuentes),
+                },
+            },
+        )
     return salida
+
+
+def _texto_normalizado(texto: str) -> str:
+    """Minúsculas, sin acentos y con espacios/colon normalizados."""
+    normal = unicodedata.normalize("NFKD", texto)
+    normal = "".join(caracter for caracter in normal if not unicodedata.combining(caracter))
+    normal = normal.lower()
+    normal = re.sub(r"\s*:\s*", ":", normal)
+    return re.sub(r"\s+", " ", normal).strip()
+
+
+def _marca_normalizada(marca: str) -> str:
+    return _texto_normalizado(marca)
+
+
+def es_fuente_sintetica(paginas: list[dict]) -> tuple[bool, list[str]]:
+    """Determina si una fuente es un documento sintético del pipeline.
+
+    Es una validación de **fuente**, separada de ``auditar_extraccion`` (que
+    mide la calidad de la extracción). Busca marcas explícitas en el texto
+    completo; no infiere por ausencia de institución, para no descartar
+    programas reales con encabezados incompletos.
+
+    Devuelve ``(es_sintetica, marcas_encontradas)`` con las marcas en el orden
+    canónico de ``MARCAS_SINTETICAS``.
+    """
+    texto = _texto_normalizado(
+        " ".join(str(pagina.get("texto") or "") for pagina in paginas)
+    )
+    encontradas = [marca for marca in MARCAS_SINTETICAS if _marca_normalizada(marca) in texto]
+    return bool(encontradas), encontradas
 
 
 LIGADURAS = "ﬁﬂﬀﬃﬄﬅ"

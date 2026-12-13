@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import unicodedata
@@ -45,6 +46,7 @@ sys.path.insert(0, str(REPO / "engine"))
 
 from fenix_engine.ingest import extraer_pdf  # noqa: E402
 from fenix_engine.parse import parsear  # noqa: E402
+from fenix_engine.paths import raiz  # noqa: E402
 
 PAGINA = re.compile(
     r"[─━═—–-]{2,}\s*p[áa]g\.\s*\d+\s*/\s*\d+\s*[─━═—–-]{2,}",
@@ -84,6 +86,23 @@ EXTREMOS = " \t\n.,;:…-–—"
 DEFAULT_REVISIONES = "Desktop"
 DEFAULT_CORPUS = "Desktop/corpus-programas"
 CARPETAS_EXTRA = ("programas-revision", "programas-para-comentar")
+
+
+def _carpeta_local(nombre_env: str, candidato_fenix: str, legado: str) -> Path:
+    """Datos locales del arnés: entorno explícito, ``FENIX_HOME`` o escritorio.
+
+    ``FENIX_HOME`` se usa solo si la carpeta existe; si no, se mantiene la
+    ubicación histórica de la netbook (``~/Desktop``) para no romper el uso
+    local. En un servidor conviene pasar ``--corpus``/``--revisiones`` o las
+    variables ``FENIX_CORPUS``/``FENIX_REVISIONES``.
+    """
+    valor = os.environ.get(nombre_env)
+    if valor:
+        return Path(valor).expanduser()
+    candidato = raiz() / candidato_fenix
+    if candidato.is_dir():
+        return candidato
+    return Path.home() / legado
 
 MODO_REGRESION = "regresion"
 MODO_ACEPTACION = "aceptacion"
@@ -1493,6 +1512,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="carpeta de documentos (por defecto ~/Desktop/corpus-programas)",
     )
+    parser.add_argument(
+        "--revisiones",
+        type=Path,
+        default=None,
+        help="carpeta de verificacion-*.json (por defecto ~/Desktop)",
+    )
     modos = parser.add_mutually_exclusive_group()
     modos.add_argument(
         "--regresion",
@@ -1515,8 +1540,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    revisiones = Path.home() / DEFAULT_REVISIONES
-    corpus = args.corpus or (Path.home() / DEFAULT_CORPUS)
+    revisiones = args.revisiones or _carpeta_local(
+        "FENIX_REVISIONES", "revisiones", DEFAULT_REVISIONES
+    )
+    corpus = args.corpus or _carpeta_local(
+        "FENIX_CORPUS", "corpus-programas", DEFAULT_CORPUS
+    )
     resultado = ejecutar(revisiones, corpus, args.modo)
 
     if args.json:
