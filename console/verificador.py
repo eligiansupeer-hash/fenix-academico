@@ -1160,18 +1160,26 @@ def linea_con_margen(linea: int, atras: int = 3) -> int:
     return max(1, linea - atras)
 
 
+# Clases que en X11 (Tk 8.6) traen su propia rueda vertical en
+# ``bind_class <Button-4>/<Button-5>``. Se comprobó con el Tk del sistema:
+#   Text, Listbox      -> yview (50 px / 5 unidades)
+#   TCombobox          -> ttk::combobox::Scroll (cambia el valor)
+#   TSpinbox           -> ttk::spinbox::MouseWheel
+#   TScrollbar         -> tk::ScrollByUnits (mueve su widget asociado)
+# Entry, TEntry y Spinbox no tienen rueda propia: si se excluyen, la rueda
+# sobre los campos de las tarjetas no hace nada y el árbol queda inmóvil.
 CLASES_CON_SCROLL_PROPIO = {
     "Text",
-    "Entry",
-    "TEntry",
+    "Listbox",
     "TCombobox",
+    "TSpinbox",
     "TScrollbar",
-    "Spinbox",
+    "Scrollbar",
 }
 
 
 def debe_scrollear_canvas(clase: str) -> bool:
-    """La rueda sobre estos widgets debe scrollear el widget, no el árbol."""
+    """True si la rueda sobre ``clase`` debe mover el árbol y no el widget."""
     return clase not in CLASES_CON_SCROLL_PROPIO
 
 
@@ -1766,7 +1774,7 @@ class Verificador(tk.Tk):
         self._parser_src = parser_src.expanduser() if parser_src else None
         self.proyecto = fenix_slug(proyecto or (documento.stem if documento else "proyecto"))
         self.pendientes = (
-            [doc for doc in self.documentos if not self._json_verificacion(doc).exists()]
+            [doc for doc in self.documentos if not self._ya_revisado(doc)]
             if self.modo_lote
             else []
         )
@@ -1777,7 +1785,7 @@ class Verificador(tk.Tk):
                 ruta_inicio = Path(empezar_en).expanduser()
                 if ruta_inicio.is_file():
                     self.documentos.append(ruta_inicio)
-                    if not self._json_verificacion(ruta_inicio).exists():
+                    if not self._ya_revisado(ruta_inicio):
                         self.pendientes.append(ruta_inicio)
                     indice_inicio = len(self.documentos) - 1
             if indice_inicio is None:
@@ -1978,6 +1986,7 @@ class Verificador(tk.Tk):
         paned.add(caja, weight=1)
         caja.rowconfigure(1, weight=1)
         caja.columnconfigure(0, weight=1)
+        self._caja_izquierda = caja
 
         cabecera = ttk.Frame(caja, padding=(0, 0, 0, 4))
         cabecera.grid(row=0, column=0, sticky="ew")
@@ -2013,6 +2022,7 @@ class Verificador(tk.Tk):
             ],
         )
         self._enlazar_rueda(self.lienzo)
+        self._enlazar_rueda(cabecera)
         self._enlazar_rueda_global()
 
     def _nueva_seccion(self) -> tk.Frame:
@@ -2484,8 +2494,25 @@ class Verificador(tk.Tk):
     def _ruta_proyecto(self) -> Path:
         return fenix_home() / fenix_slug(self.proyecto)
 
+    def _ruta_proyecto_documento(self, documento: Path) -> Path:
+        """Proyecto que corresponde a ``documento`` (mismo criterio que _ir_a_indice)."""
+        if (
+            not self.modo_lote
+            and self.proyecto_override
+            and documento == self.documento
+        ):
+            return fenix_home() / fenix_slug(self.proyecto_override)
+        return fenix_home() / fenix_slug(documento.stem)
+
     def _enlazar_rueda(self, widget: tk.Misc) -> None:
-        """Rueda sobre el panel izquierdo; no se engancha a Text/Entry/Combobox."""
+        """Engancha la rueda del árbol al panel izquierdo completo.
+
+        Los widgets con rueda propia (Text, Listbox, TCombobox, TSpinbox y las
+        barras) no se tocan: la rueda sigue scrolleando su contenido. El resto
+        —frames, etiquetas, botones y también Entry/Spinbox, que en X11 no
+        traen rueda— mueve el canvas. Se recorre el árbol completo, así que las
+        tarjetas creadas después del primer enlace también quedan cubiertas.
+        """
         if debe_scrollear_canvas(widget.winfo_class()):
             widget.bind("<MouseWheel>", self._rueda)
             widget.bind("<Button-4>", self._rueda)
@@ -2499,14 +2526,19 @@ class Verificador(tk.Tk):
             self.bind_all(secuencia, self._rueda_global, add="+")
 
     def _rueda_global(self, evento: tk.Event) -> str | None:
+        """Red de seguridad para widgets creados después del enlace por árbol."""
         widget = self.winfo_containing(evento.x_root, evento.y_root)
+        if widget is None:
+            # Eventos sintéticos (tests) sin coordenadas de pantalla válidas.
+            widget = getattr(evento, "widget", None)
         if widget is None:
             return None
         if not debe_scrollear_canvas(widget.winfo_class()):
             return None
         actual: tk.Misc | None = widget
+        caja = getattr(self, "_caja_izquierda", None)
         while actual is not None:
-            if actual is self.lienzo:
+            if actual is self.lienzo or (caja is not None and actual is caja):
                 self._rueda(evento)
                 return "break"
             actual = getattr(actual, "master", None)
@@ -2612,7 +2644,20 @@ class Verificador(tk.Tk):
         return Path.home() / "Desktop" / f"verificacion-{fenix_slug(documento.stem)}.json"
 
     def _ya_revisado(self, documento: Path) -> bool:
-        return self._json_verificacion(documento).exists()
+        """True solo si el JSON de verificación es posterior al parseo vigente.
+
+        Si el JSON no existe, o si ``work/parsed.json`` se regeneró después
+        (otra versión del parser), el documento vuelve a quedar pendiente y se
+        re-audita. Así un JSON viejo no esconde documentos sin revisar.
+        """
+        ruta_json = self._json_verificacion(documento)
+        parsed = self._ruta_proyecto_documento(documento) / "work" / "parsed.json"
+        try:
+            json_mtime = ruta_json.stat().st_mtime_ns
+            parsed_mtime = parsed.stat().st_mtime_ns
+        except OSError:
+            return False
+        return json_mtime > parsed_mtime
 
     def _cancelar_avance(self) -> None:
         if self._avance_id is not None:
@@ -2651,6 +2696,12 @@ class Verificador(tk.Tk):
             self.proyecto = fenix_slug(self.proyecto_override)
         else:
             self.proyecto = fenix_slug(self.documento.stem)
+        if self.modo_lote:
+            # La lista de pendientes se recalcula: un JSON viejo (de un parseo
+            # anterior) no cuenta como revisado y el ordinal quedaría mal.
+            self.pendientes = [
+                doc for doc in self.documentos if not self._ya_revisado(doc)
+            ]
         # Todo resultado de un pipeline anterior queda invalidado: si termina
         # tarde, no puede pisar el documento actual.
         self._generacion += 1
@@ -2672,7 +2723,21 @@ class Verificador(tk.Tk):
         self.lienzo.yview_moveto(0)
 
     def _siguiente_pendiente(self, desde: int) -> int | None:
-        for indice in range(max(0, desde), len(self.documentos)):
+        """Primer documento pendiente desde ``desde``, dando la vuelta.
+
+        Primero busca de ``desde`` al final y después desde 0 hasta el
+        documento actual (sin incluirlo): si se guardó el último, vuelve a los
+        pendientes anteriores. El documento actual nunca se devuelve para no
+        entrar en un bucle de recarga.
+        """
+        total = len(self.documentos)
+        if total == 0:
+            return None
+        actual = max(0, min(self.indice_documento, total))
+        for indice in range(max(0, min(desde, total)), total):
+            if not self._ya_revisado(self.documentos[indice]):
+                return indice
+        for indice in range(actual):
             if not self._ya_revisado(self.documentos[indice]):
                 return indice
         return None

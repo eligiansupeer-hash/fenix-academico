@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from verificador import (  # noqa: E402
     MAX_HISTORIAL,
     PARSER_VERSION,
     HistorialMarcas,
+    Verificador,
     analizar_codigo,
     bloques_documento,
     cache_parser_vigente,
@@ -1022,10 +1024,18 @@ def test_resumen_lente_cuenta_las_tres_clases():
 
 
 def test_widgets_con_scroll_propio_no_scrollean_el_canvas():
+    # Text, Listbox, Combobox, Spinbox y Scrollbar traen rueda propia en
+    # X11/Tk 8.6: deben seguir scrolleando su contenido.
     assert not debe_scrollear_canvas("Text")
-    assert not debe_scrollear_canvas("Entry")
-    assert not debe_scrollear_canvas("TEntry")
+    assert not debe_scrollear_canvas("Listbox")
     assert not debe_scrollear_canvas("TCombobox")
+    assert not debe_scrollear_canvas("TSpinbox")
+    assert not debe_scrollear_canvas("TScrollbar")
+    # Entry/TEntry/Spinbox no tienen rueda propia: si se excluyen, la rueda
+    # sobre los campos de las tarjetas no hace nada.
+    assert debe_scrollear_canvas("Entry")
+    assert debe_scrollear_canvas("TEntry")
+    assert debe_scrollear_canvas("Spinbox")
     assert debe_scrollear_canvas("Frame")
     assert debe_scrollear_canvas("Label")
     assert debe_scrollear_canvas("Button")
@@ -1111,3 +1121,104 @@ def test_zoom_usa_fracciones_acotadas_y_escalera_ordenada():
     assert zoom_siguiente(1.0, False) == 5 / 6
     assert zoom_siguiente(2.0, True) == 2.0
     assert zoom_siguiente(0.5, False) == 0.5
+
+
+# ------------------------------------------------ guardar y avanzar de documento
+
+
+def _verificador_sin_ventana(
+    documentos: list[Path], indice: int = 0
+) -> Verificador:
+    """Instancia mínima: sin Tk, solo lo que usan _ya_revisado/_siguiente_pendiente."""
+    app = Verificador.__new__(Verificador)
+    app.documentos = list(documentos)
+    app.indice_documento = indice
+    app.documento = documentos[indice] if documentos else None
+    app.modo_lote = True
+    app.proyecto_override = None
+    app.proyecto = documentos[indice].stem if documentos else "proyecto"
+    return app
+
+
+def _tocar(ruta: Path, mtime: int) -> None:
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_text("{}", encoding="utf-8")
+    os.utime(ruta, (mtime, mtime))
+
+
+def test_ya_revisado_exige_json_posterior_al_parseo(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    documentos = [tmp_path / f"programa-{numero}.pdf" for numero in range(6)]
+    app = _verificador_sin_ventana(documentos)
+    for documento in documentos:
+        _tocar(app._ruta_proyecto_documento(documento) / "work" / "parsed.json", 1_000)
+        _tocar(app._json_verificacion(documento), 900)
+
+    # Un JSON anterior al parseo vigente no cuenta como revisado.
+    assert not app._ya_revisado(documentos[0])
+    # Un documento sin JSON tampoco.
+    assert not app._ya_revisado(tmp_path / "otro.pdf")
+
+    # Solo el último tiene JSON nuevo.
+    _tocar(app._json_verificacion(documentos[5]), 1_100)
+    assert app._ya_revisado(documentos[5])
+
+    # Al guardar el último (índice 5) se vuelve al primer pendiente.
+    app.indice_documento = 5
+    app.documento = documentos[5]
+    assert app._siguiente_pendiente(6) == 0
+    assert app._siguiente_pendiente(0) == 0
+
+
+def test_ya_revisado_falso_sin_json_o_sin_parseo(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    documento = tmp_path / "programa.pdf"
+    app = _verificador_sin_ventana([documento])
+
+    # Ni JSON ni parsed.json.
+    assert not app._ya_revisado(documento)
+
+    # JSON sin parsed.json: no hay contra qué comparar.
+    _tocar(app._json_verificacion(documento), 2_000)
+    assert not app._ya_revisado(documento)
+
+    # Mismo instante: no es "más nuevo".
+    _tocar(app._ruta_proyecto_documento(documento) / "work" / "parsed.json", 2_000)
+    assert not app._ya_revisado(documento)
+
+    # JSON posterior: revisado.
+    _tocar(app._ruta_proyecto_documento(documento) / "work" / "parsed.json", 1_999)
+    assert app._ya_revisado(documento)
+
+
+def test_siguiente_pendiente_da_la_vuelta_y_no_devuelve_el_actual(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    documentos = [tmp_path / f"programa-{numero}.pdf" for numero in range(6)]
+    app = _verificador_sin_ventana(documentos)
+    for documento in documentos:
+        _tocar(app._ruta_proyecto_documento(documento) / "work" / "parsed.json", 1_000)
+        _tocar(app._json_verificacion(documento), 1_100)
+
+    # Todos revisados: no hay siguiente.
+    assert app._siguiente_pendiente(0) is None
+
+    # Pendiente hacia adelante.
+    _tocar(app._json_verificacion(documentos[4]), 900)
+    app.indice_documento = 2
+    app.documento = documentos[2]
+    assert app._siguiente_pendiente(3) == 4
+
+    # Pendiente anterior al actual: la búsqueda da la vuelta.
+    _tocar(app._json_verificacion(documentos[4]), 1_100)
+    _tocar(app._json_verificacion(documentos[0]), 900)
+    assert app._siguiente_pendiente(3) == 0
+
+    # Si el único pendiente es el actual, no se devuelve a sí mismo.
+    _tocar(app._json_verificacion(documentos[0]), 1_100)
+    _tocar(app._json_verificacion(documentos[2]), 900)
+    assert app._siguiente_pendiente(3) is None
+    # Desde el arranque (desde=0) sí puede devolver el actual primero.
+    assert app._siguiente_pendiente(0) == 2
