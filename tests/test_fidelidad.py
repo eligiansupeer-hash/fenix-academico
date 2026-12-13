@@ -154,8 +154,9 @@ def test_artefactos_detectan_ligaduras_y_reemplazo():
 
 
 def test_artefactos_detectan_guiones_y_espacios_perdidos():
-    texto = "comuni-\ncación de lacomunicación de las cosas"
-    # "de las cosas" está bien espaciado: no debe contar como espacio perdido.
+    texto = "comuni-\ncación de lacomunicación GENERAL-\nCátedra de las cosas"
+    # "de las cosas" está bien espaciado y "GENERAL-" separa, no corta palabra:
+    # ninguno de los dos debe contar como artefacto.
 
     artefactos = comparar(_lecturas([texto]), _lecturas([texto]))["paginas"][0][
         "artefactos"
@@ -214,6 +215,16 @@ def test_reflow_docx_no_detectado(tmp_path):
     texto = "contenidos minimos de la materia"
     docx = _docx(tmp_path, texto)
     pdf = _pdf(tmp_path, [texto], "programa.pdf")
+
+    informe = reflow_docx(docx, pdf)
+
+    assert informe["reflow"] is False
+    assert informe["acuerdo"] == 1.0
+
+
+def test_reflow_docx_reconstruye_guiones_de_linea(tmp_path):
+    docx = _docx(tmp_path, "comunicacion comunitaria")
+    pdf = _pdf(tmp_path, ["comuni-", "cacion comunitaria"], "programa.pdf")
 
     informe = reflow_docx(docx, pdf)
 

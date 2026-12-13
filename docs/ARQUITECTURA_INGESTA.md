@@ -280,8 +280,10 @@ No se elige uno: se comparan. La divergencia es la señal.
   línea entre motores; una caída fuerte delata columnas intercaladas.
 - **Artefactos**: palabras partidas por guion al final de línea sin reconstruir,
   ligaduras (`ﬁ`, `ﬂ`), U+FFFD, espacios perdidos (`de lacomunicación`).
-- **Densidad**: caracteres por página contra la mediana del documento; una
-  página muy por debajo puede ser escaneo o extracción fallida.
+- **Densidad**: caracteres por página contra la mediana del documento. Una
+  página muy por debajo puede ser escaneo, pero una última hoja corta es
+  normal: la densidad **sola no marca**. Para declarar la página rota se exige
+  corroboración (acuerdo roto o página casi vacía); sin ella queda `dudosa`.
 
 ### 11.3 DOCX: el riesgo de reflow
 

@@ -17,8 +17,15 @@ Umbrales (constantes documentadas, sin LLM, todo determinista):
 - ``ORDEN_MIN = 0.70``: la correlación de rangos se mapea de [-1, 1] a [0, 1];
   0.70 equivale a tau = 0.40. Unas pocas líneas fuera de orden se toleran;
   columnas intercaladas hunden la correlación.
-- ``DENSIDAD_ROTA = 0.25``: una página con menos de un cuarto de la mediana de
-  caracteres del documento es un escaneo o una extracción fallida.
+- ``DENSIDAD_ROTA = 0.25
+# La densidad baja solo es sospechosa si además la página está casi vacía o los
+# dos motores no coinciden: una última página con dos líneas es legítima.
+MIN_CARACTERES_ROTA = 80``: una página con menos de un cuarto de la mediana de
+  caracteres del documento puede ser un escaneo o una extracción fallida, pero
+  una página legítimamente corta (portada, última hoja) da lo mismo. Por eso la
+  densidad **sola no marca**: se exige corroboración (``acuerdo < ACUERDO_MIN``
+  o ``caracteres < MIN_CARACTERES_ROTA``). Sin corroborar, la página queda
+  ``dudosa`` y el motivo visible.
 - ``UMBRAL_REFLOW = ACUERDO_MIN``: §11.3, mismo criterio para decidir si la
   conversión DOCX -> PDF cambió el contenido.
 
@@ -49,6 +56,9 @@ ACUERDO_MIN = 0.90
 ACUERDO_ROTA = 0.60
 ORDEN_MIN = 0.70
 DENSIDAD_ROTA = 0.25
+# La densidad baja solo es sospechosa si además la página está casi vacía o los
+# dos motores no coinciden: una última página con dos líneas es legítima.
+MIN_CARACTERES_ROTA = 80
 UMBRAL_REFLOW = ACUERDO_MIN
 
 # Cuántas palabras iniciales identifican una línea para medir el orden.
@@ -60,7 +70,10 @@ TIEMPO_PDFTOTEXT = 180
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
-_GUION_FIN_LINEA = re.compile(r"(?<=\w)-[ \t]*\r?\n")
+# Palabra cortada por guion al final de línea: la línea siguiente continúa en
+# minúscula (``comuni-`` / ``cación``). Un guion seguido de mayúscula es un
+# separador (``GENERAL-`` / ``Cátedra``), no una palabra partida.
+_GUION_FIN_LINEA = re.compile(r"(?<=\w)-[ \t]*\r?\n[ \t]*(?=[a-záéíóúñü])")
 _ESPACIO_PERDIDO = re.compile(
     r"\b(?:de\s+la|de\s+las|de\s+los|en\s+la|en\s+el|con\s+la|con\s+el"
     r"|por\s+la|por\s+el|para\s+la|que\s+la|que\s+el|a\s+la)"
@@ -227,16 +240,27 @@ def _densidad_relativa(caracteres: int, mediana: float) -> float:
     return 1.0 if caracteres > 0 else 0.0
 
 
-def _bandera(acuerdo: float, orden: float, densidad: float) -> tuple[str, str | None]:
-    """Bandera de una página y el primer motivo que la disparó."""
+def _bandera(
+    acuerdo: float, orden: float, densidad: float, caracteres: int = 0
+) -> tuple[str, str | None]:
+    """Bandera de una página y el primer motivo que la disparó.
+
+    La densidad baja no alcanza por sí sola: una página corta es normal si los
+    dos motores leyeron lo mismo. Se exige corroboración (acuerdo roto o página
+    casi vacía) para declararla ``rota``; si no, queda ``dudosa``.
+    """
     if acuerdo < ACUERDO_ROTA:
         return "rota", "acuerdo_roto"
-    if densidad < DENSIDAD_ROTA:
+    if densidad < DENSIDAD_ROTA and (
+        caracteres < MIN_CARACTERES_ROTA or acuerdo < ACUERDO_MIN
+    ):
         return "rota", "densidad_baja"
     if acuerdo < ACUERDO_MIN:
         return "dudosa", "acuerdo_bajo"
     if orden < ORDEN_MIN:
         return "dudosa", "orden_bajo"
+    if densidad < DENSIDAD_ROTA:
+        return "dudosa", "densidad_baja"
     return "ok", None
 
 
@@ -300,7 +324,7 @@ def comparar(paginas_mupdf: list[dict], paginas_poppler: list[dict]) -> dict:
         acuerdo = _jaccard(_tokens(texto_mupdf), _tokens(texto_poppler))
         orden = _orden_lectura(texto_mupdf, texto_poppler)
         densidad = _densidad_relativa(len(texto_mupdf), mediana)
-        bandera, motivo = _bandera(acuerdo, orden, densidad)
+        bandera, motivo = _bandera(acuerdo, orden, densidad, len(texto_mupdf))
         if faltante is not None:
             motivo = f"pagina_faltante_{faltante}"
 
@@ -361,11 +385,12 @@ def _texto_docx(archivo: Path) -> str:
 def _reunir_guiones(texto: str) -> str:
     """Reconstruye palabras cortadas por guion al final de línea.
 
-    ``comuni-\\ncación`` -> ``comuni-cación``. Se conserva el guion para que la
-    tokenización (que separa por puntuación) dé los mismos tokens que el
-    paquete DOCX, donde la palabra nunca se partió.
+    ``comuni-\\ncación`` -> ``comunicación`` cuando la línea siguiente sigue en
+    minúscula: es la heurística estándar de des-guionado. Así los tokens del
+    PDF coinciden con los del paquete DOCX, donde la palabra nunca se partió.
+    Un guion seguido de mayúscula se deja como está (separador, no corte).
     """
-    return re.sub(r"(?<=\w)-[ \t]*\r?\n[ \t]*", "-", texto)
+    return re.sub(r"(?<=\w)-[ \t]*\r?\n[ \t]*(?=[a-záéíóúñü])", "", texto)
 
 
 def reflow_docx(archivo_docx: Path, pdf_convertido: Path) -> dict:
