@@ -1797,7 +1797,10 @@ CAMPOS_METADATOS = (
 FORMATOS_UNIDAD = TIPOS_UNIDAD
 # Visores de PDF en orden de preferencia. Sin xdg-open: su default puede ser
 # un IDE, no un lector de PDF.
-VISORES_PDF = ("qpdfview", "evince", "atril", "okular", "zathura", "mupdf")
+VISORES_PDF = ("atril", "evince", "xreader", "zathura", "xpdf", "mupdf", "okular", "qpdfview")
+# Ofimáticos: AbiWord para DOCX livianos; LibreOffice como alternativa.
+VISORES_DOCX = ("abiword",)
+VISORES_OTROS = ("lowriter", "soffice")
 # La consola ocupa el 40 % de la pantalla y el visor externo el 60 %.
 ANCHO_CONSOLA = 546
 ALTO_CONSOLA = 740
@@ -2306,14 +2309,25 @@ def comando_visor(ruta: Path) -> tuple[list[str], str]:
     argumento. Nunca se usa ``xdg-open``: su default puede ser un IDE y la
     usuaria necesita un lector real, con selección y copia.
     """
-    for programa in VISORES_PDF:
+    if ruta.suffix.lower() == ".pdf":
+        for programa in VISORES_PDF:
+            if shutil.which(programa):
+                return [programa, str(ruta)], ""
+        return (
+            [],
+            "No hay visor de PDF disponible (atril, evince, xreader, zathura, "
+            "xpdf, mupdf, okular, qpdfview).",
+        )
+    if ruta.suffix.lower() in (".docx", ".odt"):
+        for programa in VISORES_DOCX:
+            if shutil.which(programa):
+                return [programa, str(ruta)], ""
+    for programa in VISORES_OTROS:
         if shutil.which(programa):
+            if programa == "soffice":
+                return [programa, "--writer", str(ruta)], ""
             return [programa, str(ruta)], ""
-    return (
-        [],
-        "No hay visor de PDF disponible (qpdfview, evince, atril, okular, "
-        "zathura, mupdf). El original no se puede abrir.",
-    )
+    return ([], f"No hay aplicación para abrir {ruta.suffix}.")
 
 
 def ventana_contenedora(salida: str) -> str | None:

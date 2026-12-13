@@ -1574,25 +1574,40 @@ def test_geometria_tk_y_listado_de_wmctrl():
     assert geometria_en_listado(salida, "") is None
 
 
-def test_comando_visor_prefiere_evince_y_cae_a_xdg_open(monkeypatch):
+def test_comando_visor_prefiere_atril_y_no_usa_xdg_open(monkeypatch):
+    # atril está primero: selecciona y copia texto en PDF.
+    monkeypatch.setattr(
+        verificador.shutil,
+        "which",
+        lambda nombre: f"/usr/bin/{nombre}"
+        if nombre in {"atril", "qpdfview", "evince", "xdg-open"}
+        else None,
+    )
+    comando, aviso = comando_visor(Path("/tmp/a.pdf"))
+    assert comando == ["atril", "/tmp/a.pdf"]
+    assert aviso == ""
+
+    # Sin qpdfview cae al respaldo; el archivo va como argumento.
     monkeypatch.setattr(
         verificador.shutil,
         "which",
         lambda nombre: "/usr/bin/evince" if nombre == "evince" else None,
     )
-    assert comando_visor(Path("/tmp/a.pdf")) == [
-        "evince",
-        "--new-window",
-        "/tmp/a.pdf",
-    ]
+    assert comando_visor(Path("/tmp/a.pdf")) == (["evince", "/tmp/a.pdf"], "")
+
+    # xdg-open nunca se usa, aunque exista.
     monkeypatch.setattr(
         verificador.shutil,
         "which",
         lambda nombre: "/usr/bin/xdg-open" if nombre == "xdg-open" else None,
     )
-    assert comando_visor(Path("/tmp/a.pdf")) == ["xdg-open", "/tmp/a.pdf"]
+    comando, aviso = comando_visor(Path("/tmp/a.pdf"))
+    assert comando == []
+    assert "xdg-open" not in aviso
+    assert "No hay visor de PDF" in aviso
+
     monkeypatch.setattr(verificador.shutil, "which", lambda _nombre: None)
-    assert comando_visor(Path("/tmp/a.pdf")) is None
+    assert comando_visor(Path("/tmp/a.pdf"))[0] == []
 
 
 def test_titulo_metadatos_resume_lo_cargado_y_cambia_la_flecha():
