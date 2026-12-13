@@ -38,7 +38,7 @@ from typing import Any
 
 ESQUEMA_VERSION = 1
 
-TIPOS_UNIDAD = ("unidad", "bolilla", "eje", "nucleo", "bloque", "capitulo", "otro")
+TIPOS_UNIDAD = ("unidad", "bolilla", "eje", "nucleo", "bloque", "capitulo", "guia", "otro")
 CATEGORIAS = (
     "obligatoria",
     "complementaria",

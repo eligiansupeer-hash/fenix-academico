@@ -1754,7 +1754,7 @@ MODOS = ("Plantilla", "Auditoría", "Tarjetas")
 TIPOS_TARJETA = ("unidad", "punto", "subpunto", "cita")
 # Mismos vocabularios que ``engine/fenix_engine/verdad.py``; la UI los muestra
 # con tilde y al guardar se traducen a la forma sin tilde del esquema.
-TIPOS_UNIDAD = ("unidad", "bolilla", "eje", "núcleo", "bloque", "capítulo", "otro")
+TIPOS_UNIDAD = ("unidad", "bolilla", "eje", "núcleo", "bloque", "capítulo", "guía", "otro")
 CATEGORIAS_CITA = (
     "obligatoria",
     "complementaria",
@@ -1803,7 +1803,7 @@ VISORES_DOCX = ("abiword",)
 VISORES_OTROS = ("lowriter", "soffice")
 # La consola ocupa el 40 % de la pantalla y el visor externo el 60 %.
 ANCHO_CONSOLA = 546
-ALTO_CONSOLA = 740
+ALTO_CONSOLA = 716
 ANCHO_RIEL_PLANTILLA = 44
 # Único ancho fijo de la interfaz: la barra lateral de la plantilla.
 
@@ -2763,6 +2763,9 @@ class Verificador(tk.Tk):
         paned.bind("<Configure>", ajustar_sash_principal)
         self.after(60, ajustar_sash_principal)
         self.after(80, self._refrescar_programas)
+        self.after(90000, self._pl_autoguardar_periodico)
+        self.bind_all("<Control-s>", self._atajo_guardar)
+        self.bind_all("<Control-S>", self._atajo_guardar)
 
     def _panel_izquierdo(self, paned: ttk.Panedwindow) -> None:
         caja = ttk.Frame(paned)
@@ -3407,6 +3410,13 @@ class Verificador(tk.Tk):
             state="readonly",
             width=9,
         ).pack(side="left", padx=(4, 8))
+        ttk.Button(
+            barra_formato,
+            text="Guardar",
+            width=9,
+            style="Guardar.TButton",
+            command=self._pl_guardar,
+        ).pack(side="right", padx=(6, 0))
         tk.Label(
             barra_formato,
             text="U unidad · P punto · Sp subpunto · B bibliografía",
@@ -3550,6 +3560,12 @@ class Verificador(tk.Tk):
         self._pl_listo = True
         if ruta_verdad(self.proyecto).is_file():
             self._pl_cargar(silencioso=True)
+        elif self._pl_borrador().is_file():
+            # Se cerró la app sin guardar: se recupera el borrador automático.
+            self._pl_cargar_de(self._pl_borrador(), silencioso=True)
+            self._pl_avisar(
+                "Se recuperó el borrador automático. Guardá la plantilla para fijarla."
+            )
         self._pl_contar()
         self.after(30, self._pl_reubicar)
 
@@ -3897,8 +3913,33 @@ class Verificador(tk.Tk):
         self._pl_avisar(f"Plantilla guardada: {guardado or destino}")
         self._estado("plantilla guardada")
 
+    def _pl_borrador(self) -> Path:
+        return ruta_verdad(self.proyecto).with_name("borrador.json")
+
+    def _pl_autoguardar(self, avisar: bool = False) -> None:
+        """Borrador automático: evita perder la plantilla si se cierra la app."""
+        if not self._pl_tarjetas or self.documento is None:
+            return
+        modulo = cargar_modulo_verdad()
+        if modulo is None:
+            return
+        try:
+            verdad = self._pl_verdad()
+            modulo.guardar(verdad, self._pl_borrador())
+        except Exception:  # noqa: BLE001 - el borrador nunca interrumpe
+            return
+        if avisar:
+            self._pl_avisar("Borrador guardado.")
+
+    def _pl_autoguardar_periodico(self) -> None:
+        if self.modo_actual == "Plantilla":
+            self._pl_autoguardar()
+        self.after(90000, self._pl_autoguardar_periodico)
+
     def _pl_cargar(self, silencioso: bool = False) -> None:
-        destino = ruta_verdad(self.proyecto)
+        self._pl_cargar_de(ruta_verdad(self.proyecto), silencioso=silencioso)
+
+    def _pl_cargar_de(self, destino: Path, silencioso: bool = False) -> None:
         if not destino.is_file():
             if not silencioso:
                 self._pl_avisar(f"No hay plantilla todavía: {destino}", error=True)
@@ -4412,6 +4453,8 @@ class Verificador(tk.Tk):
 
     # ------------------------------------------------------------ helpers
     def _cerrar(self) -> None:
+        if self.modo_actual == "Plantilla":
+            self._pl_autoguardar()
         self._cancelar_avance()
         self._cerrar_visor_sistema()
         if self.proceso and self.proceso.poll() is None:
@@ -4613,6 +4656,14 @@ class Verificador(tk.Tk):
         else:
             self.var_doc.set(f"{self.documento.name}  ·  proyecto {self.proyecto}")
         self._refrescar_programas()
+
+    def _atajo_guardar(self, _evento: object | None = None) -> str:
+        """Ctrl+S guarda lo que corresponda al modo activo."""
+        if self.modo_actual == "Plantilla":
+            self._pl_guardar()
+        else:
+            self.guardar()
+        return "break"
 
     def _refrescar_programas(self) -> None:
         """Lista de programas de la carpeta en el selector de la barra."""
