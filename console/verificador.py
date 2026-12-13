@@ -1801,7 +1801,7 @@ VISORES_PDF = ("qpdfview", "evince", "atril", "okular", "zathura", "mupdf")
 # La consola ocupa el 40 % de la pantalla y el visor externo el 60 %.
 ANCHO_CONSOLA = 546
 ALTO_CONSOLA = 740
-ANCHO_RIEL_PLANTILLA = 110
+ANCHO_RIEL_PLANTILLA = 44
 # Único ancho fijo de la interfaz: la barra lateral de la plantilla.
 
 
@@ -3323,54 +3323,70 @@ class Verificador(tk.Tk):
         riel.pack_propagate(False)
         self._pl_riel = riel
 
-        # Botones chicos, apilados arriba y alineados a la izquierda: ninguno
-        # se estira al ancho de la ventana.
-        for texto, tipo in (
-            ("+ Unidad", "unidad"),
-            ("+ Punto", "punto"),
-            ("+ Subpunto", "subpunto"),
-            ("+ Cita", "cita"),
+        # Riel mínimo: una letra por botón, apilada en vertical. El resto del
+        # ancho queda para las tarjetas.
+        for etiqueta, tipo, _ayuda in (
+            ("U", "unidad", "unidad"),
+            ("P", "punto", "punto"),
+            ("S\np", "subpunto", "subpunto"),
+            ("B", "cita", "bibliografía"),
         ):
-            ttk.Button(
+            boton = tk.Button(
                 riel,
-                text=texto,
-                width=10,
+                text=etiqueta,
+                width=2,
+                bd=0,
+                relief="flat",
+                bg=BG_HUE,
+                fg=FG,
+                activebackground=ACCENT,
+                activeforeground="#ffffff",
+                font=("DejaVu Sans", 11, "bold"),
+                cursor="hand2",
                 command=lambda t=tipo: self._pl_agregar(t),
-            ).pack(anchor="w", padx=4, pady=(4, 0))
-
-        tk.Label(
-            riel,
-            text="formato",
-            bg=BG,
-            fg=MUTED,
-            anchor="w",
-            font=("DejaVu Sans", 7),
-        ).pack(anchor="w", padx=4, pady=(8, 0))
-        ttk.Combobox(
-            riel,
-            textvariable=self.var_pl_formato,
-            values=FORMATOS_UNIDAD,
-            state="readonly",
-            width=8,
-        ).pack(anchor="w", padx=4)
-
-        ttk.Button(riel, text="Original", width=10, command=self._pl_abrir_original).pack(
-            anchor="w", side="bottom", padx=4, pady=(0, 2)
-        )
-        ttk.Button(riel, text="Cargar", width=10, command=self._pl_cargar).pack(
-            anchor="w", side="bottom", padx=4, pady=(0, 2)
-        )
-        ttk.Button(
-            riel,
-            text="Guardar",
-            width=10,
-            style="Guardar.TButton",
-            command=self._pl_guardar,
-        ).pack(anchor="w", side="bottom", padx=4, pady=(0, 2))
+            )
+            boton.pack(anchor="n", padx=3, pady=(5, 0))
 
         columna = ttk.Frame(padre)
         columna.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
         self._pl_formulario = columna
+
+        # Acciones abajo (ancho del formulario, no del riel).
+        barra_inf = tk.Frame(columna, bg=BG)
+        barra_inf.pack(side="bottom", fill="x", pady=(4, 2))
+        for texto, comando in (
+            ("Guardar", self._pl_guardar),
+            ("Cargar", self._pl_cargar),
+            ("Original", self._pl_abrir_original),
+        ):
+            ttk.Button(barra_inf, text=texto, width=9, command=comando).pack(
+                side="left", padx=(0, 4)
+            )
+
+        # Formato de unidad + leyenda del riel.
+        barra_formato = tk.Frame(columna, bg=BG)
+        barra_formato.pack(side="top", fill="x", pady=(2, 2))
+        tk.Label(
+            barra_formato,
+            text="formato",
+            bg=BG,
+            fg=MUTED,
+            font=("DejaVu Sans", 7),
+        ).pack(side="left")
+        ttk.Combobox(
+            barra_formato,
+            textvariable=self.var_pl_formato,
+            values=FORMATOS_UNIDAD,
+            state="readonly",
+            width=9,
+        ).pack(side="left", padx=(4, 8))
+        tk.Label(
+            barra_formato,
+            text="U unidad · P punto · Sp subpunto · B bibliografía",
+            bg=BG,
+            fg=MUTED,
+            font=("DejaVu Sans", 7),
+        ).pack(side="left")
 
         # Metadatos colapsables: una línea; cerrado no come alto de las tarjetas.
         self._pl_cabecera_meta = tk.Frame(columna, bg=BG)
