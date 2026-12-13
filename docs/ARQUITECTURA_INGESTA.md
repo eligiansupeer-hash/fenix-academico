@@ -33,8 +33,10 @@ el resultado ni ve el documento entero, solo el esqueleto.
 fuente (pdf | docx | odt)
 │
 ├─ ¿es una fuente real?
-│   ├─ NO (sin institución/carrera/año, o marcas core_v21 / «Universidad: Sin especificar»)
-│   │      → excluida, motivo «fuente_sintetica» — no entra al corpus
+│   ├─ NO solo por marcas del pipeline (core_v21 / «Universidad: Sin especificar» / «Estrategia Fenix»)
+│   │      → excluida, motivo «fuente_sintetica»
+│   │   (la carátula institucional es deseable, NO obligatoria: un programa sin
+│   │    institución, facultad o carrera sigue siendo un programa real)
 │   └─ SÍ
 │
 ├─ ¿tiene capa de texto? (chars/página ≥ 80)
@@ -232,6 +234,10 @@ perfiles conocidos. Si está lejos:
    humanas del documento; se valida con el gate y la regresión.
 4. Si el perfil mejora, se publica con `provenance`; si no, queda como propuesta.
 
+La ausencia de carátula institucional no excluye nada: se registra como
+`real_sin_caratula` y se le avisa al usuario, porque es un defecto del documento,
+no del sistema.
+
 Eso es lo que evita que un formato nuevo rompa el sistema: **se degrada a
 dudoso, no a basura**, y deja el camino para incorporarlo.
 
@@ -308,3 +314,77 @@ Un parser perfecto sobre texto roto produce basura presentable. Un parser
 moderado sobre texto fiel puede equivocarse en la estructura, pero el material
 está entero y el error se ve. La fidelidad no mejora el parseo: hace que el
 parseo **signifique algo**.
+
+## 12. PWA: conversión en el cliente
+
+La consola web será una PWA y **la conversión ocurre en el dispositivo del
+usuario**. El servidor recibe texto normalizado, nunca el binario. Eso reduce
+carga, evita guardar documentos ajenos y hace explícito el principio: el
+servidor procesa, no archiva material de terceros.
+
+### 12.1 Contrato único de entrada
+
+Desktop y PWA producen **el mismo artefacto** (`work/lineas.json`):
+
+```json
+{"contrato": "fenix.documento/1",
+ "fuente": {"nombre": "...", "sha256": "...", "tipo": "pdf|docx|pptx|..."},
+ "paginas": [{"pagina": 1, "alto": 792,
+              "lineas": [{"texto": "...", "tamano": 12.0, "negrita": true,
+                          "sangria": 0.0, "y0": 96.0, "es_vineta": false}]}]}
+```
+
+El productor puede ser LibreOffice + PyMuPDF (desktop) o el navegador (PWA);
+el consumidor es el mismo. Si el contrato cambia, sube `contrato`.
+
+### 12.2 Qué convierte cada lado
+
+- **Navegador**: PDF (pdf.js, con posiciones y tamaños), DOCX (mammoth/texto +
+  estilos), XLSX/ODS (SheetJS), PPTX (texto por diapositiva).
+- **Legacy** (`.doc`, `.ppt`, `.xls` binarios, `.rtf`): el navegador no los
+  puede leer. Dos salidas: se piden en formato moderno, o se convierten en el
+  servidor con LibreOffice **sin retención** (se procesa y se descarta el
+  binario al terminar).
+
+### 12.3 Lo que se pierde y cómo se cubre
+
+La fidelidad de doble motor no existe en el navegador: hay un solo extractor.
+Se compensa así:
+
+- el cliente calcula un **autochequeo** (caracteres por página, ligaduras,
+  U+FFFD, densidad) y lo envía con el artefacto;
+- el servidor valida **cobertura** y coherencia del contrato (páginas
+  monótonas, líneas no vacías, suma de caracteres);
+- para documentos que van a generar **verdad** (plantilla humana), se puede
+  pedir la verificación estricta en el servidor como opción explícita: ahí sí
+  se sube el binario, se corre la extracción dual y se descarta.
+
+### 12.4 Reglas
+
+- El servidor **no** guarda binarios del camino PWA; guarda el artefacto y su
+  hash.
+- El artefacto lleva `origen: "cliente" | "servidor"` y la versión del
+  contrato; el parseo registra ese dato.
+- La plantilla de verdad y la auditoría funcionan igual, vengan de donde
+  vengan: comparan estructura, no archivos.
+- Ningún formato académico queda afuera: si el navegador no puede, hay
+  conversión del lado del servidor.
+
+## 13. Metadatos declarados por el cliente (app y PWA)
+
+Al enviar material, el cliente completa un formulario de metadatos: institución,
+facultad, carrera, cátedra, año, cohorte (obligatorios) y régimen, carga horaria
+y equipo (opcionales). Sirve para que un programa sin carátula no quede
+incompleto, sin inventar evidencia.
+
+- **Origen por campo**: `documento` o `cliente`. Se guarda en
+  `metadatos_origen`.
+- **Precedencia**: el documento manda. Si el documento declara el campo y el
+  cliente declara otro valor, no se pisa: se registra en
+  `metadatos_conflictos` con los dos valores.
+- **El formulario es una declaración, no evidencia**: la auditoría y la
+  plantilla comparan contra el documento; el origen se muestra al lado del dato.
+- Un programa sin carátula pasa a `real_sin_caratula` y se completa con lo
+  declarado; nunca se rechaza por eso.
+- Un solo formulario para móvil y PWA: el contrato de envío es el mismo
+  (`fenix.documento/1`).

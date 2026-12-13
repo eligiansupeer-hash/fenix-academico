@@ -11,6 +11,7 @@ from pathlib import Path
 # El vocabulario del parser está congelado en el tag ``parser-2026-12-12.9``.
 # Se reutiliza su regex de viñeta en vez de reimplementarla: la ingesta debe
 # medir exactamente lo que mide el motor.
+from .formatos import es_convertible, motivo_sin_soporte
 from .parse import _VINETA_LINEA
 from .paths import escribir_json, leer_json
 
@@ -109,17 +110,42 @@ def lineas_de_pdf(archivo: Path) -> list[dict]:
     return lineas
 
 
+def _pdf_gemelo(archivo: Path, raw: Path) -> Path | None:
+    """PDF convertido de un archivo de oficina: mismo tallo, extensión .pdf.
+
+    La CLI deja el PDF en ``raw/`` y archiva el original en
+    ``raw/originales/``; la ingesta acepta las dos ubicaciones para el gemelo.
+    """
+    for carpeta in (raw, raw / "originales"):
+        candidato = carpeta / f"{archivo.stem}.pdf"
+        if candidato.is_file() and candidato != archivo:
+            return candidato
+    return None
+
+
 def ingerir(ruta: Path, formato: bool = False) -> dict:
     raw = ruta / "raw"
     archivos = sorted(p for p in raw.iterdir() if p.is_file() and not p.name.startswith("."))
     if not archivos:
         raise SystemExit(f"[error] no hay archivos en {raw}")
 
+    # Un .doc/.pptx/.odt con su PDF convertido al lado se lee del PDF. El PDF
+    # no se duplica como fuente aparte: el original manda como nombre.
+    gemelos = {}
+    for archivo in archivos:
+        if es_convertible(archivo.suffix):
+            gemelo = _pdf_gemelo(archivo, raw)
+            if gemelo is not None:
+                gemelos[archivo.name] = gemelo
+    reclamados = {pdf.resolve() for pdf in gemelos.values()}
+
     fuentes = []
     lineas_fuentes: list[dict] = []
-    for idx, archivo in enumerate(archivos, start=1):
+    for archivo in archivos:
+        if archivo.resolve() in reclamados:
+            continue
         entrada = {
-            "id": f"F{idx:02d}",
+            "id": f"F{len(fuentes) + 1:02d}",
             "archivo": archivo.name,
             "sha256": sha256(archivo),
             "paginas": 0,
@@ -136,8 +162,31 @@ def ingerir(ruta: Path, formato: bool = False) -> dict:
                         "lineas": lineas_de_pdf(archivo),
                     }
                 )
+        elif archivo.name in gemelos:
+            # No inventa texto: copia exactamente lo que hay en el PDF gemelo.
+            gemelo = gemelos[archivo.name]
+            paginas = extraer_pdf(gemelo)
+            entrada["paginas"] = len(paginas)
+            entrada["texto"] = paginas
+            entrada["estado"] = "convertido"
+            entrada["pdf"] = gemelo.name
+            if formato:
+                lineas_fuentes.append(
+                    {
+                        "id": entrada["id"],
+                        "archivo": archivo.name,
+                        "lineas": lineas_de_pdf(gemelo),
+                    }
+                )
+        elif es_convertible(archivo.suffix):
+            entrada["estado"] = "pendiente_conversion"
+            entrada["motivo"] = (
+                f"no existe {archivo.stem}.pdf en raw/: convertí el original "
+                "con LibreOffice o entregá el PDF"
+            )
         else:
-            entrada["estado"] = "sin_extractor"
+            entrada["estado"] = "formato_no_soportado"
+            entrada["motivo"] = motivo_sin_soporte(archivo.suffix)
         fuentes.append(entrada)
 
     salida = {"fuentes": fuentes}
@@ -231,6 +280,11 @@ def auditar_extraccion(datos: dict) -> dict:
             {
                 "id": str(fuente.get("id") or ""),
                 "archivo": str(fuente.get("archivo") or ""),
+                "estado": str(
+                    fuente.get("estado")
+                    or ("extraido" if "texto" in fuente else "sin_extractor")
+                ),
+                "motivo": fuente.get("motivo"),
                 "sin_extractor": "texto" not in fuente,
                 "paginas": paginas,
                 "caracteres": sum(p["caracteres"] for p in paginas),

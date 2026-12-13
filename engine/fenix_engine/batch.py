@@ -9,16 +9,16 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+from .conversion import preparar_convertibles
+from .formatos import ENTRADAS
 from .ingest import ingerir
 from .parse import parsear_proyecto
 from .paths import crear, escribir_json
 
-EXTENSIONES = {".pdf", ".docx", ".odt"}
-
 
 def procesar_carpeta(carpeta: Path, destino: Path | None = None) -> list[dict]:
     archivos = sorted(
-        a for a in carpeta.iterdir() if a.is_file() and a.suffix.lower() in EXTENSIONES
+        a for a in carpeta.iterdir() if a.is_file() and a.suffix.lower() in ENTRADAS
     )
     filas: list[dict] = []
     for archivo in archivos:
@@ -28,16 +28,26 @@ def procesar_carpeta(carpeta: Path, destino: Path | None = None) -> list[dict]:
             copia = ruta / "raw" / archivo.name
             if not copia.exists():
                 shutil.copy2(archivo, copia)
+            # Todo formato de oficina se convierte a PDF antes de ingerir. Un
+            # fallo no corta el lote: queda `pendiente_conversion`.
+            conversiones = preparar_convertibles(ruta / "raw")
+            fallidas = [c for c in conversiones if not c["ok"]]
             ingerir(ruta)
             resultado = parsear_proyecto(ruta)
             calidad = resultado.get("calidad", {})
+            motivos = list(calidad.get("motivos", []))
+            for conversion in fallidas:
+                motivos.append(
+                    f"pendiente_conversion:{conversion['archivo'].name}"
+                    f" ({conversion['motivo']})"
+                )
             filas.append(
                 {
                     "archivo": archivo.name,
                     "proyecto": ruta.name,
                     "tipo": resultado.get("tipo_documento", "?"),
                     "nivel": calidad.get("nivel", "?"),
-                    "motivos": calidad.get("motivos", []),
+                    "motivos": motivos,
                     "unidades": calidad.get("unidades", 0),
                     "puntos": calidad.get("puntos", 0),
                     "citas": calidad.get("citas", 0),

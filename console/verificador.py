@@ -47,6 +47,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "engine"))
 
 from fenix_engine import parse as modulo_parser  # noqa: E402
+from fenix_engine.formatos import ENTRADAS as EXTENSIONES  # noqa: E402
 from fenix_engine.parse import PARSER_HASH, PARSER_VERSION  # noqa: E402
 from fenix_engine.paths import home as fenix_home  # noqa: E402
 from fenix_engine.paths import slug as fenix_slug  # noqa: E402
@@ -54,7 +55,7 @@ from fenix_engine.paths import slug as fenix_slug  # noqa: E402
 TITULO = "Fénix · Verificación"
 RUTA_PARSER = Path(modulo_parser.__file__).resolve()
 PATRON_PAGINA = re.compile(r"^──────── pág\. (\d+)/(\d+) ────────$", re.MULTILINE)
-EXTENSIONES = {".pdf", ".docx", ".odt"}
+PATRON_DOCUMENTOS = " ".join(f"*{extension}" for extension in sorted(EXTENSIONES))
 
 
 def listar_documentos(carpeta: Path) -> list[Path]:
@@ -4567,7 +4568,7 @@ class Verificador(tk.Tk):
             return
         elegido = filedialog.askopenfilename(
             title="Abrir otro programa",
-            filetypes=[("Programas", "*.pdf *.docx *.odt"), ("Todos", "*.*")],
+            filetypes=[("Programas", PATRON_DOCUMENTOS), ("Todos", "*.*")],
         )
         if not elegido:
             return

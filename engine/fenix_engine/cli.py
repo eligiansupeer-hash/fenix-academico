@@ -4,26 +4,20 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
-import subprocess
 import sys
-import tempfile
-import zipfile
 from collections import Counter
 from pathlib import Path
-from xml.etree import ElementTree
 
 from . import __version__
 from .batch import imprimir_tabla, procesar_carpeta
+from .conversion import convertir_a_pdf, preparar_convertibles
 from .exportar import exportar_markdown
 from .fidelidad import FidelidadNoDisponible, evaluar_fuente, guardar_fidelidad
+from .formatos import es_convertible, es_entrada, motivo_sin_soporte
 from .ingest import auditar_extraccion, es_fuente_sintetica, estado, ingerir
 from .parse import PARSER_HASH, PARSER_VERSION, parsear_proyecto, sanear_ocr
-from .paths import crear, escribir_json, leer_json, proyecto
+from .paths import crear, leer_json, proyecto
 from .reparar import verificar
-
-WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-OFICINA = (".docx", ".odt")
 
 PENDIENTES = {
     "profile": "síntesis por perfil",
@@ -36,56 +30,13 @@ def _pendiente(nombre: str) -> int:
     return 3
 
 
-def _convertir_a_pdf(archivo: Path, destino: Path) -> Path | None:
-    """docx/odt -> PDF con LibreOffice, si está instalado. Sin dependencias Python."""
-    binario = shutil.which("soffice") or shutil.which("libreoffice")
-    if not binario:
-        return None
-    perfil = Path(tempfile.gettempdir()) / "fenix-libreoffice"
-    orden = [
-        binario,
-        "--headless",
-        f"-env:UserInstallation={perfil.as_uri()}",
-        "--convert-to",
-        "pdf",
-        "--outdir",
-        str(destino),
-        str(archivo),
-    ]
-    try:
-        proc = subprocess.run(orden, capture_output=True, text=True, timeout=180)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    pdf = destino / f"{archivo.stem}.pdf"
-    return pdf if proc.returncode == 0 and pdf.exists() else None
+def _convertir_a_pdf(archivo: Path, destino: Path) -> tuple[Path | None, str]:
+    """doc/docx/odt/rtf/ppt/pptx/odp/xls/xlsx/ods -> PDF con LibreOffice.
 
-
-def _paginas_docx(archivo: Path) -> list[dict]:
-    """Texto de un .docx con zipfile + ElementTree, respetando párrafos y cortes."""
-    with zipfile.ZipFile(archivo) as paquete:
-        raiz = ElementTree.fromstring(paquete.read("word/document.xml"))
-    paginas: list[list[str]] = [[]]
-    for parrafo in raiz.iter(WORD + "p"):
-        trozos: list[str] = []
-        for elemento in parrafo.iter():
-            if elemento.tag == WORD + "t":
-                trozos.append(elemento.text or "")
-            elif elemento.tag == WORD + "tab":
-                trozos.append("\t")
-            elif elemento.tag == WORD + "br":
-                trozos.append("\x00pagina\x00" if elemento.get(WORD + "type") == "page" else "\n")
-            elif elemento.tag == WORD + "lastRenderedPageBreak":
-                trozos.append("\x00pagina\x00")
-        for indice, trozo in enumerate("".join(trozos).split("\x00pagina\x00")):
-            if indice:
-                paginas.append([])
-            paginas[-1].append(trozo)
-    while len(paginas) > 1 and not "".join(paginas[-1]).strip():
-        paginas.pop()
-    return [
-        {"pagina": numero, "texto": "\n".join(lineas).strip("\n")}
-        for numero, lineas in enumerate(paginas, 1)
-    ]
+    Devuelve ``(pdf, "")`` o ``(None, motivo)``. El motivo explica qué archivo
+    falló y por qué, para que la consola no descarte nada en silencio.
+    """
+    return convertir_a_pdf(archivo, destino)
 
 
 def _imprimir_clasificacion_fuentes(datos: dict) -> None:
@@ -106,11 +57,21 @@ def _imprimir_auditoria(informe: dict) -> None:
     """Tabla legible del informe de extracción (determinista, sin LLM)."""
     for fuente in informe["fuentes"]:
         nombre = fuente["archivo"] or fuente["id"] or "fuente"
+        estado = fuente.get("estado") or ""
+        if estado == "pendiente_conversion":
+            motivo = fuente.get("motivo") or "falta el PDF convertido"
+            print(f"[auditoría] {nombre}: pendiente_conversion ({motivo})")
+            continue
+        if estado == "formato_no_soportado":
+            motivo = fuente.get("motivo") or "extensión no aceptada"
+            print(f"[auditoría] {nombre}: formato_no_soportado ({motivo})")
+            continue
         if fuente["sin_extractor"]:
             print(f"[auditoría] {nombre}: sin extractor de texto")
             continue
+        creado = " (convertido de oficina)" if estado == "convertido" else ""
         print(
-            f"[auditoría] {nombre} · {len(fuente['paginas'])} página(s) · "
+            f"[auditoría] {nombre}{creado} · {len(fuente['paginas'])} página(s) · "
             f"{fuente['caracteres']} caracteres · {fuente['palabras']} palabras"
         )
         if not fuente["paginas"]:
@@ -135,18 +96,19 @@ def _imprimir_auditoria(informe: dict) -> None:
 def _fuentes_fidelidad(ruta: Path) -> list[Path]:
     """Fuentes originales a evaluar: PDFs de raw/ y ofimáticos con su original.
 
-    La CLI convierte DOCX/ODT a PDF y mueve el original a ``raw/originales/``.
-    Cuando ese original existe se evalúa él (cubre el PDF convertido y el
-    reflow); el PDF convertido no se evalúa dos veces.
+    La CLI convierte cualquier formato convertible a PDF y mueve el original a
+    ``raw/originales/``. Cuando ese original existe se evalúa él (cubre el PDF
+    convertido y, en .docx/.odt, el reflow); el PDF convertido no se evalúa dos
+    veces.
     """
     raw = ruta / "raw"
     originales = raw / "originales"
     ofimaticos = (
-        sorted(p for p in originales.iterdir() if p.suffix.lower() in OFICINA)
+        sorted(p for p in originales.iterdir() if es_convertible(p))
         if originales.is_dir()
         else []
     )
-    ofimaticos += sorted(p for p in raw.iterdir() if p.suffix.lower() in OFICINA)
+    ofimaticos += sorted(p for p in raw.iterdir() if es_convertible(p))
     reclamados = {p.stem for p in ofimaticos}
     pdfs = sorted(
         p
@@ -386,40 +348,45 @@ def main(argv: list[str] | None = None) -> int:
                 if archivo.is_file() and not destino.exists():
                     destino.write_bytes(archivo.read_bytes())
 
-        # Word no trae páginas: se convierte a PDF para conservar la paginación
-        # real. Si no hay LibreOffice, se extrae el texto con la stdlib.
-        tenia_pdf = any((ruta / "raw").glob("*.pdf"))
-        for archivo in [p for p in (ruta / "raw").iterdir() if p.suffix.lower() in OFICINA]:
-            pdf = _convertir_a_pdf(archivo, ruta / "raw")
-            if pdf:
-                originales = ruta / "raw" / "originales"
-                originales.mkdir(exist_ok=True)
-                shutil.move(str(archivo), str(originales / archivo.name))
-                print(f"[ok] {archivo.name} -> {pdf.name} (LibreOffice)")
-            elif not tenia_pdf and archivo.suffix.lower() == ".docx":
-                paginas = _paginas_docx(archivo)
-                datos = {
-                    "fuentes": [
-                        {
-                            "id": "F01",
-                            "archivo": archivo.name,
-                            "paginas": len(paginas),
-                            "texto": paginas,
-                        }
-                    ]
-                }
-                escribir_json(ruta / "work" / "extracted.json", datos)
-                print(f"[ok] docx sin LibreOffice: {len(paginas)} página(s) -> {ruta / 'work'}")
-                if args.verificar:
-                    _imprimir_clasificacion_fuentes(datos)
-                    _imprimir_auditoria(auditar_extraccion(datos))
-                if args.fidelidad:
-                    return _evaluar_fidelidad(ruta)
-                return 0
+        # Ningún formato académico se descarta. Todo lo que no es PDF se
+        # convierte a PDF (LibreOffice) para conservar la paginación real; el
+        # original se archiva en raw/originales/. Si la conversión falla, el
+        # archivo queda en raw/ y la ingesta lo marca `pendiente_conversion`.
+        resultados = preparar_convertibles(ruta / "raw", convertir=_convertir_a_pdf)
+        for resultado in resultados:
+            archivo = resultado["archivo"]
+            if resultado["ok"]:
+                origen = (
+                    "PDF ya existente"
+                    if resultado["motivo"] == "pdf_existente"
+                    else "LibreOffice"
+                )
+                print(f"[ok] {archivo.name} -> {resultado['pdf'].name} ({origen})")
+            else:
+                print(
+                    f"[aviso] {archivo.name}: no se pudo convertir a PDF "
+                    f"({resultado['motivo']}); queda como pendiente_conversion"
+                )
+        for archivo in sorted((ruta / "raw").iterdir()):
+            if not archivo.is_file() or es_entrada(archivo.suffix):
+                continue
+            print(
+                f"[aviso] {archivo.name}: {motivo_sin_soporte(archivo.suffix)} "
+                "El lote sigue."
+            )
 
         datos = ingerir(ruta, formato=args.formato)
         total = sum(f.get("paginas", 0) for f in datos["fuentes"])
         print(f"[ok] {len(datos['fuentes'])} fuente(s), {total} página(s) -> {ruta / 'work'}")
+        pendientes = [
+            f for f in datos["fuentes"] if f.get("estado") == "pendiente_conversion"
+        ]
+        if pendientes:
+            nombres = ", ".join(str(f.get("archivo") or f.get("id")) for f in pendientes)
+            print(
+                f"[aviso] {len(pendientes)} archivo(s) pendiente(s) de conversión: "
+                f"{nombres}. Instalá LibreOffice o entregá el PDF."
+            )
         if args.formato:
             print(f"[ok] líneas con formato -> {ruta / 'work' / 'lineas.json'}")
         if args.verificar:

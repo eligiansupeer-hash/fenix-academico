@@ -47,6 +47,7 @@ from xml.etree import ElementTree
 
 # Se reutiliza la extracción que alimenta al parser y el set de ligaduras que
 # ya audita la ingesta: la fidelidad debe medir exactamente lo que se parsea.
+from .formatos import es_convertible
 from .ingest import LIGADURAS, extraer_pdf
 from .paths import escribir_json
 
@@ -69,6 +70,7 @@ LARGO_MUESTRA = 160
 TIEMPO_PDFTOTEXT = 180
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_ODT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
 
 # Palabra cortada por guion al final de línea: la línea siguiente continúa en
 # minúscula (``comuni-`` / ``cación``). Un guion seguido de mayúscula es un
@@ -393,29 +395,66 @@ def _reunir_guiones(texto: str) -> str:
     return re.sub(r"(?<=\w)-[ \t]*\r?\n[ \t]*(?=[a-záéíóúñü])", "", texto)
 
 
-def reflow_docx(archivo_docx: Path, pdf_convertido: Path) -> dict:
-    """Compara el texto del paquete DOCX con el del PDF que generó LibreOffice.
+def _texto_odt(archivo: Path) -> str:
+    """Texto del paquete ODT (``content.xml``), párrafo por línea.
 
-    Convertir un DOCX a PDF reescribe el flujo. Si las dos lecturas no
-    coinciden (``acuerdo < UMBRAL_REFLOW``), la paginación del PDF no es la del
+    Igual que en DOCX, es el texto que el documento *declara*, antes de que
+    LibreOffice lo pagine. Se juntan ``text:p`` y ``text:h`` con su contenido
+    (incluidos ``text:span``), sin interpretar estilos ni tablas.
+    """
+    try:
+        with zipfile.ZipFile(archivo) as paquete:
+            raiz = ElementTree.fromstring(paquete.read("content.xml"))
+    except (OSError, KeyError, zipfile.BadZipFile, ElementTree.ParseError) as exc:
+        raise FidelidadNoDisponible(
+            f"no se pudo leer el paquete de {Path(archivo).name}: {exc}"
+        ) from exc
+
+    parrafos: list[str] = []
+    for elemento in raiz.iter():
+        if elemento.tag not in (_ODT + "p", _ODT + "h"):
+            continue
+        texto = "".join(elemento.itertext()).strip()
+        if texto:
+            parrafos.append(texto)
+    return "\n".join(parrafos)
+
+
+def _texto_paquete(archivo: Path) -> str:
+    """Texto declarado por el paquete del documento, según su formato."""
+    if archivo.suffix.lower() == ".docx":
+        return _texto_docx(archivo)
+    if archivo.suffix.lower() == ".odt":
+        return _texto_odt(archivo)
+    raise FidelidadNoDisponible(
+        f"{archivo.name}: no hay paquete legible para {archivo.suffix or 'sin extensión'}"
+    )
+
+
+def reflow_paquete(archivo: Path, pdf_convertido: Path) -> dict:
+    """Compara el texto del paquete con el del PDF que generó LibreOffice.
+
+    Solo aplica a los formatos cuyo paquete se puede leer (DOCX y ODT). Para
+    el resto (RTF, PPT/PPTX, XLS/XLSX, ODP, ODS, DOC binario) no hay paquete
+    legible: ``reflow`` es ``None`` con ``motivo: "sin_paquete_legible"``, y el
+    documento se evalúa sobre el PDF convertido sin exigir paquete.
+
+    Convertir a PDF reescribe el flujo. Si las dos lecturas no coinciden
+    (``acuerdo < UMBRAL_REFLOW``), la paginación del PDF no es la del
     documento original y no se puede afirmar nada sobre páginas: ``reflow`` es
     ``True`` aunque el texto esté completo (§11.3).
-
-    Devuelve ``{"reflow", "acuerdo", "umbral", "caracteres_docx",
-    "caracteres_pdf", "pdf"}``. Para formatos cuyo paquete no se lee (hoy,
-    ODT) devuelve ``reflow: None`` con ``motivo``.
     """
-    archivo_docx = Path(archivo_docx)
+    archivo = Path(archivo)
     pdf_convertido = Path(pdf_convertido)
-    if archivo_docx.suffix.lower() != ".docx":
+    if archivo.suffix.lower() not in (".docx", ".odt"):
         return {
             "reflow": None,
             "acuerdo": None,
             "umbral": UMBRAL_REFLOW,
-            "motivo": "formato_sin_paquete",
+            "motivo": "sin_paquete_legible",
             "pdf": pdf_convertido.name,
         }
-    texto_paquete = _texto_docx(archivo_docx)
+    texto_paquete = _texto_paquete(archivo)
     texto_pdf = "\n".join(
         str(pagina.get("texto") or "") for pagina in extraer_pdf(pdf_convertido)
     )
@@ -423,14 +462,23 @@ def reflow_docx(archivo_docx: Path, pdf_convertido: Path) -> dict:
         _tokens(_reunir_guiones(texto_paquete)),
         _tokens(_reunir_guiones(texto_pdf)),
     )
-    return {
+    resultado = {
         "reflow": acuerdo < UMBRAL_REFLOW,
         "acuerdo": round(acuerdo, 4),
         "umbral": UMBRAL_REFLOW,
-        "caracteres_docx": len(texto_paquete),
+        "caracteres_paquete": len(texto_paquete),
         "caracteres_pdf": len(texto_pdf),
         "pdf": pdf_convertido.name,
     }
+    if archivo.suffix.lower() == ".docx":
+        # Compatibilidad con el contrato DOCX previo.
+        resultado["caracteres_docx"] = len(texto_paquete)
+    return resultado
+
+
+def reflow_docx(archivo_docx: Path, pdf_convertido: Path) -> dict:
+    """Compatibilidad: reflow contra el paquete (DOCX u ODT)."""
+    return reflow_paquete(archivo_docx, pdf_convertido)
 
 
 # --------------------------------------------------------------------------- #
@@ -467,7 +515,7 @@ def _evaluar_pdf(archivo: Path) -> dict:
 
 
 def _pdf_convertido(archivo: Path) -> Path | None:
-    """Busca el PDF que LibreOffice generó al lado del DOCX.
+    """Busca el PDF que LibreOffice generó al lado del original de oficina.
 
     La CLI mueve el original a ``raw/originales/`` y deja el PDF en ``raw/``,
     así que se miran los dos directorios.
@@ -484,15 +532,18 @@ def evaluar_fuente(archivo: Path) -> dict:
 
     - ``.pdf``: extracción dual (PyMuPDF y Poppler) y comparación página a
       página con ``comparar``.
-    - ``.docx``: se compara el texto del paquete con el PDF convertido
-      (``reflow_docx``) y además se mide la extracción dual de ese PDF. Si hay
-      reflow, ninguna página puede quedar ``ok``: las que estaban ``ok`` pasan
-      a ``dudosa`` con motivo ``reflow_docx``.
-    - Otros formatos (p. ej. ODT sin PDF): no se puede afirmar nada sobre
-      páginas; el documento queda ``dudosa`` con motivo explícito.
+    - ``.docx``/``.odt``: se compara el texto del paquete con el PDF convertido
+      (``reflow_paquete``) y además se mide la extracción dual de ese PDF. Si
+      hay reflow, ninguna página puede quedar ``ok``: las que estaban ``ok``
+      pasan a ``dudosa`` con motivo ``reflow_docx``.
+    - Resto de convertibles (``.doc``, ``.rtf``, ``.ppt/.pptx``, ``.xls/.xlsx``,
+      ``.odp``, ``.ods``): se mide el PDF convertido sin exigir paquete;
+      ``reflow`` es ``None`` con motivo ``sin_paquete_legible``.
+    - Sin PDF convertido: no se puede afirmar nada sobre páginas; el documento
+      queda ``dudosa`` con motivo ``sin_pdf_convertido``.
 
     Devuelve ``{"fuente", "tipo", "paginas", "resumen", "bandera"}`` y, para
-    DOCX, además ``"pdf"`` (el convertido) y ``"reflow"``.
+    los convertibles con PDF, además ``"pdf"`` y ``"reflow"``.
 
     **Integración con el gate (ola siguiente, NO implementada acá):** ``parse``
     deberá leer ``work/fidelidad.json`` y, cuando ``resumen.dudosas > 0`` (o
@@ -507,7 +558,7 @@ def evaluar_fuente(archivo: Path) -> dict:
     if sufijo == ".pdf":
         return _evaluar_pdf(archivo)
 
-    if sufijo in (".docx", ".odt"):
+    if es_convertible(sufijo):
         pdf = _pdf_convertido(archivo)
         if pdf is None:
             return {
@@ -524,7 +575,7 @@ def evaluar_fuente(archivo: Path) -> dict:
                 "bandera": "dudosa",
                 "motivo": "sin_pdf_convertido",
             }
-        reflow = reflow_docx(archivo, pdf)
+        reflow = reflow_paquete(archivo, pdf)
         informe = _evaluar_pdf(pdf)
         informe["fuente"] = archivo.name
         informe["tipo"] = sufijo.lstrip(".")
@@ -536,8 +587,11 @@ def evaluar_fuente(archivo: Path) -> dict:
                     pagina["bandera"] = "dudosa"
                     pagina["motivo"] = "reflow_docx"
             informe["resumen"] = _contar(informe["paginas"])
+        # El reflow solo se exige donde hay paquete legible (.docx/.odt). Un
+        # .pptx/.xls/.rtf convertido se juzga por su PDF, sin paquete.
+        con_paquete = sufijo in (".docx", ".odt")
         informe["bandera"] = _bandera_documento(
-            informe["paginas"], informe["resumen"], reflow
+            informe["paginas"], informe["resumen"], reflow if con_paquete else None
         )
         return informe
 
