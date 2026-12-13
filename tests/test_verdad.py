@@ -363,6 +363,65 @@ def test_normalizacion_de_acentos():
     assert comparar(plantilla, parsed) == []
 
 
+def _parsed_con_titulos(*titulos: str) -> dict:
+    return {
+        "unidades": [
+            {"numero": indice + 1, "titulo": titulo, "puntos": [], "citas": []}
+            for indice, titulo in enumerate(titulos)
+        ],
+        "citas": [],
+        "metadatos": {},
+    }
+
+
+def test_rotulo_contenedor_solo_en_la_plantilla_no_es_diferencia():
+    plantilla = _verdad()
+    plantilla["unidades"] = [
+        _unidad("UNIDAD TEMÁTICA IV: El Trabajo Social Comunitario. Una perspectiva")
+    ]
+    parsed = _parsed_con_titulos("El Trabajo Social Comunitario. Una perspectiva")
+    assert comparar(plantilla, parsed) == []
+
+
+def test_rotulo_contenedor_en_ambos_lados_no_es_diferencia():
+    titulo = "UNIDAD TEMÁTICA IV: El Trabajo Social Comunitario. Una perspectiva"
+    plantilla = _verdad()
+    plantilla["unidades"] = [_unidad(titulo)]
+    assert comparar(plantilla, _parsed_con_titulos(titulo)) == []
+
+
+def test_rotulo_agregado_por_el_parser_sigue_siendo_texto():
+    plantilla = _verdad()
+    plantilla["unidades"] = [
+        _unidad("El Trabajo Social Comunitario. Una perspectiva")
+    ]
+    parsed = _parsed_con_titulos(
+        "UNIDAD TEMÁTICA IV: El Trabajo Social Comunitario. Una perspectiva"
+    )
+    diffs = comparar(plantilla, parsed)
+    assert len(diffs) == 1
+    assert diffs[0]["tipo"] == "texto"
+    assert diffs[0]["nivel"] == "unidad"
+
+
+def test_rotulo_distinto_del_parser_no_se_tapa():
+    plantilla = _verdad()
+    plantilla["unidades"] = [_unidad("UNIDAD IV: El Trabajo Social Comunitario")]
+    parsed = _parsed_con_titulos("BOLILLA IV: El Trabajo Social Comunitario")
+    diffs = comparar(plantilla, parsed)
+    assert len(diffs) == 1
+    assert diffs[0]["tipo"] == "texto"
+
+
+def test_unidad_sin_numeral_ni_dos_puntos_no_se_recorta():
+    plantilla = _verdad()
+    plantilla["unidades"] = [_unidad("Unidad de análisis de datos")]
+    parsed = _parsed_con_titulos("de análisis de datos")
+    diffs = comparar(plantilla, parsed)
+    assert len(diffs) == 1
+    assert diffs[0]["tipo"] == "texto"
+
+
 def test_plantilla_vacia_no_produce_ruido():
     parsed = {
         "unidades": [{"numero": 1, "titulo": "Cualquier cosa", "puntos": []}],

@@ -96,6 +96,15 @@ _MARCADOR = re.compile(
 _ESPACIOS = re.compile(r"\s+")
 # Puntuación de cierre que no cambia el contenido de un título o una cita.
 _CIERRE = " \t\r\n.:;,·•-–—"
+# Rótulo de contenedor al inicio de un título literal: «UNIDAD TEMÁTICA IV: …».
+# Se busca sobre el texto normalizado (sin acentos ni mayúsculas) y exige
+# numeral + dos puntos, para no tocar títulos como «Unidad de análisis…».
+_ROTULO_CONTENEDOR = re.compile(
+    r"^(?:unidad(?:\s+tematic[ao])?|bolilla|eje(?:\s+tematic[ao])?"
+    r"|nucleo|bloque|modulo|capitulo|taller)"
+    r"\s+(?:[ivxlcdm]+|\d+)\s*:\s*"
+)
+_NIVELES_CON_ROTULO = frozenset({"unidad", "punto", "subpunto"})
 # Restos aceptables al comprobar un «partido»: conectores entre los dos trozos.
 _CONECTORES = re.compile(r"\b(?:y|e|o|u|de|del|la|el|los|las)\b", re.IGNORECASE)
 
@@ -453,6 +462,34 @@ def _etiqueta_hija(prefijo: str, contexto: str):
     return etiqueta
 
 
+def _normalizar_esperados(
+    esperados: list[Any], obtenidos: list[str], *, nivel: str, texto
+) -> list[str]:
+    """Normaliza la plantilla y quita el rótulo solo si el parser no lo trae.
+
+    La plantilla copia el título literal del documento (``UNIDAD TEMÁTICA IV:
+    …``), mientras que el parser suele guardar ese rótulo en ``etiqueta`` y
+    dejar el ``titulo`` sin él. Para no reportar una diferencia falsa se quita
+    el rótulo del esperado **solo** cuando ningún obtenido del mismo
+    contenedor empieza con ese rótulo exacto. Si el parser también lo
+    conserva, se compara tal cual: un rótulo perdido cuando importa no se tapa.
+    """
+    rotulos = {
+        coincidencia.group(0).rstrip()
+        for obtenido in obtenidos
+        if (coincidencia := _ROTULO_CONTENEDOR.match(obtenido))
+    }
+    normalizados: list[str] = []
+    for item in esperados:
+        canonico = normalizar(texto(item))
+        if nivel in _NIVELES_CON_ROTULO:
+            coincidencia = _ROTULO_CONTENEDOR.match(canonico)
+            if coincidencia and coincidencia.group(0).rstrip() not in rotulos:
+                canonico = canonico[coincidencia.end() :]
+        normalizados.append(canonico)
+    return normalizados
+
+
 def _comparar_lista(
     esperados: list[Any],
     obtenidos: list[Any],
@@ -472,8 +509,8 @@ def _comparar_lista(
     """
     if not esperados:
         return
-    ne = [normalizar(texto(item)) for item in esperados]
     no = [normalizar(texto(item)) for item in obtenidos]
+    ne = _normalizar_esperados(esperados, no, nivel=nivel, texto=texto)
 
     # Mismo conjunto, otro orden: se informa el desplazamiento y se empareja
     # por texto para seguir comparando el contenido de cada uno.
