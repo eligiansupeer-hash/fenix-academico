@@ -18,7 +18,7 @@ from .segmentar import segmentar
 
 # Versión del parser. Cambiarla invalida todo caché: el verificador reprocesa
 # cuando ``work/parsed.json`` no tiene exactamente esta versión.
-PARSER_VERSION = "2026-12-12.8"
+PARSER_VERSION = "2026-12-12.9"
 
 # Huella del código de este archivo, calculada al importar. El verificador la
 # compara con la guardada en parsed.json para no auditar un código distinto.
@@ -168,6 +168,10 @@ _ORDINAL = re.compile(
     r"^\s*(?:(?:TEMA|PUNTO|SUBTEMA|CONTENIDO)\b\s*(\d{1,2}|[A-Z])|(\d{1,2})\s*[\)\.\-—–])"
     r"\s*[\.\:\-—–]?\s*(.+)$",
     re.IGNORECASE,
+)
+# "4", "4.", "IV." solos: son marcadores, nunca el título de un punto.
+_NUMERAL_SUELTO = re.compile(
+    r"^\s*(?:\d{1,3}|[IVXLCDM]{1,6})\s*[\.\)\-—–:]?\s*$", re.IGNORECASE
 )
 _SUBPUNTO_LETRA = re.compile(r"^\s*([a-zA-Z])[\)\.\-]\s+(.+)$")
 _ITEM_LETRADO = re.compile(r"^\s*([a-zA-Z])\s*[\)\.\-—–]+\s*(.+)$")
@@ -2290,6 +2294,145 @@ def _desambiguar_ids(citas: list[Cita]) -> None:
         vistos.add(candidato)
 
 
+def _texto_sin_vineta(linea: str) -> str:
+    """Texto de la línea sin la viñeta inicial, colapsado."""
+    t = linea.strip()
+    m = _VINETA_BIB.match(t)
+    if m is not None and m.group(1).strip():
+        t = m.group(1)
+    return colapsar(t)
+
+
+def _texto_de_salida(resultado: dict) -> str:
+    """Todo el texto que la salida conserva en títulos, cuerpos y citas."""
+    partes: list[str] = []
+    for unidad in resultado.get("unidades") or []:
+        partes += [unidad.get("titulo"), unidad.get("etiqueta"), unidad.get("cuerpo")]
+        for punto in unidad.get("puntos") or []:
+            partes += [punto.get("titulo"), punto.get("contenido")]
+            for sub in punto.get("subpuntos") or []:
+                partes += [sub.get("titulo"), sub.get("contenido")]
+    partes += [cita.get("cruda") for cita in resultado.get("citas") or []]
+    partes += [cita.get("cruda") for cita in resultado.get("citas_rechazadas") or []]
+    return colapsar(" ".join(str(parte) for parte in partes if parte))
+
+
+def _es_etiqueta_portada(linea: str) -> bool:
+    """¿La línea es una etiqueta institucional/de portada (no prosa)?"""
+    t = linea.strip()
+    return bool(
+        _es_etiqueta_metadato(t)
+        or _ENCABEZADO_INSTITUCIONAL.search(t)
+        or _CARRERA_LINEA.match(t)
+        or t.endswith(":")
+    )
+
+
+def _motivo_descarte(
+    linea: str, numero_unidad: int | None, metadatos: str
+) -> str | None:
+    """Motivo explícito para no guardar una línea como contenido."""
+    t = linea.strip()
+    if not t:
+        return "linea_vacia"
+    if _PIE_PAGINA.fullmatch(t):
+        return "pie_de_pagina"
+    if (
+        _BIB_SOLA.fullmatch(t)
+        or _BIB_GENERAL.fullmatch(t)
+        or _BIB_UNIDAD.fullmatch(t)
+        or _BIB_CALIFICADA.fullmatch(t)
+        or _ROTULO_SECCION_BIB.fullmatch(t)
+    ):
+        return "rotulo_bibliografia"
+    if (
+        _CONTENIDOS.fullmatch(t)
+        or _CONTENIDOS_TEMATICOS.fullmatch(t)
+        or es_rotulo_administrativo(t)
+        or _es_rotulo_de_lista(t)
+    ):
+        return "rotulo"
+    if numero_unidad is None:
+        if colapsar(t) in metadatos or _es_etiqueta_portada(t):
+            return "portada_metadatos"
+        return "preambulo_sin_unidad"
+    return None
+
+
+def _completar_cobertura(
+    resultado: dict,
+    lineas: list[tuple[int, str]],
+    unidades_por_linea: dict[int, int | None],
+) -> list[dict]:
+    """Garantiza que ninguna línea con contenido desaparezca en silencio.
+
+    Lo que no quedó en un título, un cuerpo o una cita va al cuerpo de la
+    unidad en curso; si no hay unidad, a ``descartado`` con motivo.
+    """
+    base = _texto_de_salida(resultado)
+    metadatos = colapsar(
+        " ".join(
+            str(valor)
+            for valor in (resultado.get("metadatos") or {}).values()
+            if isinstance(valor, str)
+        )
+    )
+    por_numero = {u["numero"]: u for u in resultado.get("unidades") or []}
+    extra: list[str] = []
+    descartado: list[dict] = []
+    for idx, (pagina, cruda) in enumerate(lineas):
+        texto = _texto_sin_vineta(cruda)
+        if len(texto) < 20:
+            continue
+        if texto in base or any(texto in visto for visto in extra):
+            continue
+        numero = unidades_por_linea.get(idx)
+        motivo = _motivo_descarte(cruda, numero, metadatos)
+        unidad = por_numero.get(numero) if numero is not None else None
+        if motivo == "preambulo_sin_unidad" and resultado.get("unidades"):
+            # Prosa de apertura: se conserva en la primera unidad en vez de
+            # descartarse. El descarte queda solo para ruido o metadatos.
+            unidad = resultado["unidades"][0]
+            motivo = None
+        if motivo is not None:
+            descartado.append({"pagina": pagina, "texto": texto, "motivo": motivo})
+        elif unidad is None:
+            descartado.append(
+                {"pagina": pagina, "texto": texto, "motivo": "preambulo_sin_unidad"}
+            )
+        else:
+            unidad["cuerpo"] = colapsar(f"{unidad.get('cuerpo') or ''} {texto}")
+        extra.append(texto)
+    return descartado
+
+
+def verificar_cobertura(paginas: list[dict], resultado: dict) -> list[dict]:
+    """Líneas con contenido (≥20 caracteres) que no están en la salida.
+
+    Se revisan títulos y cuerpos de unidades, títulos y cuerpos de puntos y
+    subpuntos, ``cruda`` de citas y de citas rechazadas, y la lista explícita
+    ``descartado``. Devuelve las que faltan, con su página. Determinista.
+    """
+    base = _texto_de_salida(resultado)
+    descartado = {
+        colapsar(str(item.get("texto") or ""))
+        for item in resultado.get("descartado") or []
+    }
+    faltan: list[dict] = []
+    for pagina in paginas:
+        numero = int(pagina.get("pagina") or 0)
+        for linea in sanear_ocr(pagina.get("texto") or ""):
+            if _PIE_PAGINA.fullmatch(linea.strip()):
+                continue
+            texto = _texto_sin_vineta(linea)
+            if len(texto) < 20:
+                continue
+            if texto in base or any(texto in item for item in descartado):
+                continue
+            faltan.append({"pagina": numero, "texto": texto})
+    return faltan
+
+
 def _recortar_titulo_colgado(texto: str) -> str:
     """Quita un fragmento de pie editorial colgado del título.
 
@@ -3017,11 +3160,16 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         citas.append(cita)
         bib_vistas += 1
 
+    # Unidad vigente por línea: alimenta la verificación de cobertura
+    # (ninguna línea con contenido se pierde en silencio).
+    unidades_por_linea: dict[int, int | None] = {}
+
     for idx, (pagina, cruda) in enumerate(lineas):
         linea = cruda.strip()
         pagina_actual = pagina
         linea_previa = lineas[idx - 1][1].strip() if idx else ""
         linea_siguiente = lineas[idx + 1][1].strip() if idx + 1 < len(lineas) else ""
+        unidades_por_linea[idx] = unidad.numero if unidad is not None else None
 
         # Bibliografía general
         if _BIB_GENERAL.fullmatch(linea):
@@ -3578,6 +3726,11 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             # ("26.529", "17.711"), no un punto. Un código repetido tampoco.
             esperado = len(unidad.puntos) + 1
             repetido = any(p.codigo == f"{unidad.numero}.{numero}" for p in unidad.puntos)
+            if _NUMERAL_SUELTO.fullmatch(ordinal.group(3)):
+                # "3.4." no es el punto "3.4" con título "4": es un marcador
+                # suelto. Se conserva como texto, no como título.
+                anotar_cuerpo(linea)
+                continue
             if numero > esperado + 2 or repetido:
                 if acumulador is not None:
                     acumulador.partes.append(linea)
@@ -3704,6 +3857,11 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             vistas[u.numero] = u
             unicas.append(u)
         else:
+            # El encabezado repetido puede traer texto propio (un título que
+            # el PDF continuó en mayúsculas). No se descarta: pasa al cuerpo
+            # de la unidad que sobrevive.
+            if u.titulo and normalizar(u.titulo) != normalizar(u.etiqueta):
+                previa.cuerpo = colapsar(f"{previa.cuerpo} {u.titulo}")
             previa.puntos.extend(u.puntos)
             if u.cuerpo:
                 previa.cuerpo = colapsar(f"{previa.cuerpo} {u.cuerpo}")
@@ -3793,7 +3951,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             return "unidad"
         return "general" if tiene_general else "ninguna"
 
-    return {
+    resultado = {
         "parser_version": PARSER_VERSION,
         "parser_hash": PARSER_HASH,
         "tipo_documento": tipo_doc,
@@ -3869,6 +4027,10 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             for c in citas
         ],
     }
+    resultado["descartado"] = _completar_cobertura(
+        resultado, lineas, unidades_por_linea
+    )
+    return resultado
 
 
 _ORDEN_CALIDAD = {"ok": 4, "dudoso": 3, "no_aplica": 2, "fallido": 1}
