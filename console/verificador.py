@@ -3947,8 +3947,12 @@ class Verificador(tk.Tk):
         programa = Path(comando[0]).name
         etiqueta = "Abriendo" if not automatico else "Original abierto con"
         self._pl_avisar(
-            f"{etiqueta} {programa} · {ruta.name}…" if not automatico
-            else f"Original abierto con {programa}: {ruta.name}…"
+            f"{etiqueta} {programa} · {ruta.name}…"
+            if not automatico
+            else (
+                f"Original abierto con {programa}: {ruta.name}. "
+                "Para copiar: arrastrá sobre el texto y Ctrl+C."
+            )
         )
         self.after(700, self._acomodar_ventanas)
 
