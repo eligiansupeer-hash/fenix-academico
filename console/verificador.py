@@ -1795,6 +1795,14 @@ CAMPOS_METADATOS = (
     ("equipo", "equipo"),
 )
 FORMATOS_UNIDAD = TIPOS_UNIDAD
+# Visores de PDF en orden de preferencia. Sin xdg-open: su default puede ser
+# un IDE, no un lector de PDF.
+VISORES_PDF = ("qpdfview", "evince", "atril", "okular", "zathura", "mupdf")
+# La consola ocupa el 40 % de la pantalla y el visor externo el 60 %.
+ANCHO_CONSOLA = 546
+ALTO_CONSOLA = 740
+ANCHO_RIEL_PLANTILLA = 110
+# Único ancho fijo de la interfaz: la barra lateral de la plantilla.
 
 
 def ruta_verdad(proyecto: str) -> Path:
@@ -2291,13 +2299,29 @@ def etiqueta_pagina(pagina: object, total: int | None = None) -> str:
     return f"pág. PDF {numero}"
 
 
-def comando_visor(ruta: Path) -> list[str] | None:
-    """Visor del sistema para el original: evince si existe, si no xdg-open."""
-    if shutil.which("evince"):
-        return ["evince", "--new-window", str(ruta)]
-    if shutil.which("xdg-open"):
-        return ["xdg-open", str(ruta)]
-    return None
+def comando_visor(ruta: Path) -> tuple[list[str], str]:
+    """Visor para el original: el primero de :data:`VISORES_PDF` que exista.
+
+    Devuelve ``(comando, aviso)``. El proceso se lanza con el archivo como
+    argumento. Nunca se usa ``xdg-open``: su default puede ser un IDE y la
+    usuaria necesita un lector real, con selección y copia.
+    """
+    for programa in VISORES_PDF:
+        if shutil.which(programa):
+            return [programa, str(ruta)], ""
+    return (
+        [],
+        "No hay visor de PDF disponible (qpdfview, evince, atril, okular, "
+        "zathura, mupdf). El original no se puede abrir.",
+    )
+
+
+def ventana_contenedora(salida: str) -> str | None:
+    """Ventana que administra el WM: el padre de la ventana de Tk."""
+    encontrada = re.search(
+        r"Parent window id:\s*(0x[0-9a-fA-F]+)", salida or ""
+    )
+    return encontrada.group(1).lower() if encontrada else None
 
 
 def geometria_ventanas(
@@ -2384,8 +2408,8 @@ class Verificador(tk.Tk):
     ) -> None:
         super().__init__()
         self.title(TITULO)
-        self.geometry("1340x700+8+8")
-        self.minsize(980, 600)
+        self.geometry(f"{ANCHO_CONSOLA}x{ALTO_CONSOLA}+0+0")
+        self.minsize(420, 500)
         self.configure(bg=BG)
 
         self.carpeta = carpeta
@@ -2516,10 +2540,13 @@ class Verificador(tk.Tk):
 
         # Modos de la ventana: Plantilla (la llena la usuaria), Auditoría
         # (diferencias contra la plantilla) y Tarjetas (revisión legada).
-        self.modo_actual = "Tarjetas"
+        self.modo_actual = os.environ.get("FENIX_MODO") or "Tarjetas"
+        if self.modo_actual not in MODOS:
+            self.modo_actual = "Tarjetas"
         self.var_modo = tk.StringVar(value="")
         self._botones_modo: dict[str, tk.Button] = {}
         self._caja_modos: ttk.Frame | None = None
+        self._geometria_guardada = ""
         self._marco_modo_plantilla: ttk.Frame | None = None
         self._panel_observaciones: tk.Toplevel | None = None
         self._lbl_panel_izquierdo: ttk.Label | None = None
@@ -2557,6 +2584,8 @@ class Verificador(tk.Tk):
         self._visor_sistema_pid: int | None = None
         self._visor_sistema_ventana: str | None = None
         self._visor_sistema_intentos = 0
+        self._visor_documento: Path | None = None
+        self._pl_nota_visor = ""
 
         self._estilos()
         self._construir()
@@ -2590,13 +2619,19 @@ class Verificador(tk.Tk):
     def _construir(self) -> None:
         cab = ttk.Frame(self, padding=(14, 8, 14, 2))
         cab.pack(fill="x")
-        ttk.Label(cab, text="Verificación humana del parser", style="Titulo.TLabel").pack(
-            side="left"
+        fila_titulo = ttk.Frame(cab)
+        fila_titulo.pack(fill="x")
+        ttk.Label(
+            fila_titulo,
+            text="Verificación humana del parser",
+            style="Titulo.TLabel",
+        ).pack(side="left")
+        ttk.Label(
+            fila_titulo, textvariable=self.var_estado, style="Muted.TLabel"
+        ).pack(side="right", padx=(12, 0))
+        ttk.Label(cab, textvariable=self.var_doc, style="Muted.TLabel").pack(
+            fill="x", anchor="w"
         )
-        ttk.Label(cab, textvariable=self.var_estado, style="Muted.TLabel").pack(
-            side="right", padx=(12, 0)
-        )
-        ttk.Label(cab, textvariable=self.var_doc, style="Muted.TLabel").pack(side="right")
 
         modos = ttk.Frame(self, padding=(14, 0, 14, 6))
         modos.pack(fill="x")
@@ -2685,11 +2720,26 @@ class Verificador(tk.Tk):
         self._marco_modo_plantilla = ttk.Frame(self._caja_modos)
         self._construir_plantilla(self._marco_modo_plantilla)
         self._construir_panel_observaciones()
-        self._aplicar_modo("Tarjetas")
+        self._aplicar_modo(self.modo_actual)
+
+        # El documento (derecha) ocupa ~60 %; el divisor se puede arrastrar y
+        # vuelve a la proporción solo cuando cambia el ancho de la ventana.
+        def ajustar_sash_principal(_evento: object | None = None) -> None:
+            ancho = paned.winfo_width()
+            if ancho <= 1 or abs(ancho - self.__dict__.get("_sash_ancho", 0)) < 3:
+                return
+            self._sash_ancho = ancho
+            try:
+                paned.sashpos(0, int(ancho * 0.4))
+            except tk.TclError:
+                pass
+
+        paned.bind("<Configure>", ajustar_sash_principal)
+        self.after(60, ajustar_sash_principal)
 
     def _panel_izquierdo(self, paned: ttk.Panedwindow) -> None:
         caja = ttk.Frame(paned)
-        paned.add(caja, weight=1)
+        paned.add(caja, weight=2)
         caja.rowconfigure(1, weight=1)
         caja.columnconfigure(0, weight=1)
         self._caja_izquierda = caja
@@ -2707,7 +2757,7 @@ class Verificador(tk.Tk):
         ttk.Separator(caja, orient="horizontal").grid(
             row=3, column=0, sticky="ew", pady=(4, 0)
         )
-        self.lienzo = tk.Canvas(marco, bg=BG, highlightthickness=0, width=640)
+        self.lienzo = tk.Canvas(marco, bg=BG, highlightthickness=0)
         barra = ttk.Scrollbar(marco, orient="vertical", command=self.lienzo.yview)
         self.lienzo.configure(yscrollcommand=barra.set)
         barra.pack(side="right", fill="y")
@@ -2770,7 +2820,7 @@ class Verificador(tk.Tk):
 
     def _panel_derecho(self, paned: ttk.Panedwindow) -> None:
         caja = ttk.Frame(paned)
-        paned.add(caja, weight=2)
+        paned.add(caja, weight=3)
         ttk.Label(caja, text="DOCUMENTO COMPLETO", style="Sec.TLabel").pack(
             anchor="w", pady=(0, 4)
         )
@@ -3195,7 +3245,12 @@ class Verificador(tk.Tk):
 
     # ------------------------------------------------- modos de la ventana
     def _aplicar_modo(self, nombre: str) -> None:
-        """Cada modo ocupa la ventana: no se muestran las tres cosas a la vez."""
+        """Cada modo ocupa la ventana: no se muestran las tres cosas a la vez.
+
+        El documento (pane derecho, con el texto extraído y el visor de la
+        página real) queda siempre a la vista; lo que cambia es el panel
+        izquierdo: tarjetas, diferencias o plantilla.
+        """
         if nombre not in MODOS:
             return
         if self._cierre is not None:
@@ -3212,19 +3267,31 @@ class Verificador(tk.Tk):
                 activebackground=ACCENT if activo else BG_HUE,
                 activeforeground="#ffffff" if activo else FG,
             )
+        if not self._caja_modos.winfo_manager():
+            self._caja_modos.pack(fill="both", expand=True)
         if nombre == "Plantilla":
-            self._paned.pack_forget()
+            # La consola entera es el 40 % izquierdo: riel + tarjetas.
+            # Fuera de Plantilla la ventana recupera su ancho de trabajo.
+            if not self._geometria_guardada:
+                self._geometria_guardada = self.geometry()
+            ancho = ANCHO_CONSOLA
+            alto = min(ALTO_CONSOLA, self.winfo_screenheight())
+            self.geometry(f"{ancho}x{alto}+0+0")
             self._barra_bottom.pack_forget()
+            self._paned.pack_forget()
             if self._marco_modo_plantilla is not None:
-                self._marco_modo_plantilla.pack(
-                    fill="both", expand=True, padx=14, pady=(0, 10)
-                )
+                self._marco_modo_plantilla.pack(fill="both", expand=True)
             self._plantilla_al_mostrar()
+            self.after(150, self._pl_abrir_original_automatico)
             return
         if self._marco_modo_plantilla is not None:
             self._marco_modo_plantilla.pack_forget()
-        if not self._caja_modos.winfo_manager():
-            self._caja_modos.pack(fill="both", expand=True)
+        if self._geometria_guardada:
+            self.geometry(self._geometria_guardada)
+            self._geometria_guardada = ""
+        else:
+            ancho = min(1200, self.winfo_screenwidth() - 40)
+            self.geometry(f"{ancho}x720+0+0")
         self._paned.pack(fill="both", expand=True, padx=14, pady=(0, 4))
         self._barra_bottom.pack(side="bottom", fill="x", before=self._caja_modos)
         if nombre == "Auditoría":
@@ -3240,17 +3307,76 @@ class Verificador(tk.Tk):
                 self._marco_auditoria.grid_remove()
             self._marco_arbol.grid(row=1, column=0, sticky="nsew")
             self._lbl_panel_izquierdo.configure(text="LO QUE PRODUJO EL PARSER")
+            self.notebook.select(self._tab_texto)
             self.after(30, self._reubicar_secciones)
 
     # ------------------------------------------------------------- plantilla
     def _construir_plantilla(self, padre: ttk.Frame) -> None:
-        # Encabezado colapsable de metadatos: una sola línea, cerrado por
-        # defecto. Como está arriba del paned, al cerrarse el alto que libera
-        # va entero a las tarjetas del formulario.
-        cabecera_meta = tk.Frame(padre, bg=BG)
-        cabecera_meta.pack(fill="x")
+        """Riel angosto + tarjetas: 40 % del ancho de la pantalla, todo el alto."""
+        padre.columnconfigure(0, weight=0, minsize=ANCHO_RIEL_PLANTILLA)
+        padre.columnconfigure(1, weight=1)
+        padre.rowconfigure(0, weight=1)
+
+        riel = tk.Frame(padre, bg=BG, width=ANCHO_RIEL_PLANTILLA)
+        riel.grid(row=0, column=0, sticky="ns")
+        # Los hijos del riel van con pack: hay que congelar *pack*, no grid.
+        riel.pack_propagate(False)
+        self._pl_riel = riel
+
+        # Botones chicos, apilados arriba y alineados a la izquierda: ninguno
+        # se estira al ancho de la ventana.
+        for texto, tipo in (
+            ("+ Unidad", "unidad"),
+            ("+ Punto", "punto"),
+            ("+ Subpunto", "subpunto"),
+            ("+ Cita", "cita"),
+        ):
+            ttk.Button(
+                riel,
+                text=texto,
+                width=10,
+                command=lambda t=tipo: self._pl_agregar(t),
+            ).pack(anchor="w", padx=4, pady=(4, 0))
+
+        tk.Label(
+            riel,
+            text="formato",
+            bg=BG,
+            fg=MUTED,
+            anchor="w",
+            font=("DejaVu Sans", 7),
+        ).pack(anchor="w", padx=4, pady=(8, 0))
+        ttk.Combobox(
+            riel,
+            textvariable=self.var_pl_formato,
+            values=FORMATOS_UNIDAD,
+            state="readonly",
+            width=8,
+        ).pack(anchor="w", padx=4)
+
+        ttk.Button(riel, text="Original", width=10, command=self._pl_abrir_original).pack(
+            anchor="w", side="bottom", padx=4, pady=(0, 2)
+        )
+        ttk.Button(riel, text="Cargar", width=10, command=self._pl_cargar).pack(
+            anchor="w", side="bottom", padx=4, pady=(0, 2)
+        )
+        ttk.Button(
+            riel,
+            text="Guardar",
+            width=10,
+            style="Guardar.TButton",
+            command=self._pl_guardar,
+        ).pack(anchor="w", side="bottom", padx=4, pady=(0, 2))
+
+        columna = ttk.Frame(padre)
+        columna.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        self._pl_formulario = columna
+
+        # Metadatos colapsables: una línea; cerrado no come alto de las tarjetas.
+        self._pl_cabecera_meta = tk.Frame(columna, bg=BG)
+        self._pl_cabecera_meta.pack(fill="x")
         self._boton_metadatos = tk.Button(
-            cabecera_meta,
+            self._pl_cabecera_meta,
             textvariable=self.var_pl_metadatos_titulo,
             relief="flat",
             bd=0,
@@ -3259,141 +3385,45 @@ class Verificador(tk.Tk):
             activebackground=BG_HUE,
             anchor="w",
             cursor="hand2",
-            font=("DejaVu Sans", 10, "bold"),
+            font=("DejaVu Sans", 9, "bold"),
             command=self._pl_alternar_metadatos,
         )
         self._boton_metadatos.pack(fill="x")
-        self._pl_marco_metadatos = tk.Frame(padre, bg=BG)
+        self._pl_marco_metadatos = tk.Frame(columna, bg=BG)
         self._pl_campos_metadatos(self._pl_marco_metadatos)
 
-        paned = ttk.Panedwindow(padre, orient="horizontal")
-        paned.pack(fill="both", expand=True, pady=(6, 0))
-        self._pl_paned = paned
-
-        izquierda = ttk.Frame(paned, padding=(0, 0, 6, 0))
-        paned.add(izquierda, weight=2)
-        derecha = ttk.Frame(paned)
-        paned.add(derecha, weight=3)
-
-        # 40 % columna de armado / 60 % tarjetas: el weight reparte el espacio
-        # sobrante pero la posición inicial de la barra la fija el tamaño
-        # pedido, así que se coloca a mano cuando cambia el ancho.
-        def ajustar_sash(_evento: object | None = None) -> None:
-            ancho = paned.winfo_width()
-            if ancho <= 1:
-                return
-            if abs(ancho - self.__dict__.get("_pl_paned_ancho", 0)) < 3:
-                return
-            self._pl_paned_ancho = ancho
-            try:
-                paned.sashpos(0, int(ancho * 0.4))
-            except tk.TclError:
-                pass
-
-        paned.bind("<Configure>", ajustar_sash)
-        self.after(60, ajustar_sash)
-
-        burbuja = tk.Frame(izquierda, bg=BG)
-        burbuja.pack(fill="both", expand=True)
-
-        tk.Label(
-            burbuja, text="formato de unidad", bg=BG, fg=MUTED, anchor="w",
-            font=("DejaVu Sans", 8),
-        ).pack(fill="x", pady=(4, 2))
-        selector = ttk.Combobox(
-            burbuja,
-            textvariable=self.var_pl_formato,
-            values=FORMATOS_UNIDAD,
-            state="readonly",
-            width=18,
-        )
-        selector.pack(fill="x")
-
-        tk.Label(
-            burbuja, text="AGREGAR TARJETA", bg=BG, fg=MUTED, anchor="w",
-            font=("DejaVu Sans", 9, "bold"),
-        ).pack(fill="x", pady=(12, 2))
-        riel = tk.Frame(burbuja, bg=BG)
-        riel.pack(fill="x")
-        riel.columnconfigure(0, weight=1)
-        riel.columnconfigure(1, weight=1)
-        for posicion, (texto, tipo) in enumerate(
-            (
-                ("+ Unidad", "unidad"),
-                ("+ Punto", "punto"),
-                ("+ Subpunto", "subpunto"),
-                ("+ Cita", "cita"),
-            )
-        ):
-            ttk.Button(
-                riel,
-                text=texto,
-                command=lambda t=tipo: self._pl_agregar(t),
-            ).grid(
-                row=posicion // 2,
-                column=posicion % 2,
-                sticky="ew",
-                padx=(0, 4),
-                pady=(0, 4),
-            )
-        tk.Label(
-            burbuja,
-            text=(
-                "El orden de carga manda: +Punto entra en la última unidad, "
-                "+Subpunto en el último punto y +Cita en el último punto o "
-                "subpunto (si no hay ninguno, va a la bibliografía general)."
-            ),
-            bg=BG,
-            fg=MUTED,
-            anchor="w",
-            justify="left",
-            wraplength=380,
-            font=("DejaVu Sans", 8),
-        ).pack(fill="x", pady=(2, 0))
-
-        tk.Label(
-            burbuja, text="GUARDAR", bg=BG, fg=MUTED, anchor="w",
-            font=("DejaVu Sans", 9, "bold"),
-        ).pack(fill="x", pady=(12, 2))
-        ttk.Button(
-            burbuja,
-            text="Guardar plantilla",
-            style="Guardar.TButton",
-            command=self._pl_guardar,
-        ).pack(fill="x", pady=(0, 4))
-        ttk.Button(burbuja, text="Cargar plantilla", command=self._pl_cargar).pack(
-            fill="x", pady=(0, 4)
-        )
-        ttk.Button(
-            burbuja, text="Abrir original al lado", command=self._pl_abrir_original
-        ).pack(fill="x")
         self._pl_aviso = tk.Label(
-            burbuja,
+            columna,
             textvariable=self.var_plantilla_estado,
             bg=BG,
             fg=MUTED,
             anchor="w",
             justify="left",
-            wraplength=380,
+            wraplength=300,
             font=("DejaVu Sans", 8),
         )
-        self._pl_aviso.pack(fill="x", pady=(8, 12))
+        self._pl_aviso.pack(side="bottom", fill="x", pady=(4, 0))
 
-        cabecera = ttk.Frame(derecha)
-        cabecera.pack(fill="x", pady=(0, 4))
+        self._pl_cabecera_tarjetas = tk.Frame(columna, bg=BG)
+        self._pl_cabecera_tarjetas.pack(fill="x", pady=(4, 2))
         tk.Label(
-            cabecera,
-            text="PLANTILLA · TARJETAS",
+            self._pl_cabecera_tarjetas,
+            text="TARJETAS",
             bg=BG,
             fg=MUTED,
             anchor="w",
             font=("DejaVu Sans", 9, "bold"),
-        ).pack(side="left")
-        ttk.Label(
-            cabecera, textvariable=self.var_pl_conteo, style="Muted.TLabel"
-        ).pack(side="right")
+        ).pack(fill="x")
+        tk.Label(
+            self._pl_cabecera_tarjetas,
+            textvariable=self.var_pl_conteo,
+            bg=BG,
+            fg=MUTED,
+            anchor="w",
+            font=("DejaVu Sans", 8),
+        ).pack(fill="x")
 
-        caja = ttk.Frame(derecha)
+        caja = ttk.Frame(columna)
         caja.pack(fill="both", expand=True)
         self._pl_canvas = tk.Canvas(caja, bg=BG, highlightthickness=0)
         barra_pl = ttk.Scrollbar(caja, orient="vertical", command=self._pl_canvas.yview)
@@ -3452,11 +3482,13 @@ class Verificador(tk.Tk):
 
     def _pl_alternar_metadatos(self) -> None:
         marco = self._pl_marco_metadatos
-        if marco is None or self._pl_paned is None:
+        if marco is None:
             return
         self._pl_metadatos_abierto = not self._pl_metadatos_abierto
         if self._pl_metadatos_abierto:
-            marco.pack(fill="x", pady=(4, 6), before=self._pl_paned)
+            marco.pack(
+                side="top", fill="x", pady=(2, 4), before=self._pl_cabecera_tarjetas
+            )
         else:
             marco.pack_forget()
         self._pl_actualizar_titulo_metadatos()
@@ -3488,6 +3520,9 @@ class Verificador(tk.Tk):
                 widget.delete("1.0", "end")
             except tk.TclError:
                 pass
+        self._cerrar_visor_sistema()
+        self._visor_documento = None
+        self._pl_nota_visor = ""
         self.var_pl_formato.set(FORMATOS_UNIDAD[0])
         self._pl_actualizar_titulo_metadatos()
         self._pl_avisar("")
@@ -3649,14 +3684,18 @@ class Verificador(tk.Tk):
                 or (TIPOS_UNIDAD[0] if tipo == "unidad" else CATEGORIAS_CITA[0])
             )
             variable = tk.StringVar(value=defecto)
+            # En su propia fila: el formulario puede ser angosto y el selector
+            # no debe empujar el título fuera del canvas.
+            fila_categoria = tk.Frame(frame, bg=BG_ROW)
+            fila_categoria.pack(fill="x", padx=8, pady=(0, 2))
             selector = ttk.Combobox(
-                cabecera,
+                fila_categoria,
                 textvariable=variable,
                 values=valores,
                 state="readonly",
-                width=14 if tipo == "unidad" else 13,
+                width=18,
             )
-            selector.pack(side="left", padx=(8, 0))
+            selector.pack(anchor="w")
             selector.bind(
                 "<<ComboboxSelected>>",
                 lambda _e, t=tarjeta, v=variable: self._pl_categoria(t, v.get()),
@@ -3741,9 +3780,19 @@ class Verificador(tk.Tk):
                 for subpunto in punto.get("subpuntos") or []:
                     subpuntos += 1
                     citas += len(subpunto.get("citas") or [])
+
+        def plural(cantidad: int, singular: str, plural_: str) -> str:
+            return f"{cantidad} {singular if cantidad == 1 else plural_}"
+
         self.var_pl_conteo.set(
-            f"{len(arbol['unidades'])} unidades · {puntos} puntos · "
-            f"{subpuntos} subpuntos · {citas} citas"
+            " · ".join(
+                (
+                    plural(len(arbol["unidades"]), "unidad", "unidades"),
+                    plural(puntos, "punto", "puntos"),
+                    plural(subpuntos, "subpunto", "subpuntos"),
+                    plural(citas, "cita", "citas"),
+                )
+            )
         )
 
     def _pl_metadatos_texto(self) -> dict:
@@ -3839,18 +3888,17 @@ class Verificador(tk.Tk):
         )
 
     # ------------------------------------- original al lado (visor del sistema)
-    def _pl_abrir_original(self) -> None:
+    def _pl_abrir_original(self, automatico: bool = False) -> None:
         ruta = ruta_original(self.documento, self.proyecto)
         if ruta is None:
             self._pl_avisar(
                 "No encuentro el original: revisá raw/ del proyecto.", error=True
             )
             return
-        comando = comando_visor(ruta)
-        if comando is None:
-            self._pl_avisar(
-                "No hay evince ni xdg-open para abrir el original.", error=True
-            )
+        comando, aviso = comando_visor(ruta)
+        self._pl_nota_visor = aviso
+        if not comando:
+            self._pl_avisar(aviso, error=True)
             return
         self._cerrar_visor_sistema()
         try:
@@ -3866,57 +3914,60 @@ class Verificador(tk.Tk):
         self._visor_sistema_pid = self._visor_proceso.pid
         self._visor_sistema_ventana = None
         self._visor_sistema_intentos = 0
-        self._pl_avisar(f"Abriendo {ruta.name}…")
+        self._visor_documento = self.documento
+        programa = Path(comando[0]).name
+        etiqueta = "Abriendo" if not automatico else "Original abierto con"
+        self._pl_avisar(
+            f"{etiqueta} {programa} · {ruta.name}…" if not automatico
+            else f"Original abierto con {programa}: {ruta.name}…"
+        )
         self.after(700, self._acomodar_ventanas)
+
+    def _pl_abrir_original_automatico(self) -> None:
+        """Una vez por documento: al entrar en Plantilla, sin bloquear el form."""
+        if self.documento is None:
+            return
+        if self._visor_documento == self.documento:
+            return
+        self._pl_abrir_original(automatico=True)
 
     def _acomodar_ventanas(self) -> None:
         ancho_pantalla = self.winfo_screenwidth()
         alto_pantalla = self.winfo_screenheight()
-        try:
-            minimo = int(self.minsize()[0] or 0)
-        except (tk.TclError, TypeError, ValueError):
-            minimo = 0
+        alto = min(self.winfo_height() or ALTO_CONSOLA, alto_pantalla)
         geometria_consola, geometria_visor = geometria_ventanas(
-            ancho_pantalla, alto_pantalla, minimo
+            ancho_pantalla, alto
         )
-        # La consola es nuestra: Tk la mueve sin depender de wmctrl (este X no
-        # publica _NET_WM_PID y wmctrl no la encontraría por PID).
-        propia = geometria_tk(geometria_consola)
-        if propia:
-            try:
-                self.geometry(propia)
-            except tk.TclError:
-                pass
         if shutil.which("wmctrl") is None:
             self._pl_avisar(
-                "Original abierto. Consola al 40 %; sin wmctrl el visor "
-                "queda donde lo puso el sistema."
+                "Original abierto. Sin wmctrl no puedo acomodar las ventanas."
             )
             return
-        try:
-            salida = subprocess.run(
-                ["wmctrl", "-lp"],
-                capture_output=True,
-                text=True,
-                timeout=3,
-                check=False,
-            ).stdout
-        except (OSError, subprocess.SubprocessError) as exc:
-            self._pl_avisar(f"Original abierto. wmctrl falló: {exc}")
-            return
+        consola = self._ventana_consola()
+        if consola:
+            self._mover_ventana(consola, geometria_consola)
+        if not consola:
+            # Último recurso: Tk mueve su propia ventana (mismo resultado).
+            propia = geometria_tk(geometria_consola)
+            if propia:
+                try:
+                    self.geometry(propia)
+                except tk.TclError:
+                    pass
         visor = None
         if self._visor_sistema_pid is not None:
-            visor = ventana_por_pid(salida, self._visor_sistema_pid)
+            visor = ventana_por_pid(self._wmctrl_lp(), self._visor_sistema_pid)
         if visor is None and self.documento is not None:
-            visor = ventana_por_titulo(salida, self.documento.stem)
+            visor = ventana_por_titulo(self._wmctrl_lp(), self.documento.stem)
         if visor is None:
             self._visor_sistema_intentos += 1
-            if self._visor_sistema_intentos < 6:
+            if self._visor_sistema_intentos < 8:
                 self.after(400, self._acomodar_ventanas)
             else:
                 self._pl_avisar(
                     "Original abierto, pero no encontré su ventana para "
-                    "acomodarla al 60 %."
+                    "acomodarla al 60 %.",
+                    error=bool(self._pl_nota_visor),
                 )
             return
         self._visor_sistema_ventana = visor
@@ -3929,24 +3980,93 @@ class Verificador(tk.Tk):
         actual = self._geometria_ventana(visor)
         if actual is not None and abs(actual[2] - ancho_esperado) <= 24:
             if proporcion == 40:
-                self._pl_avisar(
+                mensaje = (
                     "Original al lado: consola 40 % a la izquierda, "
                     "visor 60 % a la derecha."
                 )
             else:
-                self._pl_avisar(
+                mensaje = (
                     f"Original al lado: consola {proporcion} % a la izquierda "
                     "(mínimo de la ventana), visor al resto."
                 )
         elif actual is not None:
-            self._pl_avisar(
+            mensaje = (
                 f"Visor abierto, pero quedó en {actual[2]} px de ancho "
                 f"(esperaba {ancho_esperado})."
             )
         else:
-            self._pl_avisar(
-                "Visor abierto; no pude comprobar cómo quedó acomodado."
-            )
+            mensaje = "Visor abierto; no pude comprobar cómo quedó acomodado."
+        if self._pl_nota_visor:
+            mensaje = f"{mensaje} {self._pl_nota_visor}"
+        self._pl_avisar(mensaje, error=bool(self._pl_nota_visor))
+
+    def _wmctrl_lp(self) -> str:
+        """Salida de ``wmctrl -lp`` (ids de ventana con PID); "" si falla."""
+        if shutil.which("wmctrl") is None:
+            return ""
+        try:
+            return subprocess.run(
+                ["wmctrl", "-lp"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    def _contenedor_propio(self) -> str | None:
+        """Ventana que administra el WM para la consola (padre de la de Tk)."""
+        if shutil.which("xwininfo") is None:
+            return None
+        try:
+            salida = subprocess.run(
+                ["xwininfo", "-id", hex(self.winfo_id()), "-all"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return ventana_contenedora(salida)
+
+    def _ventana_consola(self) -> str | None:
+        """Id X de la consola para wmctrl, buscando por PID.
+
+        Tk no publica ``_NET_WM_PID``; se lo escribimos al contenedor de la
+        ventana para que ``wmctrl -lp`` la encuentre por PID como a cualquier
+        otra aplicación.
+        """
+        pid = os.getpid()
+        propia = ventana_por_pid(self._wmctrl_lp(), pid)
+        if propia:
+            return propia
+        contenedor = self._contenedor_propio()
+        if contenedor and shutil.which("xprop"):
+            try:
+                subprocess.run(
+                    [
+                        "xprop",
+                        "-id",
+                        contenedor,
+                        "-f",
+                        "_NET_WM_PID",
+                        "32c",
+                        "-set",
+                        "_NET_WM_PID",
+                        str(pid),
+                    ],
+                    capture_output=True,
+                    timeout=3,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+            propia = ventana_por_pid(self._wmctrl_lp(), pid)
+            if propia:
+                return propia
+        return contenedor
 
     def _geometria_ventana(self, ventana: str) -> tuple[int, int, int, int] | None:
         try:
