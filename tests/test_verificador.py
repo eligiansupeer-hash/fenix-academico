@@ -2286,3 +2286,18 @@ def test_desde_verdad_lee_ids_y_pertenece_a_multiples():
     arbol = armar_arbol(tarjetas)
     assert [c["texto"] for c in arbol["nodos"][1]["citas"]] == ["Obra compartida"]
     assert arbol["nodos"][0]["citas"] == []
+
+
+def test_tio_abre_la_unidad_siguiente_en_el_mismo_bloque():
+    """El «tío» de un punto es el hermano de su unidad: abre la U2."""
+    tarjetas = [
+        nueva_tarjeta("nodo", 1, "BLOQUE I", "bloque"),
+        nueva_tarjeta("nodo", 2, "Unidad 1", "unidad", padre=1),
+        nueva_tarjeta("punto", 3, "1.1", padre=2),
+        # «tío» del punto 3: hermano de la unidad 2, colgado del bloque.
+        nueva_tarjeta("nodo", 4, "Unidad 2", "unidad", padre=1),
+    ]
+    arbol = armar_arbol(tarjetas)
+    bloque = arbol["nodos"][0]
+    assert [u["tarjeta"]["titulo"] if "titulo" in u["tarjeta"] else u["tarjeta"].get("texto")
+            for u in bloque["hijos"]] == ["Unidad 1", "Unidad 2"]

@@ -4587,6 +4587,36 @@ class Verificador(tk.Tk):
         self._pl_avisar(f"+ hermano de la tarjeta {tarjeta.get('ident')}")
         self._pl_mostrar(hermana)
 
+    def _pl_agregar_tio(self, tarjeta: dict) -> None:
+        """Hermano del padre de la tarjeta (el «tío»).
+
+        Sirve para abrir la unidad siguiente sin salir del bloque: se crea una
+        tarjeta del mismo tipo y categoría que el padre, colgada del abuelo y
+        después de todo el subárbol del padre.
+        """
+        if tarjeta.get("tipo") == "cita":
+            return
+        padre_id = tarjeta.get("padre")
+        padre = next(
+            (otra for otra in self._pl_tarjetas if otra.get("ident") == padre_id),
+            None,
+        )
+        if padre is None:
+            self._pl_avisar(
+                "La tarjeta no tiene padre: no hay tío que crear.", error=True
+            )
+            return
+        tipo = padre.get("tipo") if padre.get("tipo") in TIPOS_TARJETA else "nodo"
+        categoria = _texto_limpio(padre.get("categoria"))
+        self._pl_ident += 1
+        tio = nueva_tarjeta(
+            str(tipo), self._pl_ident, "", categoria, padre=padre.get("padre")
+        )
+        self._pl_tarjetas.insert(self._pl_fin_subarbol(padre), tio)
+        ids_nodos(self._pl_tarjetas)
+        self._pl_avisar(f"+ tío de {tarjeta.get('ident')} (hermano de {padre_id})")
+        self._pl_mostrar(tio)
+
     def _pl_texto(self, tarjeta: dict, editor: tk.Text) -> None:
         tarjeta["texto"] = editor.get("1.0", "end-1c")
         lineas = tarjeta["texto"].count("\n") + 1
@@ -4883,46 +4913,27 @@ class Verificador(tk.Tk):
                     else (lambda t=tarjeta, p=paso: self._pl_mover(t, p))
                 ),
             ).pack(side="right", padx=(6, 0))
-        # Un nodo de cualquier tipo puede contener hijos: «hijo» los crea.
+        # Relaciones en su propia fila: no compiten con el título.
         if tipo != "cita":
-            tk.Button(
-                cabecera,
-                text="hijo",
-                relief="flat",
-                bd=0,
-                bg=BG_ROW,
-                fg=MUTED,
-                activebackground=BG_HUE,
-                cursor="hand2",
-                font=("DejaVu Sans", 8),
-                command=lambda t=tarjeta: self._pl_agregar_hijo(t),
-            ).pack(side="right", padx=(6, 0))
-            # «padre» crea un nodo por encima: padre directo, abuelo, …
-            tk.Button(
-                cabecera,
-                text="padre",
-                relief="flat",
-                bd=0,
-                bg=BG_ROW,
-                fg=MUTED,
-                activebackground=BG_HUE,
-                cursor="hand2",
-                font=("DejaVu Sans", 8),
-                command=lambda t=tarjeta: self._pl_agregar_padre(t),
-            ).pack(side="right", padx=(6, 0))
-        # Hermano: misma clase, mismo tipo y mismo padre que el original.
-        tk.Button(
-            cabecera,
-            text="hermano",
-            relief="flat",
-            bd=0,
-            bg=BG_ROW,
-            fg=MUTED,
-            activebackground=BG_HUE,
-            cursor="hand2",
-            font=("DejaVu Sans", 8),
-            command=lambda t=tarjeta: self._pl_agregar_hermano(t),
-        ).pack(side="right", padx=(6, 0))
+            fila_rel = tk.Frame(frame, bg=BG_ROW)
+            fila_rel.pack(fill="x", padx=8, pady=(0, 2))
+            relaciones = [("hijo", self._pl_agregar_hijo), ("padre", self._pl_agregar_padre)]
+            if tarjeta.get("padre") is not None:
+                relaciones.append(("tío", self._pl_agregar_tio))
+            relaciones.append(("hermano", self._pl_agregar_hermano))
+            for texto, accion in relaciones:
+                tk.Button(
+                    fila_rel,
+                    text=texto,
+                    relief="flat",
+                    bd=0,
+                    bg=BG_ROW,
+                    fg=MUTED,
+                    activebackground=BG_HUE,
+                    cursor="hand2",
+                    font=("DejaVu Sans", 8),
+                    command=lambda t=tarjeta, a=accion: a(t),
+                ).pack(side="left", padx=(0, 6))
         if tipo in ("unidad", "punto", "subpunto", "nodo"):
             defecto = tipo_libre or {
                 "unidad": "unidad",
