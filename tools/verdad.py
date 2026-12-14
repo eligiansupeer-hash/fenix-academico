@@ -9,7 +9,9 @@ Uso:
 
 La plantilla vive por defecto en
 ``$FENIX_HOME/proyectos/<slug>/verdad/verdad.json`` y se compara contra
-``$FENIX_HOME/proyectos/<slug>/work/parsed.json``.
+``$FENIX_HOME/proyectos/<slug>/work/parsed.json``. ``comparar`` imprime primero
+la tabla por tipo (plantilla/parser/coinciden/faltan/sobran) y después las
+diferencias; la jerarquía va aparte porque es informativa.
 
 Códigos de salida de ``comparar``: 0 sin diferencias, 1 con diferencias,
 2 si falta la plantilla (o el ``parsed.json``). ``nuevo`` no pisa una

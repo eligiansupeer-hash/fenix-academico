@@ -1050,7 +1050,7 @@ def _comparar_grupo(
                 "el texto cambia en el mismo lugar",
             )
         )
-        return 0, []
+        return 1, [(esperados[0], obtenidos[0])]
 
     # Fusión: la entrada del parser contiene a la pareja y además a otra(s) de
     # la plantilla. Se reemplaza la pareja por una sola coincidencia y se
@@ -1581,7 +1581,8 @@ def comparar(v: dict, parsed: dict, *, informativos: bool = False) -> list[dict]
     ``parsed`` se acepta en la forma del motor: ``unidades`` con ``puntos`` y
     ``subpuntos``, más ``citas`` de nivel superior con ``alcance_nodo`` (o
     citas inline si el parser las incrusta). No modifica ninguna de las dos
-    entradas.
+    entradas. Por defecto deja afuera los avisos puramente informativos
+    (``jerarquia_distinta``); con ``informativos=True`` los incluye.
     """
     detalle = comparar_detallado(v, parsed)["diferencias"]
     if informativos:

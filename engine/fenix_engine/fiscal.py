@@ -859,7 +859,7 @@ def _jerarquia(nodos: list[dict]) -> list[dict]:
     # Un tipo que en este documento tiene hijos es contenedor; uno que nunca
     # los tiene es hoja (un punto sin hijos es normal, no está «vacío»).
     tipos_contenedores = {
-        (nodo.get("tipo") or "").lower() for nodo in nodos if nodo["hijos"]
+        nodo["tipo_norm"] for nodo in nodos if nodo["hijos"]
     }
     for nodo in nodos:
         # Un punto no contiene unidades: la jerarquía está invertida.
@@ -881,8 +881,8 @@ def _jerarquia(nodos: list[dict]) -> list[dict]:
                     )
                     break
         # Contenedor sin hijos y sin citas: ahí sí es un hueco.
-        tipo_nodo = (nodo.get("tipo") or "").lower()
-        es_hoja = tipo_nodo.startswith(("punto", "subpunto", "item", "ítem"))
+        tipo_nodo = nodo["tipo_norm"]
+        es_hoja = tipo_nodo.startswith(("punto", "subpunto", "item"))
         if (
             not nodo["hijos"]
             and not nodo["citas"]
@@ -1095,7 +1095,17 @@ def revisar(
     hallazgos.extend(_metadatos(verdad, normalizadas))
     hallazgos.extend(_categorias_distintas(citas))
 
-    hallazgos.sort(
+    # Un mismo grupo no se informa dos veces aunque lo alcancen dos reglas con
+    # el mismo texto (por ejemplo, una cita idéntica repetida y su categoría).
+    vistos: set[str] = set()
+    unicos: list[dict] = []
+    for hallazgo in hallazgos:
+        clave = clave_hallazgo(hallazgo)
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+        unicos.append(hallazgo)
+    unicos.sort(
         key=lambda hallazgo: (
             ORDEN_SEVERIDAD.get(hallazgo["severidad"], 9),
             hallazgo["codigo"],
@@ -1103,7 +1113,7 @@ def revisar(
             hallazgo["ids"],
         )
     )
-    return hallazgos
+    return unicos
 
 
 def clave_hallazgo(hallazgo: dict) -> str:
