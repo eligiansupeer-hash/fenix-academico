@@ -1184,29 +1184,40 @@ def debe_scrollear_canvas(clase: str) -> bool:
     return clase not in CLASES_CON_SCROLL_PROPIO
 
 
+# Margen superior (fracción del alto visible) donde se deja la tarjeta nueva:
+# así se ve también la tarjeta anterior, que sirve de referencia.
+MARGEN_SCROLL_NUEVA = 0.12
+
+
 def fraccion_scroll_para(
     alto_total: int,
     alto_canvas: int,
     y: int,
     alto: int,
     actual: float = 0.0,
+    margen: float = 0.0,
 ) -> float:
     """Fracción de ``yview_moveto`` que deja la tarjeta ``[y, y+alto)`` a la vista.
 
     ``actual`` es la posición previa del canvas (``yview()[0]``): si la tarjeta
     ya se ve, se conserva el scroll; si quedó fuera, se mueve lo justo para
-    mostrarla. Tk mapea la fracción al borde superior del área visible, así que
-    el máximo útil es ``(alto_total - alto_canvas) / alto_total``.
+    mostrarla. Con ``margen`` (0..1) la tarjeta queda a esa fracción del borde
+    superior del área visible, que es lo que se usa al crear: así se ven la
+    tarjeta nueva y la anterior. Tk mapea la fracción al borde superior del área
+    visible, así que el máximo útil es ``(alto_total - alto_canvas) / alto_total``.
     """
     total = float(max(1, alto_total))
     visible = float(max(1, min(alto_canvas, total)))
-    tope = float(max(0, y))
-    arriba = min(max(actual, 0.0), 1.0) * total
-    if tope < arriba:
-        arriba = tope
-    elif tope + alto > arriba + visible:
-        arriba = tope + alto - visible
     maximo = max(0.0, total - visible)
+    if margen > 0:
+        arriba = float(max(0, y)) - margen * visible
+    else:
+        arriba = min(max(actual, 0.0), 1.0) * total
+        tope = float(max(0, y))
+        if tope < arriba:
+            arriba = tope
+        elif tope + alto > arriba + visible:
+            arriba = tope + alto - visible
     return min(max(arriba / total, 0.0), maximo / total)
 
 
@@ -1216,16 +1227,17 @@ def scroll_tras_redibujar(
     alto_canvas: int,
     y: int | None = None,
     alto: int = 0,
+    margen: float = 0.0,
 ) -> float:
     """Scroll después de redibujar: la posición previa, ajustada si hace falta.
 
     Sin tarjeta nueva devuelve la fracción previa (el redibujado no salta al
-    tope). Con tarjeta nueva, la deja visible sin mover el resto más de lo
-    necesario.
+    tope). Con tarjeta nueva, la deja visible: con ``margen`` cerca del borde
+    superior, si no lo justo para mostrarla.
     """
     if y is None:
         return min(max(previo, 0.0), 1.0)
-    return fraccion_scroll_para(alto_total, alto_canvas, y, alto, previo)
+    return fraccion_scroll_para(alto_total, alto_canvas, y, alto, previo, margen)
 
 
 def indice_busqueda_flexible(texto: str) -> tuple[str, list[int], set[int]]:
@@ -3344,6 +3356,7 @@ class Verificador(tk.Tk):
         # Plantilla humana del documento.
         self._pl_tarjetas: list[dict] = []
         self._pl_ident = 0
+        self._pl_activa: int | None = None
         self._pl_canvas: tk.Canvas | None = None
         self._pl_frames: dict[int, dict] = {}
         self._pl_items: list[int] = []
@@ -4424,6 +4437,7 @@ class Verificador(tk.Tk):
         """Al cambiar de documento la plantilla es otra: no se arrastra la previa."""
         self._pl_tarjetas = []
         self._pl_ident = 0
+        self._pl_activa = None
         self._pl_listo = False
         for widget in self._pl_metadatos.values():
             try:
@@ -4470,30 +4484,71 @@ class Verificador(tk.Tk):
         self._pl_ident += 1
         categoria = ""
         padre: int | str | None = None
+        refs: list[str] = []
         if tipo == "unidad":
             categoria = self.var_pl_formato.get() or TIPOS_UNIDAD[0]
         elif tipo == "cita":
-            # La bibliografía llega al final del documento: nace en la
-            # bibliografía general y la usuaria la asigna con «Pertenece a».
+            # La cita nace ya ubicada: pertenece a la tarjeta activa (un nodo o
+            # la misma pertenencia de la cita activa). Sin activa, general.
             categoria = CATEGORIAS_CITA[0]
-            padre = PADRE_GENERAL
+            refs = self._pl_pertenencia_activa()
         elif tipo == "punto":
             padre = _ultimo_por_tipo(self._pl_tarjetas, ("unidad",))
         elif tipo == "subpunto":
             padre = _ultimo_por_tipo(self._pl_tarjetas, ("punto",))
         tarjeta = nueva_tarjeta(tipo, self._pl_ident, "", categoria, padre=padre)
         if tipo == "cita":
-            tarjeta["pertenece_a"] = []
+            asignar_pertenece(self._pl_tarjetas, tarjeta, refs)
         self._pl_tarjetas.append(tarjeta)
         if tipo != "cita":
             ids_nodos(self._pl_tarjetas)
         if tipo == "cita":
-            self._pl_avisar(
-                "+ cita en bibliografía general · elegí «Pertenece a» para su nodo"
+            resumen = resumen_etiquetas(
+                dict(rutas_por_id(self._pl_tarjetas)), refs
             )
+            self._pl_avisar(f"+ cita en {resumen} (ya ubicada)")
         else:
             self._pl_avisar(f"+ {tipo} · {destino}" if destino != "raiz" else f"+ {tipo}")
         self._pl_mostrar(tarjeta)
+
+    def _pl_activa_tarjeta(self) -> dict | None:
+        """Tarjeta marcada como activa (la última en la que se hizo clic)."""
+        ident = self.__dict__.get("_pl_activa")
+        if ident is None:
+            return None
+        for tarjeta in self._pl_tarjetas:
+            if tarjeta.get("ident") == ident:
+                return tarjeta
+        return None
+
+    def _pl_pertenencia_activa(self) -> list[str]:
+        """Referencias que hereda una cita nueva de la tarjeta activa.
+
+        Nodo activo: ese nodo. Cita activa: la misma pertenencia que la cita,
+        así se cargan varias citas seguidas de la misma unidad sin elegir nada.
+        """
+        activa = self._pl_activa_tarjeta()
+        if activa is None:
+            return []
+        if activa.get("tipo") == "cita":
+            return referencias_cita(activa)
+        mapa = ids_nodos(self._pl_tarjetas)
+        ident = _ident(activa)
+        return [mapa[ident]] if ident in mapa else []
+
+    def _pl_marcar_activa(self, tarjeta: dict) -> None:
+        """Marca la tarjeta como activa y resalta su borde, sin redibujar."""
+        ident = tarjeta.get("ident")
+        if self.__dict__.get("_pl_activa") == ident:
+            return
+        self._pl_activa = ident
+        for actual, datos in self._pl_frames.items():
+            try:
+                datos["frame"].configure(
+                    highlightbackground=ACCENT if actual == ident else BORDER,
+                )
+            except tk.TclError:
+                pass
 
     def _pl_descendientes(self, ident: object) -> set[int]:
         """Idents de la tarjeta y todo lo que cuelga de ella (citas incluidas)."""
@@ -4781,6 +4836,8 @@ class Verificador(tk.Tk):
         self._pl_tarjetas = [
             actual for actual in self._pl_tarjetas if actual.get("ident") not in ids
         ]
+        if self.__dict__.get("_pl_activa") in ids:
+            self._pl_activa = None
         detalle = f" y {borradas - 1} que colgaban" if borradas > 1 else ""
         self._pl_avisar(f"borrada la tarjeta {tarjeta.get('ident')}{detalle}")
         self._pl_redibujar()
@@ -4836,9 +4893,27 @@ class Verificador(tk.Tk):
         self._pl_contar()
         self._pl_reubicar()
         self._pl_restaurar_scroll(scroll_previo, enfocar)
+        if enfocar is None:
+            # Sin tarjeta nueva (mover, borrar): el foco vuelve a la activa.
+            self._pl_enfocar_activa()
+
+    def _pl_enfocar_activa(self) -> None:
+        """Devuelve el foco al editor de la tarjeta activa tras redibujar."""
+        ident = self.__dict__.get("_pl_activa")
+        datos = self._pl_frames.get(ident) if ident is not None else None
+        if datos is None:
+            return
+        try:
+            datos["editor"].focus_set()
+        except tk.TclError:
+            pass
 
     def _pl_mostrar(self, tarjeta: dict) -> None:
-        """Redibuja dejando la tarjeta nueva a la vista, sin perder el scroll."""
+        """Redibuja dejando la tarjeta nueva a la vista, sin perder el scroll.
+
+        La tarjeta mostrada queda activa: la próxima «B» hereda su pertenencia.
+        """
+        self._pl_activa = tarjeta.get("ident")
         self._pl_redibujar(tarjeta)
         datos = self._pl_frames.get(tarjeta.get("ident"))
         if datos is not None:
@@ -4860,6 +4935,7 @@ class Verificador(tk.Tk):
             canvas.winfo_height(),
             datos.get("y") if datos else None,
             datos.get("alto", 0) if datos else 0,
+            MARGEN_SCROLL_NUEVA if datos else 0.0,
         )
         try:
             canvas.yview_moveto(fraccion)
@@ -4875,12 +4951,18 @@ class Verificador(tk.Tk):
         rutas: list[tuple[int, str]] | None = None,
         etiquetas_id: dict[str, str] | None = None,
     ) -> None:
+        ident = tarjeta.get("ident")
+        activa = ident == self.__dict__.get("_pl_activa")
+        # Borde de 2 px siempre: el color marca la activa sin cambiar el tamaño
+        # de la tarjeta ni provocar saltos al hacer clic.
         frame = tk.Frame(
-            canvas, bg=BG_ROW, highlightthickness=1, highlightbackground=BORDER
+            canvas,
+            bg=BG_ROW,
+            highlightthickness=2,
+            highlightbackground=ACCENT if activa else BORDER,
         )
         cabecera = tk.Frame(frame, bg=BG_ROW)
         cabecera.pack(fill="x", padx=8, pady=(6, 2))
-        ident = tarjeta.get("ident")
         tipo = tarjeta.get("tipo")
         titulo = f"{orden} · {tipo}"
         tipo_libre = _texto_limpio(tarjeta.get("categoria"))
@@ -4893,14 +4975,21 @@ class Verificador(tk.Tk):
             if marcas > 1:
                 # La cita se dibuja bajo el primer nodo y avisa cuántos más.
                 titulo += f"  +{marcas - 1}"
-        tk.Label(
+        etiqueta = tk.Label(
             cabecera,
             text=titulo,
             bg=BG_ROW,
             fg="#a34a4a" if ident in sin_ubicar else MUTED,
             anchor="w",
             font=("DejaVu Sans", 9, "bold"),
-        ).pack(side="left")
+        )
+        etiqueta.pack(side="left")
+        # Un clic en la tarjeta (borde, título o encabezado) la vuelve activa:
+        # es la que usa «B» para ubicar la cita nueva.
+        for widget in (frame, cabecera, etiqueta):
+            widget.bind(
+                "<Button-1>", lambda _e, t=tarjeta: self._pl_marcar_activa(t)
+            )
         for texto, paso in (("borrar", 0), ("↓", 1), ("↑", -1)):
             tk.Button(
                 cabecera,
@@ -4919,26 +5008,32 @@ class Verificador(tk.Tk):
                 ),
             ).pack(side="right", padx=(6, 0))
         # Relaciones en su propia fila: no compiten con el título.
-        if tipo != "cita":
-            fila_rel = tk.Frame(frame, bg=BG_ROW)
-            fila_rel.pack(fill="x", padx=8, pady=(0, 2))
-            relaciones = [("hijo", self._pl_agregar_hijo), ("padre", self._pl_agregar_padre)]
+        fila_rel = tk.Frame(frame, bg=BG_ROW)
+        fila_rel.pack(fill="x", padx=8, pady=(0, 2))
+        if tipo == "cita":
+            # La «prima»: otra cita de la misma unidad, con categoría editable.
+            relaciones = [("hermano", self._pl_agregar_hermano)]
+        else:
+            relaciones = [
+                ("hijo", self._pl_agregar_hijo),
+                ("padre", self._pl_agregar_padre),
+            ]
             if tarjeta.get("padre") is not None:
                 relaciones.append(("tío", self._pl_agregar_tio))
             relaciones.append(("hermano", self._pl_agregar_hermano))
-            for texto, accion in relaciones:
-                tk.Button(
-                    fila_rel,
-                    text=texto,
-                    relief="flat",
-                    bd=0,
-                    bg=BG_ROW,
-                    fg=MUTED,
-                    activebackground=BG_HUE,
-                    cursor="hand2",
-                    font=("DejaVu Sans", 8),
-                    command=lambda t=tarjeta, a=accion: a(t),
-                ).pack(side="left", padx=(0, 6))
+        for texto, accion in relaciones:
+            tk.Button(
+                fila_rel,
+                text=texto,
+                relief="flat",
+                bd=0,
+                bg=BG_ROW,
+                fg=MUTED,
+                activebackground=BG_HUE,
+                cursor="hand2",
+                font=("DejaVu Sans", 8),
+                command=lambda t=tarjeta, a=accion: a(t),
+            ).pack(side="left", padx=(0, 6))
         if tipo in ("unidad", "punto", "subpunto", "nodo"):
             defecto = tipo_libre or {
                 "unidad": "unidad",
@@ -5059,6 +5154,12 @@ class Verificador(tk.Tk):
             "<KeyRelease>", lambda _e, t=tarjeta, w=editor: self._pl_texto(t, w)
         )
         editor.bind(
+            "<Button-1>", lambda _e, t=tarjeta: self._pl_marcar_activa(t)
+        )
+        editor.bind(
+            "<FocusIn>", lambda _e, t=tarjeta: self._pl_marcar_activa(t)
+        )
+        editor.bind(
             "<<Paste>>",
             lambda _e, t=tarjeta, w=editor: self.after(10, lambda: self._pl_texto(t, w)),
         )
@@ -5081,7 +5182,7 @@ class Verificador(tk.Tk):
         y = 0
         # Se recorre el orden del último redibujado: coincide con los frames
         # vivos y no vuelve a armar el árbol en cada <Configure>.
-        for ident in getattr(self, "_pl_orden", []):
+        for ident in self.__dict__.get("_pl_orden", []):
             datos = self._pl_frames.get(ident)
             if datos is None:
                 continue
@@ -5244,6 +5345,7 @@ class Verificador(tk.Tk):
         tarjetas, metadatos, formato = tarjetas_desde_verdad(datos)
         self._pl_tarjetas = tarjetas
         self._pl_ident = max((tarjeta["ident"] for tarjeta in tarjetas), default=0)
+        self._pl_activa = None
         for clave, widget in self._pl_metadatos.items():
             widget.delete("1.0", "end")
             valor = metadatos.get(clave) or ""

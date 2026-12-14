@@ -11,6 +11,7 @@ from verificador import (  # noqa: E402
     ACTIVA_BG,
     COINCIDENCIA_BG,
     HISTORIAL_BG,
+    MARGEN_SCROLL_NUEVA,
     MAX_HISTORIAL,
     PADRE_GENERAL,
     PADRE_RAIZ,
@@ -2124,9 +2125,10 @@ def test_redibujar_restaura_el_scroll_y_muestra_la_tarjeta_nueva():
     app._pl_restaurar_scroll(0.42)
     assert app._pl_canvas.movimientos == [0.42]
 
-    # Con la tarjeta nueva abajo: queda a la vista.
+    # Con la tarjeta nueva abajo: queda cerca del borde superior (12 % del
+    # alto visible). Acá se acota al máximo posible porque está al final.
     app._pl_restaurar_scroll(0.42, {"ident": 2})
-    assert app._pl_canvas.movimientos[-1] == round(660 / 1000, 6)
+    assert app._pl_canvas.movimientos[-1] == 0.7
     assert app._pl_canvas.movimientos[-1] > 0.42
 
 
@@ -2349,3 +2351,164 @@ def test_round_trip_completo_conserva_tipos_jerarquia_citas_y_metadatos():
     )
     cita = next(t for t in recargadas if t["tipo"] == "cita")
     assert cita["pertenece_a"] == [id_unidad, id_punto]
+
+
+# ------------------------- cita pegada al nodo activo y scroll arriba
+def _app_activa(tarjetas: list[dict]) -> Verificador:
+    """App de plantilla donde `_pl_mostrar` imita el foco real (marca activa)."""
+    app = _app_plantilla(tarjetas)
+    mostradas: list[dict] = []
+
+    def mostrar(tarjeta: dict) -> None:
+        app._pl_activa = tarjeta.get("ident")
+        mostradas.append(tarjeta)
+
+    app._pl_mostrar = mostrar
+    app.mostradas = mostradas
+    return app
+
+
+def test_clic_marca_activa_y_b_crea_la_cita_en_ese_nodo():
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("unidad", 2, "Unidad II", "unidad"),
+    ]
+    app = _app_activa(tarjetas)
+    # Un clic en la tarjeta la deja activa (es lo que hacen los bindings de Tk).
+    app._pl_marcar_activa(tarjetas[1])
+    assert app._pl_activa == 2
+
+    app._pl_agregar("cita")
+    cita = app._pl_tarjetas[-1]
+    mapa = ids_nodos(app._pl_tarjetas)
+    assert cita["pertenece_a"] == [mapa[2]]
+    assert cita["padre"] == 2
+    # Ya está ubicada en el primer dibujo: no hay que abrir «Pertenece a».
+    arbol = armar_arbol(app._pl_tarjetas)
+    assert [c["ident"] for c in arbol["nodos"][1]["citas"]] == [cita["ident"]]
+    assert app.mostradas == [cita]
+    assert app._pl_activa == cita["ident"]
+
+
+def test_b_con_cita_activa_hereda_su_pertenencia():
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("unidad", 2, "Unidad II", "unidad"),
+        nueva_tarjeta("cita", 3, "Obra compartida", "obligatoria", padre=1),
+    ]
+    mapa = ids_nodos(tarjetas)
+    asignar_pertenece(tarjetas, tarjetas[2], [mapa[1], mapa[2]])
+    app = _app_activa(tarjetas)
+    app._pl_marcar_activa(tarjetas[2])
+
+    app._pl_agregar("cita")
+    primera = app._pl_tarjetas[-1]
+    assert primera["pertenece_a"] == [mapa[1], mapa[2]]
+    assert primera["padre"] == 1
+    # La cita nueva quedó activa: la siguiente «B» hereda lo mismo, así se
+    # cargan varias citas de la misma unidad sin elegir pertenencia.
+    app._pl_agregar("cita")
+    segunda = app._pl_tarjetas[-1]
+    assert segunda["pertenece_a"] == [mapa[1], mapa[2]]
+    arbol = armar_arbol(app._pl_tarjetas)
+    assert [c["ident"] for c in arbol["nodos"][0]["citas"]] == [
+        3,
+        primera["ident"],
+        segunda["ident"],
+    ]
+
+
+def test_b_sin_activa_va_a_bibliografia_general():
+    app = _app_activa([nueva_tarjeta("unidad", 1, "Unidad I", "unidad")])
+    app._pl_agregar("cita")
+    cita = app._pl_tarjetas[-1]
+    assert cita["pertenece_a"] == []
+    assert cita["padre"] == PADRE_GENERAL
+    arbol = armar_arbol(app._pl_tarjetas)
+    assert [c["ident"] for c in arbol["citas_generales"]] == [cita["ident"]]
+
+
+def test_hermano_de_cita_copia_pertenencia_y_categoria():
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("unidad", 2, "Unidad II", "unidad"),
+        nueva_tarjeta("cita", 3, "Obra compartida", "específica", padre=1),
+    ]
+    mapa = ids_nodos(tarjetas)
+    refs = [mapa[1], mapa[2]]
+    asignar_pertenece(tarjetas, tarjetas[2], refs)
+    app = _app_activa(tarjetas)
+
+    app._pl_agregar_hermano(tarjetas[2])
+    hermana = app._pl_tarjetas[3]
+    assert (hermana["tipo"], hermana["categoria"]) == ("cita", "específica")
+    assert hermana["pertenece_a"] == refs
+    assert hermana["padre"] == 1
+
+
+def test_cambio_de_categoria_conserva_la_pertenencia():
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("unidad", 2, "Unidad II", "unidad"),
+        nueva_tarjeta("cita", 3, "Obra compartida", "obligatoria", padre=1),
+    ]
+    mapa = ids_nodos(tarjetas)
+    refs = [mapa[1], mapa[2]]
+    asignar_pertenece(tarjetas, tarjetas[2], refs)
+    app = _app_activa(tarjetas)
+    # La «prima»: misma unidad, otra categoría, sin tocar la pertenencia.
+    app._pl_categoria(tarjetas[2], "ampliatoria")
+    assert tarjetas[2]["categoria"] == "ampliatoria"
+    assert tarjetas[2]["pertenece_a"] == refs
+    assert tarjetas[2]["padre"] == 1
+
+
+def test_scroll_deja_la_tarjeta_nueva_cerca_del_borde_superior():
+    # 1000 px de alto total, 200 visibles: la tarjeta en y=800 queda a 24 px
+    # del borde superior (12 % de 200), no al fondo.
+    fraccion = fraccion_scroll_para(1000, 200, 800, 50, 0.9, MARGEN_SCROLL_NUEVA)
+    assert round(fraccion, 6) == 0.776
+    assert round(fraccion * 1000) == 776
+    assert (
+        scroll_tras_redibujar(0.9, 1000, 200, 800, 50, MARGEN_SCROLL_NUEVA)
+        == fraccion
+    )
+    # Al final del documento la fracción se acota al máximo posible.
+    assert (
+        round(fraccion_scroll_para(1000, 200, 950, 50, 0.0, MARGEN_SCROLL_NUEVA), 6)
+        == 0.8
+    )
+
+
+def test_round_trip_de_citas_creadas_con_b_sigue_intacto():
+    tarjetas = [
+        nueva_tarjeta("nodo", 1, "BLOQUE I", "bloque"),
+        nueva_tarjeta("nodo", 2, "Unidad 1", "unidad", padre=1),
+        nueva_tarjeta("nodo", 3, "Unidad 2", "unidad", padre=1),
+    ]
+    app = _app_activa(tarjetas)
+    app._pl_marcar_activa(tarjetas[1])
+    app._pl_agregar("cita")
+    app._pl_agregar("cita")
+    primera, segunda = [t for t in app._pl_tarjetas if t["tipo"] == "cita"]
+    primera["texto"] = "Obra A"
+    segunda["texto"] = "Obra B"
+    mapa = ids_nodos(app._pl_tarjetas)
+
+    verdad = construir_verdad(app._pl_tarjetas, documento="p.pdf", proyecto="p")
+    bloque = verdad["nodos"][0]
+    assert bloque["id"] == mapa[1]
+    assert [n["id"] for n in bloque["hijos"]] == [mapa[2], mapa[3]]
+    assert [c["texto"] for c in bloque["hijos"][0]["citas"]] == ["Obra A", "Obra B"]
+    assert [c["pertenece_a"] for c in bloque["hijos"][0]["citas"]] == [
+        [mapa[2]],
+        [mapa[2]],
+    ]
+
+    vueltas, _, _ = tarjetas_desde_verdad(verdad)
+    citas = [t for t in vueltas if t["tipo"] == "cita"]
+    assert [c["texto"] for c in citas] == ["Obra A", "Obra B"]
+    assert [c["pertenece_a"] for c in citas] == [[mapa[2]], [mapa[2]]]
+    arbol = armar_arbol(vueltas)
+    unidad = arbol["nodos"][0]["hijos"][0]
+    assert [c["texto"] for c in unidad["citas"]] == ["Obra A", "Obra B"]
