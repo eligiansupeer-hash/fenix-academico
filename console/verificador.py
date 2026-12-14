@@ -4043,6 +4043,8 @@ class Verificador(tk.Tk):
         self.after(90000, self._pl_autoguardar_periodico)
         self.bind_all("<Control-s>", self._atajo_guardar)
         self.bind_all("<Control-S>", self._atajo_guardar)
+        self.bind_all("<Control-Right>", lambda _e: self._atajo_programa(1))
+        self.bind_all("<Control-Left>", lambda _e: self._atajo_programa(-1))
 
     def _panel_izquierdo(self, paned: ttk.Panedwindow) -> None:
         caja = ttk.Frame(paned)
@@ -7469,6 +7471,16 @@ class Verificador(tk.Tk):
         else:
             self.var_doc.set(f"{self.documento.name}  ·  proyecto {self.proyecto}")
         self._refrescar_programas()
+
+    def _atajo_programa(self, paso: int) -> str:
+        """Ctrl+→ / Ctrl+← cambia de programa sin abrir archivos a mano."""
+        if not self.documentos:
+            return "break"
+        destino = self.indice_documento + paso
+        destino = max(0, min(destino, len(self.documentos) - 1))
+        if destino != self.indice_documento:
+            self._ir_a_indice(destino)
+        return "break"
 
     def _atajo_guardar(self, _evento: object | None = None) -> str:
         """Ctrl+S guarda lo que corresponda al modo activo."""
