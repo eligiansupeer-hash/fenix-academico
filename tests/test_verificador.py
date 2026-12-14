@@ -12,6 +12,8 @@ from verificador import (  # noqa: E402
     COINCIDENCIA_BG,
     HISTORIAL_BG,
     MAX_HISTORIAL,
+    PADRE_GENERAL,
+    PADRE_RAIZ,
     PARSER_VERSION,
     HistorialMarcas,
     Verificador,
@@ -40,9 +42,11 @@ from verificador import (  # noqa: E402
     estado_verificacion,
     etiqueta_encabezado,
     etiqueta_pagina,
+    etiqueta_pertenece,
     filas_auditoria,
     firma_texto,
     formatear_pertenece_a,
+    fraccion_scroll_para,
     fuente_visual,
     fusionar_entrada,
     geometria_en_listado,
@@ -56,6 +60,7 @@ from verificador import (  # noqa: E402
     metadatos_para_panel,
     migrar_registro,
     modulos_engine,
+    mover_tarjeta,
     nombre_titulo_coinciden,
     nomenclatura_clave,
     normalizar_busqueda,
@@ -63,6 +68,8 @@ from verificador import (  # noqa: E402
     normalizar_panel,
     normalizar_pertenece_a,
     nueva_tarjeta,
+    opciones_pertenece,
+    orden_visible,
     pagina_en,
     pagina_reutilizable,
     parece_regex,
@@ -78,10 +85,14 @@ from verificador import (  # noqa: E402
     ruta_pagina_png,
     ruta_pdf_convertido,
     ruta_verdad,
+    rutas_nodos,
+    scroll_tras_redibujar,
     tarjetas_desde_verdad,
     texto_busqueda_encabezado,
     texto_diferencia,
     texto_resumen_auditoria,
+    tipo_efectivo,
+    tipo_hijo_sugerido,
     tipo_por_etiqueta,
     titulo_metadatos,
     validar_tarjetas,
@@ -1816,3 +1827,311 @@ def test_dos_puntos_tras_unidad_creada_como_nodo_quedan_dentro():
     assert [p["tarjeta"]["ident"] for p in unidad["hijos"]] == [3, 4]
     assert arbol["sin_ubicar"] == []
     assert profundidad_tarjetas(arbol)[4] == 2
+
+
+# ----------------------------------------- «Pertenece a», hermano y herencia
+def test_arbol_cita_puede_colgar_de_un_nodo_posterior():
+    """La bibliografía llega al final: el padre puede estar más abajo."""
+    tarjetas = [
+        nueva_tarjeta("cita", 1, "Carballeda, A. (2002).", "específica", padre=2),
+        nueva_tarjeta("unidad", 2, "Unidad I", "unidad"),
+        nueva_tarjeta("punto", 3, "1.1 Concepto", "punto", padre=2),
+    ]
+    arbol = armar_arbol(tarjetas)
+    assert arbol["citas_generales"] == []
+    unidad = arbol["nodos"][0]
+    assert [c["texto"] for c in unidad["citas"]] == ["Carballeda, A. (2002)."]
+    # La cita se ve un escalón debajo de la unidad aunque esté primera.
+    assert profundidad_tarjetas(arbol)[1] == 1
+    assert [t["ident"] for t in orden_visible(tarjetas)] == [2, 1, 3]
+
+
+def test_arbol_cita_sin_padre_elegido_va_a_general():
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("punto", 2, "1.1 Punto", "punto", padre=1),
+        nueva_tarjeta("cita", 3, "Obra general", "general", padre=PADRE_GENERAL),
+    ]
+    arbol = armar_arbol(tarjetas)
+    assert [c["ident"] for c in arbol["citas_generales"]] == [3]
+    assert arbol["nodos"][0]["hijos"][0]["citas"] == []
+
+    # El botón «+ cita» también la deja en la bibliografía general: la usuaria
+    # la asigna después con «Pertenece a».
+    app = _app_plantilla([nueva_tarjeta("unidad", 1, "Unidad I", "unidad")])
+    mostradas: list[dict] = []
+    app._pl_mostrar = mostradas.append
+    app._pl_agregar("cita")
+    nueva = app._pl_tarjetas[-1]
+    assert nueva["padre"] == PADRE_GENERAL
+    assert armar_arbol(app._pl_tarjetas)["citas_generales"] == [nueva]
+    assert mostradas == [nueva]
+
+
+def test_arbol_separa_citas_de_la_raiz_de_la_bibliografia_general():
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("cita", 2, "De todo el documento", "general", padre=PADRE_RAIZ),
+        nueva_tarjeta("cita", 3, "Bibliografía general", "general", padre=PADRE_GENERAL),
+        nueva_tarjeta("cita", 4, "Huérfana", "general", padre=99),
+    ]
+    arbol = armar_arbol(tarjetas)
+    assert [c["ident"] for c in arbol["citas_raiz"]] == [2]
+    assert [c["ident"] for c in arbol["citas_generales"]] == [3, 4]
+    # Al guardar, las dos clases son bibliografía del documento (esquema v2).
+    verdad = construir_verdad(tarjetas, documento="p.pdf", proyecto="p")
+    assert [c["texto"] for c in verdad["citas_generales"]] == [
+        "De todo el documento",
+        "Bibliografía general",
+        "Huérfana",
+    ]
+
+
+def test_arbol_ciclo_de_padres_no_cuelga_de_la_raiz():
+    tarjetas = [
+        nueva_tarjeta("nodo", 1, "A", "bloque", padre=2),
+        nueva_tarjeta("nodo", 2, "B", "bloque", padre=1),
+        nueva_tarjeta("unidad", 3, "Unidad I", "unidad"),
+    ]
+    arbol = armar_arbol(tarjetas)
+    assert [n["tarjeta"]["ident"] for n in arbol["nodos"]] == [3]
+    assert [t["ident"] for t in arbol["sin_ubicar"]] == [1, 2]
+    assert [t["ident"] for t in orden_visible(tarjetas)] == [3, 1, 2]
+
+
+def test_hermano_crea_mismo_tipo_y_mismo_padre():
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("punto", 2, "1.1 Punto", "punto", padre=1),
+        nueva_tarjeta("subpunto", 3, "1.1.1 Sub", "subpunto", padre=2),
+    ]
+    app = _app_plantilla(tarjetas)
+    mostradas: list[dict] = []
+    app._pl_mostrar = mostradas.append
+    app._pl_agregar_hermano(tarjetas[1])
+    hermana = app._pl_tarjetas[3]
+    assert (hermana["tipo"], hermana["categoria"], hermana["padre"]) == ("punto", "punto", 1)
+    # Entra justo después del subárbol del original, no entre él y su hijo.
+    assert [t["ident"] for t in app._pl_tarjetas] == [1, 2, 3, 4]
+    arbol = armar_arbol(app._pl_tarjetas)
+    assert [h["tarjeta"]["ident"] for h in arbol["nodos"][0]["hijos"]] == [2, 4]
+    assert mostradas == [hermana]
+
+
+def test_hermano_de_cita_hereda_la_categoria_de_cita():
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("punto", 2, "1.1 Punto", "punto", padre=1),
+        nueva_tarjeta("cita", 3, "Obra específica", "específica", padre=2),
+    ]
+    app = _app_plantilla(tarjetas)
+    app._pl_mostrar = lambda _tarjeta: None
+    app._pl_agregar_hermano(tarjetas[2])
+    hermana = app._pl_tarjetas[3]
+    assert (hermana["tipo"], hermana["categoria"], hermana["padre"]) == (
+        "cita",
+        "específica",
+        2,
+    )
+    arbol = armar_arbol(app._pl_tarjetas)
+    assert [c["ident"] for c in arbol["nodos"][0]["hijos"][0]["citas"]] == [3, 4]
+
+
+def test_dentro_hereda_el_tipo_del_padre_y_sigue_siendo_editable():
+    assert tipo_hijo_sugerido("unidad") == "punto"
+    assert tipo_hijo_sugerido("punto") == "subpunto"
+    assert tipo_hijo_sugerido("subpunto") == "subpunto"
+    assert tipo_hijo_sugerido("bloque temático") == "unidad"
+    assert tipo_hijo_sugerido("tipo inventado") == "punto"
+
+    app = _app_plantilla([nueva_tarjeta("unidad", 1, "Unidad I", "unidad")])
+    app._pl_mostrar = lambda _tarjeta: None
+    app._pl_agregar_dentro(app._pl_tarjetas[0])
+    hijo = app._pl_tarjetas[1]
+    assert (hijo["tipo"], hijo["categoria"], hijo["padre"]) == ("nodo", "punto", 1)
+    # El tipo quedó en la tarjeta: el combobox editable puede cambiarlo.
+    app._pl_categoria(hijo, "eje")
+    assert tipo_efectivo(hijo) == "eje"
+
+
+def test_mover_una_tarjeta_conserva_su_subarbol():
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("punto", 2, "1.1 Punto", "punto", padre=1),
+        nueva_tarjeta("subpunto", 3, "1.1.1 Sub", "subpunto", padre=2),
+        nueva_tarjeta("punto", 4, "1.2 Punto", "punto", padre=1),
+    ]
+    nuevo = mover_tarjeta(tarjetas, 2, 1)
+    assert [t["ident"] for t in nuevo] == [1, 4, 2, 3]
+    arbol = armar_arbol(nuevo)
+    unidad = arbol["nodos"][0]
+    assert [h["tarjeta"]["ident"] for h in unidad["hijos"]] == [4, 2]
+    # El subpunto viajó con su punto: no queda huérfano ni adelante.
+    assert unidad["hijos"][1]["hijos"][0]["tarjeta"]["ident"] == 3
+    assert [t["ident"] for t in orden_visible(nuevo)] == [1, 4, 2, 3]
+
+    app = _app_plantilla(list(tarjetas))
+    mostradas: list[dict] = []
+    app._pl_mostrar = mostradas.append
+    app._pl_mover(tarjetas[1], 1)
+    assert [t["ident"] for t in app._pl_tarjetas] == [1, 4, 2, 3]
+    assert mostradas == [tarjetas[1]]
+
+
+def test_ruta_del_desplegable_distingue_niveles():
+    tarjetas = [
+        nueva_tarjeta("nodo", 1, "BLOQUE I", "bloque"),
+        nueva_tarjeta("nodo", 2, "Unidad 1", "unidad", padre=1),
+        nueva_tarjeta("nodo", 3, "Punto 1", "punto", padre=2),
+        nueva_tarjeta("nodo", 4, "Punto 2", "punto", padre=2),
+    ]
+    opciones = dict(rutas_nodos(tarjetas))
+    assert opciones[1] == "B1 — BLOQUE I"
+    assert opciones[2] == "B1 · U1 — Unidad 1"
+    assert opciones[3] == "B1 · U1 · P1 — Punto 1"
+    assert opciones[4] == "B1 · U1 · P2 — Punto 2"
+    assert len(set(opciones.values())) == 4
+
+
+def test_opciones_pertenece_ofrecen_raiz_y_bibliografia_general():
+    tarjetas = [nueva_tarjeta("unidad", 1, "Unidad I", "unidad")]
+    opciones = opciones_pertenece(tarjetas)
+    assert [etiqueta for _valor, etiqueta in opciones][:2] == [
+        "raíz",
+        "bibliografía general",
+    ]
+    assert opciones[2] == (1, "U1 — Unidad I")
+    assert etiqueta_pertenece(
+        nueva_tarjeta("cita", 2, "Obra", "general", padre=1), opciones
+    ) == "U1 — Unidad I"
+    assert etiqueta_pertenece(
+        nueva_tarjeta("cita", 3, "Obra", "general", padre=PADRE_GENERAL), opciones
+    ) == "bibliografía general"
+    assert etiqueta_pertenece(nueva_tarjeta("cita", 4, "Obra", "general"), opciones) == ""
+
+
+def test_cita_asignada_se_muestra_bajo_su_nodo_sin_reordenar_la_lista():
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("unidad", 2, "Unidad II", "unidad"),
+        nueva_tarjeta("cita", 3, "Obra de la Unidad I", "específica", padre=PADRE_GENERAL),
+    ]
+    assert [t["ident"] for t in orden_visible(tarjetas)] == [1, 2, 3]
+    tarjetas[2]["padre"] = 1
+    assert [t["ident"] for t in orden_visible(tarjetas)] == [1, 3, 2]
+    # La tarjeta no se movió de la lista: solo cambió su padre.
+    assert [t["ident"] for t in tarjetas] == [1, 2, 3]
+
+
+def test_flujo_bloque_unidad_punto_cita_del_final_asignada_a_la_unidad():
+    app = _app_plantilla([])
+    mostradas: list[dict] = []
+    app._pl_mostrar = mostradas.append
+    app.after = lambda _ms, funcion: funcion()
+
+    app._pl_agregar("nodo")
+    app._pl_tarjetas[0]["categoria"] = "bloque"
+    app._pl_agregar_dentro(app._pl_tarjetas[0])
+    assert app._pl_tarjetas[1]["categoria"] == "unidad"
+    app._pl_agregar_dentro(app._pl_tarjetas[1])
+    assert app._pl_tarjetas[2]["categoria"] == "punto"
+
+    # La cita llega al final del documento, en bibliografía general.
+    app._pl_agregar("cita")
+    cita = app._pl_tarjetas[3]
+    cita["texto"] = "Carballeda, A. (2002). La intervención en lo social."
+    arbol = armar_arbol(app._pl_tarjetas)
+    assert [c["ident"] for c in arbol["citas_generales"]] == [4]
+
+    # La usuaria la asigna a la unidad con «Pertenece a».
+    opciones = opciones_pertenece(app._pl_tarjetas)
+    valores = {etiqueta: valor for valor, etiqueta in opciones}
+    app._pl_pertenece(cita, "B1 · U1", valores)
+
+    arbol = armar_arbol(app._pl_tarjetas)
+    bloque = arbol["nodos"][0]
+    unidad = bloque["hijos"][0]
+    assert [c["ident"] for c in unidad["citas"]] == [4]
+    assert arbol["citas_generales"] == []
+    assert [t["ident"] for t in orden_visible(app._pl_tarjetas)] == [1, 2, 4, 3]
+    assert mostradas[-1] is cita
+
+    verdad = construir_verdad(app._pl_tarjetas, documento="p.pdf", proyecto="p")
+    nodo_unidad = verdad["nodos"][0]["hijos"][0]
+    assert [c["texto"] for c in nodo_unidad["citas"]] == [cita["texto"]]
+    assert verdad["citas_generales"] == []
+
+
+# ------------------------------------------------- scroll al crear tarjetas
+def test_fraccion_scroll_deja_la_tarjeta_a_la_vista():
+    # La tarjeta está por debajo del área visible: baja lo justo.
+    assert round(fraccion_scroll_para(1000, 200, 800, 50, 0.0), 6) == 0.65
+    # La tarjeta quedó arriba: sube hasta mostrarla.
+    assert fraccion_scroll_para(1000, 200, 0, 50, 0.5) == 0.0
+    # Ya visible: no mueve el scroll.
+    assert round(fraccion_scroll_para(1000, 200, 300, 20, 0.3), 6) == 0.3
+    # Documento más corto que el canvas: siempre arriba.
+    assert fraccion_scroll_para(100, 300, 80, 20, 0.7) == 0.0
+
+
+def test_scroll_tras_redibujar_conserva_la_posicion_sin_tarjeta_nueva():
+    assert scroll_tras_redibujar(0.42, 1000, 300) == 0.42
+    assert scroll_tras_redibujar(-1, 1000, 300) == 0.0
+    assert scroll_tras_redibujar(3, 1000, 300) == 1.0
+    # Con tarjeta nueva abajo, la muestra y no vuelve al tope.
+    fraccion = scroll_tras_redibujar(0.1, 1000, 300, 900, 60)
+    assert fraccion == fraccion_scroll_para(1000, 300, 900, 60, 0.1)
+    assert fraccion > 0.1
+
+
+class _CanvasFalso:
+    """Canvas mínimo para probar la restauración del scroll sin abrir Tk."""
+
+    def __init__(self, alto: int = 300, fraccion: float = 0.4) -> None:
+        self.alto = alto
+        self.fraccion = fraccion
+        self.movimientos: list[float] = []
+
+    def yview(self) -> tuple[float, float]:
+        return (self.fraccion, self.fraccion)
+
+    def yview_moveto(self, fraccion: float) -> None:
+        self.movimientos.append(fraccion)
+        self.fraccion = fraccion
+
+    def winfo_height(self) -> int:
+        return self.alto
+
+
+def test_redibujar_restaura_el_scroll_y_muestra_la_tarjeta_nueva():
+    app = _app_plantilla([nueva_tarjeta("unidad", 1, "Unidad I", "unidad")])
+    app._pl_canvas = _CanvasFalso()
+    app._pl_alto_total = 1000
+    app.update_idletasks = lambda: None
+    app._pl_frames = {
+        1: {"y": 100, "alto": 40},
+        2: {"y": 900, "alto": 60},
+    }
+
+    # Sin tarjeta nueva: se restaura exactamente la posición previa.
+    app._pl_restaurar_scroll(0.42)
+    assert app._pl_canvas.movimientos == [0.42]
+
+    # Con la tarjeta nueva abajo: queda a la vista.
+    app._pl_restaurar_scroll(0.42, {"ident": 2})
+    assert app._pl_canvas.movimientos[-1] == round(660 / 1000, 6)
+    assert app._pl_canvas.movimientos[-1] > 0.42
+
+
+def test_validar_tarjetas_avisa_cita_asociada_a_un_nodo_inexistente():
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("cita", 2, "Obra", "general", padre=99),
+    ]
+    errores = validar_tarjetas(tarjetas)
+    assert any("no está en el árbol" in error for error in errores)
+    # Aun con el aviso, la cita no se pierde: cae en la bibliografía general.
+    assert [c["ident"] for c in armar_arbol(tarjetas)["citas_generales"]] == [2]
+
+    tarjetas[1]["padre"] = 1
+    assert validar_tarjetas(tarjetas) == []
