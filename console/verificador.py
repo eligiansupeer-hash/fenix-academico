@@ -1949,13 +1949,22 @@ def clave_revision(hallazgo: dict) -> str:
             return modulo.clave_hallazgo(hallazgo)
         except Exception:  # noqa: BLE001 - una clave nunca rompe la consola
             pass
-    ids = ",".join(sorted({str(item) for item in hallazgo.get("ids") or []}))
+    codigo = str(hallazgo.get("codigo", ""))
+    nivel = str(hallazgo.get("nivel", ""))
+    ids = sorted(
+        {
+            str(item)
+            for item in hallazgo.get("ids") or []
+            if str(item)
+        }
+    )
+    if ids:
+        return "|".join((codigo, nivel, ",".join(ids)))
     return "|".join(
         (
-            str(hallazgo.get("codigo", "")),
-            str(hallazgo.get("nivel", "")),
+            codigo,
+            nivel,
             str(hallazgo.get("contexto", "")),
-            ids,
             str(hallazgo.get("mensaje", "")),
         )
     )
@@ -2073,24 +2082,29 @@ def repartir_tarjetas(
     return reparto
 
 
-def es_sugerencia(hallazgo: dict) -> bool:
-    """Las sugerencias no son errores y no cuentan como pendientes."""
-    return hallazgo.get("codigo") == "repetida_entre_unidades"
-
-
-def sugerencias_revisor(hallazgos: list[dict]) -> int:
-    return sum(1 for hallazgo in hallazgos if es_sugerencia(hallazgo))
+def separar_revisor(
+    hallazgos: list[dict], revision: set[str]
+) -> tuple[list[dict], list[dict]]:
+    """(pendientes, falsos positivos) según las claves marcadas."""
+    pendientes = [
+        hallazgo
+        for hallazgo in hallazgos
+        if clave_revision(hallazgo) not in revision
+    ]
+    falsos = [
+        hallazgo
+        for hallazgo in hallazgos
+        if clave_revision(hallazgo) in revision
+    ]
+    return pendientes, falsos
 
 
 def resumen_revisor(
     hallazgos: list[dict], revision: set[str]
 ) -> tuple[int, int]:
-    """(pendientes, falsos positivos) **sin** contar las sugerencias."""
-    errores = [hallazgo for hallazgo in hallazgos if not es_sugerencia(hallazgo)]
-    pendientes = sum(
-        1 for hallazgo in errores if clave_revision(hallazgo) not in revision
-    )
-    return pendientes, len(errores) - pendientes
+    """(pendientes, falsos positivos) de los hallazgos actuales."""
+    pendientes, falsos = separar_revisor(hallazgos, revision)
+    return len(pendientes), len(falsos)
 
 
 def texto_contador_revisor(pendientes: int, falsos: int) -> str:
@@ -3855,9 +3869,10 @@ class Verificador(tk.Tk):
         self._pl_revisor_grupo_y: dict[int, int] = {}
         self._pl_corregidas: list[dict] = []
         self._pl_corregidas_abierto = False
+        self._pl_falsos_abierto = False
         self._pl_snapshot: list[dict] = []
         self._pl_recalculo_id: str | None = None
-        self._pl_revisor_sugerencias_desde = 0
+        self._pl_revisor_falsos_desde = 0
         self._pl_botones_riel: list[tk.Button] = []
         # Abierto/cerrado es preferencia de sesión: nunca va al JSON.
         self._pl_metadatos_abierto = False
@@ -5098,7 +5113,8 @@ class Verificador(tk.Tk):
         claves_antes = {clave_revision(hallazgo) for hallazgo in anteriores}
         claves_nuevas = {clave_revision(hallazgo) for hallazgo in nuevos}
         self._pl_hallazgos = nuevos
-        self._pl_revision &= claves_nuevas
+        # Las marcas de falsos positivos no se podan: un grupo puede
+        # desaparecer un instante al editar y debe conservar su marca.
         self._pl_snapshot = copy.deepcopy(self._pl_tarjetas)
         self._pl_actualizar_barra_revisor()
         if (
@@ -5111,15 +5127,13 @@ class Verificador(tk.Tk):
         pendientes, falsos = resumen_revisor(
             self._pl_hallazgos, self._pl_revision
         )
-        sugerencias = sugerencias_revisor(self._pl_hallazgos)
-        errores = len(self._pl_hallazgos) - sugerencias
         nota = "" if paginas is not None else " · sin texto extraído"
         if not self._pl_hallazgos:
             self._pl_avisar("Revisor: sin pendientes.")
         else:
             self._pl_avisar(
-                f"Revisor: {errores} grupos · {pendientes} pendientes · "
-                f"{falsos} falsos positivos · {sugerencias} sugerencias{nota}"
+                f"Revisor: {len(self._pl_hallazgos)} grupos · "
+                f"{pendientes} pendientes · {falsos} falsos positivos{nota}"
             )
 
     def _pl_programar_recalculo(self) -> None:
@@ -5177,31 +5191,24 @@ class Verificador(tk.Tk):
             )
         }
         por_ident = {_ident(tarjeta): tarjeta for tarjeta in self._pl_tarjetas}
-        errores = [
-            hallazgo
-            for hallazgo in self._pl_hallazgos
-            if not es_sugerencia(hallazgo)
-        ]
-        sugerencias = [
-            hallazgo
-            for hallazgo in self._pl_hallazgos
-            if es_sugerencia(hallazgo)
-        ]
-        particion = [*errores, *sugerencias]
-        self._pl_revisor_sugerencias_desde = len(errores)
+        pendientes, falsos = separar_revisor(
+            self._pl_hallazgos, self._pl_revision
+        )
+        particion = [*pendientes, *falsos]
+        self._pl_revisor_falsos_desde = len(pendientes)
         self._pl_revisor_reparto = repartir_tarjetas(
             particion, self._pl_tarjetas
         )
 
-        if not particion:
+        if not pendientes:
             self._pl_bloque_texto(
                 canvas,
                 "Sin pendientes",
-                "No hay hallazgos para revisar. «Volver a tarjetas» restaura "
+                "No hay hallazgos pendientes. «Volver a tarjetas» restaura "
                 "la lista normal.",
             )
         else:
-            for indice, hallazgo in enumerate(errores):
+            for indice, hallazgo in enumerate(pendientes):
                 self._pl_render_grupo(
                     canvas,
                     indice,
@@ -5214,12 +5221,11 @@ class Verificador(tk.Tk):
                     rutas,
                     etiquetas_id,
                 )
-            if sugerencias:
-                self._pl_bloque_seccion_sugerencias(
-                    canvas, len(sugerencias)
-                )
-                for desplazamiento, hallazgo in enumerate(sugerencias):
-                    indice = len(errores) + desplazamiento
+        if falsos:
+            self._pl_bloque_falsos(canvas, len(falsos))
+            if self._pl_falsos_abierto:
+                for desplazamiento, hallazgo in enumerate(falsos):
+                    indice = len(pendientes) + desplazamiento
                     self._pl_render_grupo(
                         canvas,
                         indice,
@@ -5244,7 +5250,7 @@ class Verificador(tk.Tk):
         indice: int,
         hallazgo: dict,
         reparto: dict,
-        sugerencia: bool,
+        falso: bool,
         orden: dict[int, int],
         por_ident: dict[int, dict],
         sin_ubicar: set[int],
@@ -5252,7 +5258,7 @@ class Verificador(tk.Tk):
         etiquetas_id: dict[str, str],
     ) -> None:
         cabecera = self._pl_cabecera_grupo(
-            canvas, indice, hallazgo, sugerencia
+            canvas, indice, hallazgo, falso
         )
         self._pl_anadir_bloque(
             canvas, cabecera, grupo=indice, tipo="grupo"
@@ -5285,20 +5291,6 @@ class Verificador(tk.Tk):
         self._pl_bloques_sin_tarjeta(canvas, hallazgo)
         if hallazgo.get("codigo") == "no_aparece_en_documento":
             self._pl_bloques_documento(canvas, hallazgo)
-
-    def _pl_bloque_seccion_sugerencias(
-        self, canvas: tk.Canvas, total: int
-    ) -> None:
-        frame = tk.Frame(canvas, bg=BG_HUE)
-        tk.Label(
-            frame,
-            text=f"SUGERENCIAS ({total}) · no bloquean el cierre",
-            bg=BG_HUE,
-            fg=ACCENT,
-            anchor="w",
-            font=("DejaVu Sans", 8, "bold"),
-        ).pack(fill="x", padx=6, pady=5)
-        self._pl_anadir_bloque(canvas, frame, tipo="seccion")
 
     def _pl_anadir_bloque(
         self,
@@ -5364,21 +5356,22 @@ class Verificador(tk.Tk):
         canvas: tk.Canvas,
         indice: int,
         hallazgo: dict,
-        sugerencia: bool = False,
+        falso: bool = False,
     ) -> tk.Frame:
         clave = clave_revision(hallazgo)
-        revisado = clave in self._pl_revision
         severidad = str(hallazgo.get("severidad") or "").lower()
         colores = {"alta": "#a34a4a", "media": "#9a6a1f", "baja": MUTED}
-        if sugerencia:
-            numero = indice - self._pl_revisor_sugerencias_desde + 1
-            prefijo = f"SUGERENCIA {numero}"
-            color = ACCENT
-            boton = "✓ ignorada" if revisado else "ignorar"
+        if falso:
+            numero = indice - self._pl_revisor_falsos_desde + 1
+            prefijo = f"FALSO POSITIVO {numero}"
+            color = MUTED
+            boton = "Restaurar"
+            accion = self._pl_restaurar_falso
         else:
             prefijo = f"GRUPO {indice + 1}"
             color = colores.get(severidad, MUTED)
-            boton = "✓ falso positivo" if revisado else "falso positivo"
+            boton = "falso positivo"
+            accion = self._pl_marcar_falso_positivo
         frame = tk.Frame(
             canvas,
             bg=BG_HUE,
@@ -5412,23 +5405,51 @@ class Verificador(tk.Tk):
             relief="flat",
             bd=0,
             bg=BG_HUE,
-            fg=ACCENT if revisado else MUTED,
+            fg=ACCENT if falso else MUTED,
             activebackground=BG_ROW,
             cursor="hand2",
             font=("DejaVu Sans", 7),
-            command=lambda c=clave: self._pl_marcar_falso_positivo(c),
+            command=lambda c=clave, m=accion: m(c),
         ).pack(side="right")
         tk.Label(
             frame,
             text=str(hallazgo.get("mensaje") or ""),
             bg=BG_HUE,
-            fg=MUTED if revisado else FG,
+            fg=MUTED if falso else FG,
             anchor="w",
             justify="left",
             wraplength=360,
             font=("DejaVu Sans", 8),
         ).pack(fill="x", padx=6, pady=(0, 4))
         return frame
+
+    def _pl_bloque_falsos(self, canvas: tk.Canvas, total: int) -> None:
+        flecha = "▾" if self._pl_falsos_abierto else "▸"
+        frame = tk.Frame(
+            canvas,
+            bg=BG_HUE,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+        )
+        tk.Button(
+            frame,
+            text=f"{flecha} Falsos positivos ({total})",
+            relief="flat",
+            bd=0,
+            bg=BG_HUE,
+            fg=FG,
+            activebackground=ACCENT,
+            activeforeground="#ffffff",
+            anchor="w",
+            cursor="hand2",
+            font=("DejaVu Sans", 8, "bold"),
+            command=self._pl_alternar_falsos,
+        ).pack(fill="x", padx=4, pady=4)
+        self._pl_anadir_bloque(canvas, frame, tipo="falsos")
+
+    def _pl_alternar_falsos(self) -> None:
+        self._pl_falsos_abierto = not self._pl_falsos_abierto
+        self._pl_redibujar_revisor()
 
     def _pl_bloque_corregidas(self, canvas: tk.Canvas) -> None:
         flecha = "▾" if self._pl_corregidas_abierto else "▸"
@@ -5604,11 +5625,11 @@ class Verificador(tk.Tk):
         fila = tk.Frame(frame, bg=BG_ROW)
         fila.pack(fill="x", padx=6, pady=(4, 1))
         destino = int(referencia.get("grupo", grupo_actual))
-        desde = self._pl_revisor_sugerencias_desde
-        es_sugerencia_destino = destino >= desde
+        desde = self._pl_revisor_falsos_desde
+        es_falso_destino = destino >= desde
         destino_texto = (
-            f"la sugerencia {destino - desde + 1}"
-            if es_sugerencia_destino
+            f"el falso positivo {destino - desde + 1}"
+            if es_falso_destino
             else f"el grupo {destino + 1}"
         )
         tk.Label(
@@ -5623,8 +5644,8 @@ class Verificador(tk.Tk):
             tk.Button(
                 fila,
                 text=(
-                    "ver en sugerencia"
-                    if es_sugerencia_destino
+                    "ver en falso positivo"
+                    if es_falso_destino
                     else "ver en grupo"
                 ),
                 relief="flat",
@@ -5742,10 +5763,15 @@ class Verificador(tk.Tk):
         self._pl_anadir_bloque(canvas, frame, sangria=sangria)
 
     def _pl_marcar_falso_positivo(self, clave: str) -> None:
-        if clave in self._pl_revision:
-            self._pl_revision.discard(clave)
-        else:
-            self._pl_revision.add(clave)
+        """Saca el grupo de pendientes y lo manda a «Falsos positivos»."""
+        self._pl_revision.add(clave)
+        self._pl_falsos_abierto = True
+        self._pl_actualizar_barra_revisor()
+        self._pl_redibujar_revisor()
+
+    def _pl_restaurar_falso(self, clave: str) -> None:
+        """Devuelve el grupo de «Falsos positivos» a pendientes."""
+        self._pl_revision.discard(clave)
         self._pl_actualizar_barra_revisor()
         self._pl_redibujar_revisor()
 
@@ -5815,9 +5841,10 @@ class Verificador(tk.Tk):
         self._pl_revisor_activo = False
         self._pl_corregidas = []
         self._pl_corregidas_abierto = False
+        self._pl_falsos_abierto = False
         self._pl_snapshot = []
         self._pl_recalculo_id = None
-        self._pl_revisor_sugerencias_desde = 0
+        self._pl_revisor_falsos_desde = 0
         for boton in self.__dict__.get("_pl_botones_riel", []):
             try:
                 boton.configure(state="normal")
@@ -6770,7 +6797,9 @@ class Verificador(tk.Tk):
         self._pl_hallazgos = []
         self._pl_corregidas = []
         self._pl_corregidas_abierto = False
+        self._pl_falsos_abierto = False
         self._pl_snapshot = []
+        self._pl_revisor_falsos_desde = 0
         if self.__dict__.get("var_pl_revisor_contador") is not None:
             self._pl_actualizar_barra_revisor()
         self._pl_actualizar_titulo_metadatos()

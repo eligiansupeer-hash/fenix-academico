@@ -194,13 +194,13 @@ def test_pagina_item_no_muestra_pagina_cuando_la_plantilla_no_la_tiene():
 
 
 def _plantilla_dos_u1() -> list[dict]:
-    """Dos bloques con una unidad «U1» cada uno y la misma cita repetida."""
+    """Dos bloques con una unidad «U1» cada uno; en B2·U1 la cita está dos veces."""
     b1 = consola.nueva_tarjeta("bloque", 1, "Bloque I", "bloque")
     b1["id"] = "n1"
     u1 = consola.nueva_tarjeta("unidad", 2, "U1", "unidad", padre=1)
     u1["id"] = "n2"
     c1 = consola.nueva_tarjeta(
-        "cita", 3, "● Cita duplicada", "obligatoria", padre=2
+        "cita", 3, "● Cita de B1", "obligatoria", padre=2
     )
     c1["pertenece_a"] = ["n2"]
     b2 = consola.nueva_tarjeta("bloque", 4, "Bloque II", "bloque")
@@ -208,10 +208,14 @@ def _plantilla_dos_u1() -> list[dict]:
     u2 = consola.nueva_tarjeta("unidad", 5, "U1", "unidad", padre=4)
     u2["id"] = "n5"
     c2 = consola.nueva_tarjeta(
-        "cita", 6, "● Cita duplicada", "obligatoria", padre=5
+        "cita", 6, "● Cita duplicada en B2", "obligatoria", padre=5
     )
     c2["pertenece_a"] = ["n5"]
-    return [b1, u1, c1, b2, u2, c2]
+    c3 = consola.nueva_tarjeta(
+        "cita", 7, "● Cita duplicada en B2", "obligatoria", padre=5
+    )
+    c3["pertenece_a"] = ["n5"]
+    return [b1, u1, c1, b2, u2, c2, c3]
 
 
 def _hallazgo_citas(tarjetas: list[dict]) -> dict:
@@ -221,14 +225,20 @@ def _hallazgo_citas(tarjetas: list[dict]) -> dict:
     return next(
         hallazgo
         for hallazgo in revisar(verdad)
-        if hallazgo["codigo"] == "repetida_entre_unidades"
+        if hallazgo["codigo"] == "duplicado_exacto"
         and hallazgo["nivel"] == "cita"
     )
 
 
 def test_contexto_hallazgo_cruza_bloques_con_rutas_completas():
     tarjetas = _plantilla_dos_u1()
-    hallazgo = _hallazgo_citas(tarjetas)
+    hallazgo = {
+        "items": [
+            _item("n2", "U1", "unidad"),
+            _item("n5", "U1", "unidad"),
+        ],
+        "contexto": "B1 · U1",
+    }
     assert consola.contexto_hallazgo(hallazgo, tarjetas) == "B1 · U1 ↔ B2 · U1"
 
 
@@ -256,12 +266,13 @@ def test_borrar_cita_en_revisor_crea_corregida_y_restaura_bajo_padre_exacto():
     tarjetas = _plantilla_dos_u1()
     hallazgo = _hallazgo_citas(tarjetas)
     antes = copy.deepcopy(tarjetas)
-    actuales = [tarjeta for tarjeta in tarjetas if tarjeta.get("ident") != 6]
+    actuales = [tarjeta for tarjeta in tarjetas if tarjeta.get("ident") != 7]
     nuevos = revisar(
         consola.construir_verdad(actuales, documento="demo", proyecto="demo")
     )
     assert not any(
-        encontrado["codigo"] == "repetida_entre_unidades"
+        encontrado["codigo"] == "duplicado_exacto"
+        and encontrado["nivel"] == "cita"
         for encontrado in nuevos
     )
     entradas = consola.corregidas_por_desaparicion(
@@ -272,17 +283,15 @@ def test_borrar_cita_en_revisor_crea_corregida_y_restaura_bajo_padre_exacto():
     eliminada = next(
         tarjeta for tarjeta in entrada["tarjetas"] if not tarjeta["presente"]
     )
-    assert eliminada["ident"] == 6
+    assert eliminada["ident"] == 7
     assert eliminada["padre"] == 5
     assert eliminada["padre_id"] == "n5"
     assert eliminada["ruta_padre"] == "B2 · U1"
-    assert eliminada["posicion"] == 0
-    assert consola.contexto_hallazgo(entrada["hallazgo"], actuales) == (
-        "B1 · U1 ↔ B2 · U1"
-    )
+    assert eliminada["posicion"] == 1
+    assert consola.contexto_hallazgo(entrada["hallazgo"], actuales) == "B2 · U1"
     consola.restaurar_corregidas(actuales, entrada["tarjetas"])
     restaurada = next(
-        tarjeta for tarjeta in actuales if tarjeta.get("ident") == 6
+        tarjeta for tarjeta in actuales if tarjeta.get("ident") == 7
     )
     assert restaurada["padre"] == 5
     assert restaurada["pertenece_a"] == ["n5"]
@@ -297,12 +306,13 @@ def test_borrar_cita_en_revisor_crea_corregida_y_restaura_bajo_padre_exacto():
         for nodo in arbol["nodos"][1]["hijos"]
         if nodo["tarjeta"]["ident"] == 5
     )
-    assert [cita["ident"] for cita in unidad_b2["citas"]] == [6]
+    assert [cita["ident"] for cita in unidad_b2["citas"]] == [6, 7]
     despues = revisar(
         consola.construir_verdad(actuales, documento="demo", proyecto="demo")
     )
     assert any(
-        encontrado["codigo"] == "repetida_entre_unidades"
+        encontrado["codigo"] == "duplicado_exacto"
+        and encontrado["nivel"] == "cita"
         for encontrado in despues
     )
 
@@ -311,7 +321,7 @@ def test_restaurar_despues_de_regenerar_usa_el_padre_correcto():
     tarjetas = _plantilla_dos_u1()
     hallazgo = _hallazgo_citas(tarjetas)
     antes = copy.deepcopy(tarjetas)
-    actuales = [tarjeta for tarjeta in tarjetas if tarjeta.get("ident") != 6]
+    actuales = [tarjeta for tarjeta in tarjetas if tarjeta.get("ident") != 7]
     # «Regenerar» no cambia las tarjetas: se corre dos veces antes de restaurar.
     revisar(consola.construir_verdad(actuales, documento="demo", proyecto="demo"))
     nuevos = revisar(
@@ -322,7 +332,7 @@ def test_restaurar_despues_de_regenerar_usa_el_padre_correcto():
     )[0]
     consola.restaurar_corregidas(actuales, entrada["tarjetas"])
     restaurada = next(
-        tarjeta for tarjeta in actuales if tarjeta.get("ident") == 6
+        tarjeta for tarjeta in actuales if tarjeta.get("ident") == 7
     )
     assert restaurada["padre"] == 5
     assert restaurada["pertenece_a"] == ["n5"]
@@ -333,7 +343,7 @@ def test_editar_una_tarjeta_la_lista_sin_restaurar():
     hallazgo = _hallazgo_citas(tarjetas)
     antes = copy.deepcopy(tarjetas)
     for tarjeta in tarjetas:
-        if tarjeta.get("ident") == 6:
+        if tarjeta.get("ident") == 7:
             tarjeta["texto"] = "● Cita ya distinta"
     nuevos = revisar(
         consola.construir_verdad(tarjetas, documento="demo", proyecto="demo")
@@ -351,7 +361,7 @@ def test_regenerar_conserva_las_corregidas_de_la_sesion():
     tarjetas = _plantilla_dos_u1()
     hallazgo = _hallazgo_citas(tarjetas)
     antes = copy.deepcopy(tarjetas)
-    actuales = [tarjeta for tarjeta in tarjetas if tarjeta.get("ident") != 6]
+    actuales = [tarjeta for tarjeta in tarjetas if tarjeta.get("ident") != 7]
     primera = revisar(
         consola.construir_verdad(actuales, documento="demo", proyecto="demo")
     )
@@ -364,16 +374,40 @@ def test_regenerar_conserva_las_corregidas_de_la_sesion():
     assert consola.purgar_corregidas(entrada, segunda) == entrada
 
 
-def test_sugerencias_no_cuentan_como_pendientes():
+def test_falso_positivo_sale_de_pendientes_y_restaurar_lo_devuelve():
     error = _hallazgo([_item("n1", "Cita")])
-    sugerencia = _hallazgo(
-        [_item("n1", "Otra cita")], "repetida_entre_unidades"
+    clave = consola.clave_revision(error)
+    pendientes, falsos = consola.separar_revisor([error], set())
+    assert pendientes == [error]
+    assert falsos == []
+    revision = {clave}
+    pendientes, falsos = consola.separar_revisor([error], revision)
+    assert pendientes == []
+    assert falsos == [error]
+    assert consola.resumen_revisor([error], revision) == (0, 1)
+    revision.discard(clave)
+    pendientes, falsos = consola.separar_revisor([error], revision)
+    assert pendientes == [error]
+    assert falsos == []
+
+
+def test_marcado_sobrevive_a_regenerar_editar_otra_y_reabrir():
+    error = _hallazgo([_item("n1", "Cita")])
+    otro = _hallazgo([_item("n2", "Otra cita")])
+    clave = consola.clave_revision(error)
+    revision = {clave}
+    # Regenerar y editar otra tarjeta no podan las marcas.
+    assert consola.resumen_revisor([error, otro], revision) == (1, 1)
+    assert consola.separar_revisor([error, otro], revision) == (
+        [otro],
+        [error],
     )
-    sugerencia["severidad"] = "baja"
-    assert consola.es_sugerencia(sugerencia) is True
-    assert consola.es_sugerencia(error) is False
-    assert consola.resumen_revisor([error, sugerencia], set()) == (1, 0)
-    assert consola.sugerencias_revisor([error, sugerencia]) == 1
+    # Reabrir desde el JSON guardado: provenance.revision → set.
+    verdad: dict = {}
+    consola.aplicar_revision(verdad, revision)
+    recuperado = consola._revision_de(verdad)
+    assert recuperado == {clave}
+    assert consola.separar_revisor([error], recuperado) == ([], [error])
 
 
 def test_borrar_duplicado_alta_lo_pasa_a_corregidas_y_restaura():

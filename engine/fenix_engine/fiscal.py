@@ -31,7 +31,6 @@ from typing import Any
 CODIGOS = (
     "duplicado_exacto",
     "duplicado_casi",
-    "repetida_entre_unidades",
     "no_aparece_en_documento",
     "pertenencia_inexistente",
     "categoria_invalida",
@@ -682,44 +681,6 @@ def _ids_de(ocurrencias: list[dict]) -> list[str]:
     ]
 
 
-def _sugerencia_repetida(ocurrencias: list[dict], texto: str = "") -> dict:
-    """Misma obra en padres distintos: sugerencia, no error de duplicado."""
-    contextos: list[str] = []
-    for ocurrencia in ocurrencias:
-        contexto = _texto(ocurrencia.get("contexto"))
-        if contexto and contexto not in contextos:
-            contextos.append(contexto)
-    rutas = " y ".join(contextos) if contextos else "unidades distintas"
-    categorias = sorted(
-        {
-            _texto(ocurrencia.get("categoria"))
-            for ocurrencia in ocurrencias
-            if _texto(ocurrencia.get("categoria"))
-        }
-    )
-    mensaje = (
-        f"misma obra en {rutas}: podés unificarla en una sola cita "
-        "con pertenencia doble"
-    )
-    referencia = _fragmento(
-        texto or (ocurrencias[0].get("texto") if ocurrencias else ""), 80
-    )
-    if referencia:
-        mensaje += f": «{referencia}»"
-    if len(categorias) > 1:
-        mensaje += f" (categorías: {', '.join(categorias)})"
-    return _hallazgo(
-        "repetida_entre_unidades",
-        "baja",
-        "cita",
-        contextos[0] if contextos else "",
-        mensaje,
-        ids=_ids_de(ocurrencias),
-        items=_items_de(ocurrencias, "cita"),
-        evidencia=texto or (ocurrencias[0].get("texto") if ocurrencias else ""),
-    )
-
-
 def _duplicados(
     registros: list[dict], clave_tipo: Any, nivel: str
 ) -> list[dict]:
@@ -739,15 +700,9 @@ def _duplicados(
             ocurrencia.get("padre") if nivel == "nodo" else ocurrencia.get("contenedor")
             for ocurrencia in ocurrencias
         }
-        if nivel == "cita" and len(padres) > 1:
-            hallazgos.append(
-                _sugerencia_repetida(
-                    ocurrencias,
-                    ocurrencias[0].get("texto", ""),
-                )
-            )
+        if len(padres) > 1:
             continue
-        severidad = "alta" if len(padres) == 1 else "media"
+        severidad = "alta"
         etiqueta = "títulos idénticos" if nivel == "nodo" else "citas idénticas"
         mensaje = f"{len(ocurrencias)} {etiqueta}: «{texto[:80]}»"
         hallazgos.append(
@@ -790,55 +745,18 @@ def _casi_duplicados(
     textos únicos y después se expande a todas sus ocurrencias.
     """
     hallazgos: list[dict] = []
-    if nivel == "cita":
-        por_padre: dict[str, list[dict]] = {}
-        for registro in registros:
-            por_padre.setdefault(registro["contenedor"], []).append(registro)
-        for mismo_padre in por_padre.values():
-            if len(mismo_padre) < 2:
-                continue
-            hallazgos.extend(
-                _casi_duplicados_del_tipo(mismo_padre, nivel, umbral)
-            )
-        hallazgos.extend(_casi_repetidas_entre_unidades(registros, umbral))
-        return hallazgos
-    por_tipo: dict[str, list[dict]] = {}
+    por_clave: dict[tuple, list[dict]] = {}
     for registro in registros:
-        clave = registro["tipo_norm"]
-        por_tipo.setdefault(clave, []).append(registro)
-    for mismo_tipo in por_tipo.values():
-        hallazgos.extend(_casi_duplicados_del_tipo(mismo_tipo, nivel, umbral))
-    return hallazgos
-
-
-def _casi_repetidas_entre_unidades(
-    citas: list[dict], umbral: float
-) -> list[dict]:
-    """Casi iguales en unidades distintas: sugerencia de unificar, no error."""
-    textos = _textos_por_registro(citas, "texto")
-    por_texto = _ocurrencias_por_texto(textos)
-    unicos = list(por_texto)
-    if len(unicos) < 2:
-        return []
-    pares = [
-        (a, b)
-        for a, b in _pares_similares(unicos, umbral)
-        if textos[a] and textos[a] != textos[b]
-    ]
-    hallazgos: list[dict] = []
-    for grupo in _grupos(pares, len(unicos)):
-        posiciones = [
-            posicion for indice in grupo for posicion in por_texto[unicos[indice]]
-        ]
-        ocurrencias = [citas[posicion] for posicion in posiciones]
-        padres = {ocurrencia.get("contenedor") for ocurrencia in ocurrencias}
-        if len(padres) < 2:
+        if nivel == "cita":
+            clave = ("cita", registro.get("contenedor"))
+        else:
+            clave = (registro["tipo_norm"], registro.get("padre"))
+        por_clave.setdefault(clave, []).append(registro)
+    for mismo_padre in por_clave.values():
+        if len(mismo_padre) < 2:
             continue
-        hallazgos.append(
-            _sugerencia_repetida(
-                ocurrencias,
-                ocurrencias[0].get("texto", ""),
-            )
+        hallazgos.extend(
+            _casi_duplicados_del_tipo(mismo_padre, nivel, umbral)
         )
     return hallazgos
 
@@ -1238,7 +1156,22 @@ def _hallazgo_categorias(
 def _categorias_distintas(
     citas: list[dict], umbral: float = 0.92
 ) -> list[dict]:
-    """La misma cita (exacta o casi) declarada con dos categorías distintas."""
+    """Misma cita con dos categorías, siempre dentro del mismo padre."""
+    por_padre: dict[str, list[dict]] = {}
+    for cita in citas:
+        por_padre.setdefault(cita["contenedor"], []).append(cita)
+    hallazgos: list[dict] = []
+    for grupo in por_padre.values():
+        if len(grupo) < 2:
+            continue
+        hallazgos.extend(_categorias_distintas_grupo(grupo, umbral))
+    return hallazgos
+
+
+def _categorias_distintas_grupo(
+    citas: list[dict], umbral: float = 0.92
+) -> list[dict]:
+    """La misma cita (exacta o casi) con dos categorías en un mismo padre."""
     textos = _textos_por_registro(citas, "texto")
     por_texto = _ocurrencias_por_texto(textos)
     unicos = list(por_texto)
@@ -1341,10 +1274,10 @@ def revisar(
     vistos: set[str] = set()
     unicos: list[dict] = []
     for hallazgo in hallazgos:
-        clave = clave_hallazgo(hallazgo)
-        if clave in vistos:
+        firma = repr(sorted((clave, repr(valor)) for clave, valor in hallazgo.items()))
+        if firma in vistos:
             continue
-        vistos.add(clave)
+        vistos.add(firma)
         unicos.append(hallazgo)
     unicos.sort(
         key=lambda hallazgo: (
@@ -1358,18 +1291,27 @@ def revisar(
 
 
 def clave_hallazgo(hallazgo: dict) -> str:
-    """Identificador estable de un grupo, para marcar «revisado» y guardarlo.
+    """Identidad estable de un grupo: código, nivel e ids ordenados.
 
-    No depende del orden de ``ids``: el mismo hallazgo conserva su clave entre
-    corridas aunque el árbol se reordene.
+    Si no hay ids (metadatos), usa contexto y mensaje. Renombrar o mover el
+    padre de una cita no cambia su clave mientras conserve sus ids.
     """
-    ids = ",".join(sorted({str(item) for item in hallazgo.get("ids") or []}))
+    codigo = str(hallazgo.get("codigo", ""))
+    nivel = str(hallazgo.get("nivel", ""))
+    ids = sorted(
+        {
+            str(item)
+            for item in hallazgo.get("ids") or []
+            if str(item)
+        }
+    )
+    if ids:
+        return "|".join((codigo, nivel, ",".join(ids)))
     return "|".join(
         (
-            str(hallazgo.get("codigo", "")),
-            str(hallazgo.get("nivel", "")),
+            codigo,
+            nivel,
             str(hallazgo.get("contexto", "")),
-            ids,
             str(hallazgo.get("mensaje", "")),
         )
     )
