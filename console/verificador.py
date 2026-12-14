@@ -1935,17 +1935,6 @@ def titulo_observaciones(abierto: bool) -> str:
     return f"Observaciones para el sistema {flecha}"
 
 
-def titulo_revisor(abierto: bool) -> str:
-    """Encabezado de una línea del bloque revisor de la plantilla."""
-    flecha = "▾" if abierto else "▸"
-    return f"Revisor {flecha}"
-
-
-def contador_revisor(pendientes: int) -> str:
-    """Contador del revisor: cuántos grupos quedan sin marcar «revisado»."""
-    return f"{pendientes} pendiente{'s' if pendientes != 1 else ''}"
-
-
 def clave_revision(hallazgo: dict) -> str:
     """Clave estable de un hallazgo para recordar que ya se revisó.
 
@@ -1969,6 +1958,151 @@ def clave_revision(hallazgo: dict) -> str:
             str(hallazgo.get("mensaje", "")),
         )
     )
+
+
+def items_con_tarjeta(
+    hallazgo: dict, tarjetas: list[dict]
+) -> list[tuple[int | None, dict | None]]:
+    """Pares (ident de tarjeta real, ítem) en el orden del hallazgo.
+
+    ``None`` significa que el ítem no tiene tarjeta (metadato, documento o
+    referencia rota). Una tarjeta de cita se resuelve por nodo contenedor y
+    texto completo; si el texto ya se editó, se cae al contenedor.
+    """
+    mapa_nodos = {valor: ident for ident, valor in ids_nodos(tarjetas).items()}
+    por_clave: dict[tuple[str, str], list[int]] = {}
+    por_texto: dict[str, list[int]] = {}
+    for tarjeta in tarjetas:
+        if tarjeta.get("tipo") != "cita":
+            continue
+        texto = _texto_limpio(tarjeta.get("texto"))
+        referencias = referencias_cita(tarjeta) or [""]
+        for referencia in referencias:
+            por_clave.setdefault((referencia, texto), []).append(tarjeta.get("ident"))
+        por_texto.setdefault(texto, []).append(tarjeta.get("ident"))
+
+    usadas: set[int] = set()
+    pares: list[tuple[int | None, dict | None]] = []
+    for item in hallazgo.get("items") or []:
+        if not isinstance(item, dict):
+            pares.append((None, item))
+            continue
+        texto = _texto_limpio(item.get("texto"))
+        tipo = _texto_limpio(item.get("tipo"))
+        if tipo == "cita":
+            candidatas = [
+                ident
+                for ident in por_clave.get((item.get("id"), texto), [])
+                if ident not in usadas
+            ]
+            if not candidatas:
+                candidatas = [
+                    ident
+                    for ident in por_texto.get(texto, [])
+                    if ident not in usadas
+                ]
+            if not candidatas:
+                # La tarjeta pudo editarse después de generar el hallazgo:
+                # se cae al contenedor para no perder el editor real.
+                contenedor = str(item.get("id") or "")
+                candidatas = [
+                    tarjeta.get("ident")
+                    for tarjeta in tarjetas
+                    if tarjeta.get("tipo") == "cita"
+                    and tarjeta.get("ident") not in usadas
+                    and (
+                        not contenedor
+                        or contenedor in referencias_cita(tarjeta)
+                    )
+                ]
+            ident = candidatas[0] if candidatas else None
+        else:
+            ident = mapa_nodos.get(str(item.get("id") or ""))
+        if ident is not None and ident in usadas:
+            ident = None
+        if ident is not None:
+            usadas.add(ident)
+        pares.append((ident, item))
+    if not pares:
+        for identificador in hallazgo.get("ids") or []:
+            ident = mapa_nodos.get(str(identificador))
+            if ident is not None and ident not in usadas:
+                usadas.add(ident)
+                pares.append((ident, None))
+    return pares
+
+
+def tarjetas_del_hallazgo(hallazgo: dict, tarjetas: list[dict]) -> list[int]:
+    """Idents de las tarjetas reales implicadas en un hallazgo, en orden."""
+    return [
+        ident
+        for ident, _item in items_con_tarjeta(hallazgo, tarjetas)
+        if ident is not None
+    ]
+
+
+def repartir_tarjetas(
+    hallazgos: list[dict], tarjetas: list[dict]
+) -> list[dict]:
+    """Qué tarjetas se dibujan en cada grupo y cuáles solo se referencian.
+
+    Una tarjeta se renderiza una sola vez: si participa de otro hallazgo, el
+    segundo grupo muestra el texto completo en modo lectura y «ver en grupo N».
+    """
+    vistos: dict[int, int] = {}
+    reparto: list[dict] = []
+    for indice, hallazgo in enumerate(hallazgos):
+        mostrar: list[int] = []
+        referencias: list[dict] = []
+        for ident, item in items_con_tarjeta(hallazgo, tarjetas):
+            if ident is None:
+                continue
+            if ident in vistos:
+                referencias.append(
+                    {
+                        "id": ident,
+                        "grupo": vistos[ident],
+                        "texto": (item or {}).get("texto", ""),
+                    }
+                )
+            else:
+                vistos[ident] = indice
+                mostrar.append(ident)
+        reparto.append({"mostrar": mostrar, "referencias": referencias})
+    return reparto
+
+
+def resumen_revisor(
+    hallazgos: list[dict], revision: set[str]
+) -> tuple[int, int]:
+    """(pendientes, falsos positivos) de los hallazgos actuales."""
+    pendientes = sum(
+        1 for hallazgo in hallazgos if clave_revision(hallazgo) not in revision
+    )
+    return pendientes, len(hallazgos) - pendientes
+
+
+def texto_contador_revisor(pendientes: int, falsos: int) -> str:
+    """Contador de la franja: «N pendientes · M falsos positivos»."""
+    if pendientes == 0 and falsos == 0:
+        return "Sin pendientes"
+    def plural(cantidad: int) -> str:
+        return "" if cantidad == 1 else "s"
+
+    return (
+        f"{pendientes} pendiente{plural(pendientes)} · "
+        f"{falsos} falso{plural(falsos)} positivo{plural(falsos)}"
+    )
+
+
+def aplicar_revision(verdad: dict, revision: set[str]) -> dict:
+    """Guarda las claves revisadas en ``provenance.revision`` del JSON."""
+    provenance = verdad.get("provenance")
+    if not isinstance(provenance, dict):
+        provenance = {"fecha": "", "autor": "", "nota": ""}
+        verdad["provenance"] = provenance
+    provenance["revision"] = sorted(revision)
+    return verdad
 
 
 def _revision_de(verdad: dict | None) -> set[str]:
@@ -3144,6 +3278,14 @@ def texto_resumen_auditoria(resumen: dict | None) -> str:
     return " · ".join(partes)
 
 
+def pagina_item(item: dict) -> str:
+    """Página de un ítem de hallazgo; los ítems de plantilla no tienen página."""
+    pagina = item.get("pagina", -1)
+    if isinstance(pagina, int) and pagina >= 0:
+        return etiqueta_pagina(pagina + 1)
+    return "sin página"
+
+
 def etiqueta_pagina(pagina: object, total: int | None = None) -> str:
     """«pág. PDF N/M»: la página del visor, no el folio impreso."""
     try:
@@ -3451,16 +3593,17 @@ class Verificador(tk.Tk):
         self._pl_cabecera_observaciones: tk.Frame | None = None
         self._boton_observaciones: tk.Button | None = None
         self._pl_observaciones_abierto = False
-        # Revisor previo: agrupa posibles errores humanos sin corregir nada.
-        self.var_pl_revisor_titulo = tk.StringVar(value=titulo_revisor(False))
-        self.var_pl_revisor_contador = tk.StringVar(value=contador_revisor(0))
-        self._pl_revisor_abierto = False
-        self._pl_revisor_marco: tk.Frame | None = None
-        self._pl_revisor_canvas: tk.Canvas | None = None
-        self._pl_revisor_interior: tk.Frame | None = None
-        self._pl_revisor_ventana: int | None = None
+        # Revisor previo: reemplaza la lista de tarjetas por grupos reales.
+        self.var_pl_revisor_contador = tk.StringVar(
+            value=texto_contador_revisor(0, 0)
+        )
         self._pl_hallazgos: list[dict] = []
         self._pl_revision: set[str] = set()
+        self._pl_revisor_activo = False
+        self._pl_revisor_reparto: list[dict] = []
+        self._pl_revisor_bloques: list[dict] = []
+        self._pl_revisor_grupo_y: dict[int, int] = {}
+        self._pl_botones_riel: list[tk.Button] = []
         # Abierto/cerrado es preferencia de sesión: nunca va al JSON.
         self._pl_metadatos_abierto = False
 
@@ -4167,6 +4310,8 @@ class Verificador(tk.Tk):
             return
         self.modo_actual = nombre
         self.var_modo.set("")
+        if nombre != "Plantilla" and self.__dict__.get("_pl_revisor_activo"):
+            self._pl_desactivar_revisor()
         for modo, boton in self._botones_modo.items():
             activo = modo == nombre
             boton.configure(
@@ -4256,6 +4401,7 @@ class Verificador(tk.Tk):
                 command=lambda t=tipo: self._pl_agregar(t),
             )
             boton.pack(anchor="n", padx=3, pady=(5, 0))
+            self._pl_botones_riel.append(boton)
 
         columna = ttk.Frame(padre)
         columna.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
@@ -4364,71 +4510,58 @@ class Verificador(tk.Tk):
                 secuencia, lambda e, w=self._pl_observaciones: self._rueda_texto(e, w)
             )
 
-        # Revisor previo: una línea colapsable con el botón que corre las
-        # reglas deterministas. Solo agrupa; nunca borra ni corrige.
-        self._pl_cabecera_revisor = tk.Frame(columna, bg=BG)
-        self._pl_cabecera_revisor.pack(fill="x", pady=(2, 0))
-        self._boton_revisor = tk.Button(
-            self._pl_cabecera_revisor,
-            textvariable=self.var_pl_revisor_titulo,
+        # Revisor previo: submodo de la misma columna. No cambia el tamaño de
+        # la consola ni del visor: reemplaza la lista de tarjetas por grupos.
+        self._pl_barra_revisor = tk.Frame(columna, bg=BG)
+        self._pl_barra_revisor.pack(fill="x", pady=(2, 0))
+        self._boton_entrar_revisor = tk.Button(
+            self._pl_barra_revisor,
+            text="Revisor",
             relief="flat",
             bd=0,
-            bg=BG,
+            bg=BG_HUE,
             fg=FG,
-            activebackground=BG_HUE,
-            anchor="w",
+            activebackground=ACCENT,
+            activeforeground="#ffffff",
             cursor="hand2",
-            font=("DejaVu Sans", 9, "bold"),
-            command=self._pl_alternar_revisor,
+            font=("DejaVu Sans", 8, "bold"),
+            command=self._pl_activar_revisor,
         )
-        self._boton_revisor.pack(side="left")
-        self._boton_revisar = ttk.Button(
-            self._pl_cabecera_revisor,
-            text="Revisar plantilla",
-            width=16,
-            command=self._pl_revisar,
+        self._boton_entrar_revisor.pack(side="left", padx=(0, 4))
+        self._boton_volver_revisor = tk.Button(
+            self._pl_barra_revisor,
+            text="Volver a tarjetas",
+            relief="flat",
+            bd=0,
+            bg=BG_HUE,
+            fg=FG,
+            activebackground=ACCENT,
+            activeforeground="#ffffff",
+            cursor="hand2",
+            font=("DejaVu Sans", 8, "bold"),
+            command=self._pl_desactivar_revisor,
         )
-        self._boton_revisar.pack(side="right", padx=(4, 0))
+        self._boton_regenerar_revisor = tk.Button(
+            self._pl_barra_revisor,
+            text="Regenerar",
+            relief="flat",
+            bd=0,
+            bg=BG_HUE,
+            fg=FG,
+            activebackground=ACCENT,
+            activeforeground="#ffffff",
+            cursor="hand2",
+            font=("DejaVu Sans", 8),
+            command=self._pl_regenerar_revisor,
+        )
         tk.Label(
-            self._pl_cabecera_revisor,
+            self._pl_barra_revisor,
             textvariable=self.var_pl_revisor_contador,
             bg=BG,
             fg=MUTED,
-            font=("DejaVu Sans", 8),
+            anchor="w",
+            font=("DejaVu Sans", 7),
         ).pack(side="right", padx=(4, 0))
-
-        self._pl_revisor_marco = tk.Frame(columna, bg=BG)
-        caja_revisor = tk.Frame(self._pl_revisor_marco, bg=BG)
-        caja_revisor.pack(fill="both", expand=True, padx=(0, 4), pady=(2, 4))
-        self._pl_revisor_canvas = tk.Canvas(
-            caja_revisor, bg=BG, height=176, highlightthickness=0
-        )
-        barra_revisor = ttk.Scrollbar(
-            caja_revisor,
-            orient="vertical",
-            command=self._pl_revisor_canvas.yview,
-        )
-        self._pl_revisor_canvas.configure(yscrollcommand=barra_revisor.set)
-        barra_revisor.pack(side="right", fill="y")
-        self._pl_revisor_canvas.pack(side="left", fill="both", expand=True)
-        self._pl_revisor_interior = tk.Frame(self._pl_revisor_canvas, bg=BG)
-        self._pl_revisor_ventana = self._pl_revisor_canvas.create_window(
-            (0, 0), window=self._pl_revisor_interior, anchor="nw"
-        )
-        self._pl_revisor_interior.bind(
-            "<Configure>",
-            lambda _e: self._pl_revisor_canvas.configure(
-                scrollregion=self._pl_revisor_canvas.bbox("all")
-            ),
-        )
-        self._pl_revisor_canvas.bind(
-            "<Configure>",
-            lambda e: self._pl_revisor_canvas.itemconfigure(
-                self._pl_revisor_ventana, width=max(1, e.width)
-            ),
-        )
-        self._enlazar_rueda_canvas(self._pl_revisor_canvas, self._pl_revisor_canvas)
-        self._pl_pintar_revisor()
 
         self._pl_aviso = tk.Label(
             columna,
@@ -4444,14 +4577,15 @@ class Verificador(tk.Tk):
 
         self._pl_cabecera_tarjetas = tk.Frame(columna, bg=BG)
         self._pl_cabecera_tarjetas.pack(fill="x", pady=(4, 2))
-        tk.Label(
+        self._pl_etiqueta_lista = tk.Label(
             self._pl_cabecera_tarjetas,
             text="TARJETAS",
             bg=BG,
             fg=MUTED,
             anchor="w",
             font=("DejaVu Sans", 9, "bold"),
-        ).pack(fill="x")
+        )
+        self._pl_etiqueta_lista.pack(fill="x")
         tk.Label(
             self._pl_cabecera_tarjetas,
             textvariable=self.var_pl_conteo,
@@ -4565,19 +4699,64 @@ class Verificador(tk.Tk):
             return ""
 
     # --------------------------------------------------------------- revisor
-    def _pl_alternar_revisor(self) -> None:
-        marco = self._pl_revisor_marco
-        if marco is None:
+    def _pl_activar_revisor(self) -> None:
+        """Muestra los grupos en la misma columna, sin abrir otra ventana."""
+        if self._pl_revisor_activo:
+            self._pl_revisar()
             return
-        self._pl_revisor_abierto = not self._pl_revisor_abierto
-        if self._pl_revisor_abierto:
-            marco.pack(
-                side="top", fill="x", pady=(2, 4), before=self._pl_cabecera_tarjetas
-            )
+        self._pl_revisor_activo = True
+        for boton in self._pl_botones_riel:
+            try:
+                boton.configure(state="disabled")
+            except tk.TclError:
+                pass
+        etiqueta = self.__dict__.get("_pl_etiqueta_lista")
+        if etiqueta is not None:
+            etiqueta.configure(text="REVISOR · TARJETAS POR HALLAZGO")
+        self._pl_actualizar_barra_revisor()
+        self._pl_revisar()
+        if self._pl_canvas is not None:
+            try:
+                self._pl_canvas.yview_moveto(0)
+            except tk.TclError:
+                pass
+
+    def _pl_desactivar_revisor(self) -> None:
+        if not self._pl_revisor_activo:
+            return
+        self._pl_revisor_activo = False
+        for boton in self._pl_botones_riel:
+            try:
+                boton.configure(state="normal")
+            except tk.TclError:
+                pass
+        etiqueta = self.__dict__.get("_pl_etiqueta_lista")
+        if etiqueta is not None:
+            etiqueta.configure(text="TARJETAS")
+        self._pl_actualizar_barra_revisor()
+        self._pl_redibujar()
+
+    def _pl_regenerar_revisor(self) -> None:
+        if not self._pl_revisor_activo:
+            self._pl_activar_revisor()
+            return
+        self._pl_revisar()
+
+    def _pl_actualizar_barra_revisor(self) -> None:
+        pendientes, falsos = resumen_revisor(
+            self._pl_hallazgos, self._pl_revision
+        )
+        self.var_pl_revisor_contador.set(
+            texto_contador_revisor(pendientes, falsos)
+        )
+        if self._pl_revisor_activo:
+            self._boton_entrar_revisor.pack_forget()
+            self._boton_volver_revisor.pack(side="left", padx=(0, 4))
+            self._boton_regenerar_revisor.pack(side="left", padx=(0, 4))
         else:
-            marco.pack_forget()
-        self.var_pl_revisor_titulo.set(titulo_revisor(self._pl_revisor_abierto))
-        self.after(30, self._pl_reubicar)
+            self._boton_volver_revisor.pack_forget()
+            self._boton_regenerar_revisor.pack_forget()
+            self._boton_entrar_revisor.pack(side="left", padx=(0, 4))
 
     def _pl_paginas(self) -> list[dict] | None:
         """Páginas de ``work/extracted.json`` para comprobar presencia textual."""
@@ -4599,9 +4778,15 @@ class Verificador(tk.Tk):
             return None
 
     def _pl_revisar(self) -> None:
-        """Corre el revisor sobre la plantilla en pantalla, sin tocar el JSON."""
+        """Corre el revisor sobre las tarjetas actuales, sin tocar el JSON."""
+        if not self._pl_revisor_activo:
+            self._pl_activar_revisor()
+            return
         modulo = cargar_modulo_fiscal()
         if modulo is None:
+            self._pl_hallazgos = []
+            self._pl_actualizar_barra_revisor()
+            self._pl_redibujar_revisor()
             self._pl_avisar(
                 "módulo no disponible: falta engine/fenix_engine/fiscal.py; "
                 "el revisor no puede correr todavía.",
@@ -4611,8 +4796,8 @@ class Verificador(tk.Tk):
         if not self._pl_tarjetas:
             self._pl_hallazgos = []
             self._pl_revision.clear()
-            self._pl_pintar_revisor()
-            self._pl_actualizar_revisor()
+            self._pl_actualizar_barra_revisor()
+            self._pl_redibujar_revisor()
             self._pl_avisar("La plantilla está vacía: no hay nada que revisar.")
             return
         self._pl_sincronizar()
@@ -4629,190 +4814,387 @@ class Verificador(tk.Tk):
         self._pl_hallazgos = [
             hallazgo for hallazgo in hallazgos if isinstance(hallazgo, dict)
         ]
-        # Lo que ya no existe deja de estar pendiente; lo revisado que sigue
-        # existiendo conserva su marca.
         actuales = {clave_revision(hallazgo) for hallazgo in self._pl_hallazgos}
         self._pl_revision &= actuales
-        if not self._pl_revisor_abierto:
-            self._pl_alternar_revisor()
-        self._pl_pintar_revisor()
-        self._pl_actualizar_revisor()
-        if not self._pl_hallazgos:
-            self._pl_avisar("Revisor: sin hallazgos.")
-            return
-        altas = sum(
-            1 for hallazgo in self._pl_hallazgos if hallazgo.get("severidad") == "alta"
+        self._pl_actualizar_barra_revisor()
+        self._pl_redibujar_revisor()
+        pendientes, falsos = resumen_revisor(
+            self._pl_hallazgos, self._pl_revision
         )
-        pendientes = len(self._pl_hallazgos) - len(self._pl_revision & actuales)
         nota = "" if paginas is not None else " · sin texto extraído"
-        self._pl_avisar(
-            f"Revisor: {len(self._pl_hallazgos)} grupos · {altas} altas · "
-            f"{pendientes} pendientes{nota}"
-        )
-
-    def _pl_pintar_revisor(self) -> None:
-        interior = self._pl_revisor_interior
-        if interior is None:
-            return
-        for hijo in interior.winfo_children():
-            hijo.destroy()
         if not self._pl_hallazgos:
-            tk.Label(
-                interior,
-                text=(
-                    "Sin hallazgos. «Revisar plantilla» agrupa posibles errores "
-                    "humanos; nunca corrige ni borra."
-                ),
-                bg=BG,
-                fg=MUTED,
-                anchor="w",
-                justify="left",
-                wraplength=330,
-                font=("DejaVu Sans", 8),
-            ).pack(fill="x", padx=6, pady=6)
+            self._pl_avisar("Revisor: sin pendientes.")
         else:
-            for hallazgo in self._pl_hallazgos:
-                self._pl_fila_revisor(interior, hallazgo)
-        canvas = self._pl_revisor_canvas
-        if canvas is not None:
+            self._pl_avisar(
+                f"Revisor: {len(self._pl_hallazgos)} grupos · "
+                f"{pendientes} pendientes · {falsos} falsos positivos{nota}"
+            )
+
+    def _pl_redibujar_revisor(self, enfocar: dict | None = None) -> None:
+        """Dibuja los grupos de hallazgos en el canvas de las tarjetas."""
+        canvas = self._pl_canvas
+        if canvas is None:
+            return
+        self._pl_sincronizar()
+        try:
+            scroll_previo = canvas.yview()[0]
+        except tk.TclError:
+            scroll_previo = 0.0
+        for item in self._pl_items:
             try:
-                canvas.yview_moveto(0)
-                interior.update_idletasks()
-                canvas.configure(scrollregion=canvas.bbox("all"))
+                canvas.delete(item)
             except tk.TclError:
                 pass
-            self._enlazar_rueda_canvas(canvas, canvas)
+        self._pl_items = []
+        for datos in self._pl_frames.values():
+            try:
+                datos["frame"].destroy()
+            except tk.TclError:
+                pass
+        self._pl_frames = {}
+        self._pl_revisor_bloques = []
+        self._pl_revisor_grupo_y = {}
 
-    def _pl_fila_revisor(self, padre: tk.Frame, hallazgo: dict) -> None:
+        arbol = armar_arbol(self._pl_tarjetas)
+        sin_ubicar = {_ident(tarjeta) for tarjeta in arbol["sin_ubicar"]}
+        ids = ids_nodos(self._pl_tarjetas)
+        rutas = rutas_nodos(self._pl_tarjetas)
+        etiquetas_id = {
+            ids[ident]: etiqueta for ident, etiqueta in rutas if ident in ids
+        }
+        orden = {
+            _ident(tarjeta): posicion
+            for posicion, tarjeta in enumerate(
+                orden_visible(self._pl_tarjetas, arbol), 1
+            )
+        }
+        por_ident = {_ident(tarjeta): tarjeta for tarjeta in self._pl_tarjetas}
+        self._pl_revisor_reparto = repartir_tarjetas(
+            self._pl_hallazgos, self._pl_tarjetas
+        )
+
+        if not self._pl_hallazgos:
+            self._pl_bloque_texto(
+                canvas,
+                "Sin pendientes",
+                "No hay hallazgos para revisar. «Volver a tarjetas» restaura "
+                "la lista normal.",
+            )
+        else:
+            for indice, hallazgo in enumerate(self._pl_hallazgos):
+                reparto = self._pl_revisor_reparto[indice]
+                cabecera = self._pl_cabecera_grupo(canvas, indice, hallazgo)
+                self._pl_anadir_bloque(
+                    canvas, cabecera, grupo=indice, tipo="grupo"
+                )
+                for ident in reparto["mostrar"]:
+                    tarjeta = por_ident.get(ident)
+                    if tarjeta is None:
+                        continue
+                    self._pl_crear_tarjeta(
+                        canvas,
+                        orden.get(ident, 1),
+                        tarjeta,
+                        sin_ubicar,
+                        rutas,
+                        etiquetas_id,
+                        revisor=True,
+                    )
+                    datos = self._pl_frames.get(ident)
+                    if datos is not None:
+                        self._pl_anadir_bloque(
+                            canvas,
+                            datos["frame"],
+                            item=datos["item"],
+                            sangria=8,
+                            grupo=indice,
+                            ident=ident,
+                        )
+                for referencia in reparto["referencias"]:
+                    self._pl_bloque_referencia(
+                        canvas, referencia, indice
+                    )
+                self._pl_bloques_sin_tarjeta(canvas, hallazgo)
+                if hallazgo.get("codigo") == "no_aparece_en_documento":
+                    self._pl_bloques_documento(canvas, hallazgo)
+        self._enlazar_rueda_canvas(canvas, canvas)
+        self._pl_reubicar_revisor()
+        self._pl_restaurar_scroll(scroll_previo, enfocar)
+
+    def _pl_anadir_bloque(
+        self,
+        canvas: tk.Canvas,
+        frame: tk.Frame,
+        item: int | None = None,
+        sangria: int = 0,
+        grupo: int | None = None,
+        tipo: str = "",
+        ident: int | None = None,
+    ) -> None:
+        if item is None:
+            item = canvas.create_window((0, 0), window=frame, anchor="nw")
+            self._pl_items.append(item)
+        self._pl_revisor_bloques.append(
+            {
+                "frame": frame,
+                "item": item,
+                "sangria": sangria,
+                "grupo": grupo,
+                "tipo": tipo,
+                "ident": ident,
+            }
+        )
+
+    def _pl_reubicar_revisor(self) -> None:
+        canvas = self._pl_canvas
+        if canvas is None:
+            return
+        self.update_idletasks()
+        ancho = max(1, canvas.winfo_width())
+        y = 0
+        for bloque in self._pl_revisor_bloques:
+            frame = bloque["frame"]
+            item = bloque["item"]
+            sangria = bloque["sangria"]
+            alto = max(1, frame.winfo_reqheight())
+            try:
+                canvas.coords(item, sangria, y)
+                canvas.itemconfigure(item, width=max(1, ancho - sangria - 8))
+            except tk.TclError:
+                continue
+            bloque["y"] = y
+            bloque["alto"] = alto
+            if bloque.get("tipo") == "grupo" and bloque.get("grupo") is not None:
+                self._pl_revisor_grupo_y[bloque["grupo"]] = y
+            ident = bloque.get("ident")
+            datos = self._pl_frames.get(ident) if ident is not None else None
+            if datos is not None:
+                datos["y"] = y
+                datos["alto"] = alto
+            y += alto + 6
+        self._pl_alto_total = max(y, 1)
+        try:
+            canvas.configure(
+                scrollregion=(0, 0, ancho, self._pl_alto_total)
+            )
+        except tk.TclError:
+            pass
+
+    def _pl_cabecera_grupo(
+        self, canvas: tk.Canvas, indice: int, hallazgo: dict
+    ) -> tk.Frame:
         clave = clave_revision(hallazgo)
         revisado = clave in self._pl_revision
-        fila = tk.Frame(
-            padre,
+        severidad = str(hallazgo.get("severidad") or "").lower()
+        colores = {"alta": "#a34a4a", "media": "#9a6a1f", "baja": MUTED}
+        frame = tk.Frame(
+            canvas,
+            bg=BG_HUE,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+        )
+        fila = tk.Frame(frame, bg=BG_HUE)
+        fila.pack(fill="x", padx=6, pady=(4, 1))
+        tk.Label(
+            fila,
+            text=(
+                f"GRUPO {indice + 1} · {severidad.upper() or '—'} · "
+                f"{hallazgo.get('codigo') or '—'}"
+            ),
+            bg=BG_HUE,
+            fg=colores.get(severidad, MUTED),
+            anchor="w",
+            font=("DejaVu Sans", 8, "bold"),
+        ).pack(side="left")
+        tk.Label(
+            fila,
+            text=str(hallazgo.get("contexto") or ""),
+            bg=BG_HUE,
+            fg=MUTED,
+            anchor="w",
+            font=("DejaVu Sans", 8),
+        ).pack(side="left", padx=(6, 0))
+        tk.Button(
+            fila,
+            text="✓ falso positivo" if revisado else "falso positivo",
+            relief="flat",
+            bd=0,
+            bg=BG_HUE,
+            fg=ACCENT if revisado else MUTED,
+            activebackground=BG_ROW,
+            cursor="hand2",
+            font=("DejaVu Sans", 7),
+            command=lambda c=clave: self._pl_marcar_falso_positivo(c),
+        ).pack(side="right")
+        tk.Label(
+            frame,
+            text=str(hallazgo.get("mensaje") or ""),
+            bg=BG_HUE,
+            fg=MUTED if revisado else FG,
+            anchor="w",
+            justify="left",
+            wraplength=360,
+            font=("DejaVu Sans", 8),
+        ).pack(fill="x", padx=6, pady=(0, 4))
+        return frame
+
+    def _pl_bloque_referencia(
+        self, canvas: tk.Canvas, referencia: dict, grupo_actual: int
+    ) -> None:
+        frame = tk.Frame(
+            canvas,
             bg=BG_ROW,
             highlightthickness=1,
             highlightbackground=BORDER,
         )
-        fila.pack(fill="x", pady=(0, 4))
-        cabecera = tk.Frame(fila, bg=BG_ROW)
-        cabecera.pack(fill="x", padx=6, pady=(4, 1))
-        severidad = str(hallazgo.get("severidad") or "").lower()
-        colores = {"alta": "#a34a4a", "media": "#9a6a1f", "baja": MUTED}
-        tk.Label(
-            cabecera,
-            text=severidad.upper() or "—",
-            bg=BG_ROW,
-            fg=colores.get(severidad, MUTED),
-            font=("DejaVu Sans", 7, "bold"),
-        ).pack(side="left")
-        tk.Label(
-            cabecera,
-            text=str(hallazgo.get("contexto") or ""),
-            bg=BG_ROW,
-            fg=MUTED,
-            font=("DejaVu Sans", 7),
-        ).pack(side="left", padx=(6, 0))
-        tk.Button(
-            cabecera,
-            text="✓ revisado" if revisado else "marcar",
-            relief="flat",
-            bd=0,
-            bg=BG_ROW,
-            fg=ACCENT if revisado else MUTED,
-            activebackground=BG_HUE,
-            cursor="hand2",
-            font=("DejaVu Sans", 7),
-            command=lambda c=clave: self._pl_marcar_revisado(c),
-        ).pack(side="right")
-        tk.Button(
-            cabecera,
-            text="ir",
-            relief="flat",
-            bd=0,
-            bg=BG_HUE,
-            fg=FG,
-            activebackground=ACCENT,
-            activeforeground="#ffffff",
-            cursor="hand2",
-            font=("DejaVu Sans", 7),
-            command=lambda h=hallazgo: self._pl_ir(h),
-        ).pack(side="right", padx=(0, 4))
+        fila = tk.Frame(frame, bg=BG_ROW)
+        fila.pack(fill="x", padx=6, pady=(4, 1))
+        destino = int(referencia.get("grupo", grupo_actual))
         tk.Label(
             fila,
-            text=str(hallazgo.get("mensaje") or ""),
+            text=f"Tarjeta ya mostrada en el grupo {destino + 1}",
             bg=BG_ROW,
-            fg=MUTED if revisado else FG,
+            fg=MUTED,
+            anchor="w",
+            font=("DejaVu Sans", 7, "bold"),
+        ).pack(side="left")
+        if destino != grupo_actual:
+            tk.Button(
+                fila,
+                text="ver en grupo",
+                relief="flat",
+                bd=0,
+                bg=BG_HUE,
+                fg=FG,
+                activebackground=ACCENT,
+                activeforeground="#ffffff",
+                cursor="hand2",
+                font=("DejaVu Sans", 7),
+                command=lambda d=destino: self._pl_ir_a_grupo(d),
+            ).pack(side="right")
+        texto = str(referencia.get("texto") or "")
+        lineas = max(1, texto.count("\n") + 1)
+        caja = tk.Text(
+            frame,
+            height=max(2, lineas),
+            wrap="word",
+            font=("DejaVu Sans", 9),
+            bg="#ffffff",
+            fg=FG,
+            relief="solid",
+            bd=1,
+            padx=5,
+            pady=2,
+            highlightthickness=0,
+        )
+        caja.insert("1.0", texto or "—")
+        caja.configure(state="disabled")
+        caja.pack(fill="x", padx=6, pady=(0, 6))
+        for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            caja.bind(
+                secuencia, lambda e, c=canvas: self._rueda_canvas(e, c)
+            )
+        self._pl_anadir_bloque(canvas, frame, sangria=8, grupo=grupo_actual)
+
+    def _pl_bloques_sin_tarjeta(
+        self, canvas: tk.Canvas, hallazgo: dict
+    ) -> None:
+        items = hallazgo.get("items") or []
+        total = len(items)
+        for posicion, item in enumerate(items, 1):
+            if not isinstance(item, dict):
+                continue
+            if tarjetas_del_hallazgo({"items": [item]}, self._pl_tarjetas):
+                continue
+            etiqueta = (
+                f"Ítem {posicion} de {total} · {item.get('tipo') or '—'} · "
+                f"{item.get('contexto') or '—'} · {pagina_item(item)}"
+            )
+            self._pl_bloque_texto(
+                canvas, etiqueta, str(item.get("texto") or "")
+            )
+
+    def _pl_bloques_documento(
+        self, canvas: tk.Canvas, hallazgo: dict
+    ) -> None:
+        buscado = str(hallazgo.get("buscado") or "")
+        encontrado = str(hallazgo.get("en_documento") or "")
+        if buscado:
+            self._pl_bloque_texto(canvas, "Buscado en la plantilla", buscado)
+        if encontrado:
+            pagina = hallazgo.get("pagina", -1)
+            etiqueta = (
+                etiqueta_pagina(pagina + 1)
+                if isinstance(pagina, int) and pagina >= 0
+                else "sin página"
+            )
+            self._pl_bloque_texto(
+                canvas,
+                f"En el documento · {etiqueta}",
+                encontrado,
+            )
+
+    def _pl_bloque_texto(
+        self, canvas: tk.Canvas, titulo: str, texto: str, sangria: int = 8
+    ) -> None:
+        frame = tk.Frame(
+            canvas,
+            bg=BG_ROW,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+        )
+        tk.Label(
+            frame,
+            text=titulo,
+            bg=BG_ROW,
+            fg=MUTED,
             anchor="w",
             justify="left",
-            wraplength=330,
-            font=("DejaVu Sans", 8),
-        ).pack(fill="x", padx=6)
-        pagina = hallazgo.get("pagina", -1)
-        evidencia = str(hallazgo.get("evidencia") or "")
-        pie: list[str] = []
-        if isinstance(pagina, int) and pagina >= 0:
-            pie.append(f"pág. {pagina + 1}")
-        if evidencia:
-            pie.append(f"«{evidencia}»")
-        if pie:
-            tk.Label(
-                fila,
-                text=" · ".join(pie),
-                bg=BG_ROW,
-                fg=MUTED,
-                anchor="w",
-                justify="left",
-                wraplength=330,
-                font=("DejaVu Sans", 7),
-            ).pack(fill="x", padx=6, pady=(1, 4))
+            wraplength=360,
+            font=("DejaVu Sans", 7, "bold"),
+        ).pack(fill="x", padx=6, pady=(4, 1))
+        lineas = max(1, texto.count("\n") + 1)
+        caja = tk.Text(
+            frame,
+            height=max(2, lineas),
+            wrap="word",
+            font=("DejaVu Sans", 9),
+            bg="#ffffff",
+            fg=FG,
+            relief="solid",
+            bd=1,
+            padx=5,
+            pady=2,
+            highlightthickness=0,
+        )
+        caja.insert("1.0", texto or "—")
+        caja.configure(state="disabled")
+        caja.pack(fill="x", padx=6, pady=(0, 6))
+        for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            caja.bind(
+                secuencia, lambda e, c=canvas: self._rueda_canvas(e, c)
+            )
+        self._pl_anadir_bloque(canvas, frame, sangria=sangria)
 
-    def _pl_marcar_revisado(self, clave: str) -> None:
+    def _pl_marcar_falso_positivo(self, clave: str) -> None:
         if clave in self._pl_revision:
             self._pl_revision.discard(clave)
         else:
             self._pl_revision.add(clave)
-        self._pl_pintar_revisor()
-        self._pl_actualizar_revisor()
+        self._pl_actualizar_barra_revisor()
+        self._pl_redibujar_revisor()
 
-    def _pl_actualizar_revisor(self) -> None:
-        pendientes = sum(
-            1
-            for hallazgo in self._pl_hallazgos
-            if clave_revision(hallazgo) not in self._pl_revision
-        )
-        self.var_pl_revisor_contador.set(contador_revisor(pendientes))
-        self.var_pl_revisor_titulo.set(titulo_revisor(self._pl_revisor_abierto))
-
-    def _pl_ir(self, hallazgo: dict) -> None:
-        """Lleva a la tarjeta del hallazgo (o a los metadatos, si es un dato)."""
-        if hallazgo.get("nivel") == "metadato":
-            if not self._pl_metadatos_abierto:
-                self._pl_alternar_metadatos()
-            self._pl_avisar("El hallazgo está en los metadatos de la cátedra.")
+    def _pl_ir_a_grupo(self, indice: int) -> None:
+        canvas = self._pl_canvas
+        if canvas is None or self._pl_alto_total <= 0:
             return
-        self._pl_sincronizar()
-        mapa = ids_nodos(self._pl_tarjetas)
-        por_id = {valor: ident for ident, valor in mapa.items()}
-        for identificador in hallazgo.get("ids") or []:
-            ident = por_id.get(str(identificador))
-            if ident is None:
-                continue
-            tarjeta = next(
-                (
-                    actual
-                    for actual in self._pl_tarjetas
-                    if _ident(actual) == ident
-                ),
-                None,
-            )
-            if tarjeta is None:
-                continue
-            self._pl_mostrar(tarjeta)
-            self._pl_avisar(f"Tarjeta {ident} · {identificador}")
+        y = self._pl_revisor_grupo_y.get(indice)
+        if y is None:
             return
-        self._pl_avisar(
-            "No encontré esa tarjeta: volvé a correr «Revisar plantilla».",
-            error=True,
-        )
+        try:
+            canvas.yview_moveto(max(0.0, min(1.0, (y - 8) / self._pl_alto_total)))
+        except tk.TclError:
+            pass
 
     def _plantilla_al_mostrar(self) -> None:
         if self._pl_listo:
@@ -4862,10 +5244,20 @@ class Verificador(tk.Tk):
         # El revisor es de este documento: no se arrastran hallazgos ni marcas.
         self._pl_hallazgos = []
         self._pl_revision = set()
+        self._pl_revisor_reparto = []
+        self._pl_revisor_bloques = []
+        self._pl_revisor_grupo_y = {}
+        self._pl_revisor_activo = False
+        for boton in self.__dict__.get("_pl_botones_riel", []):
+            try:
+                boton.configure(state="normal")
+            except tk.TclError:
+                pass
+        etiqueta = self.__dict__.get("_pl_etiqueta_lista")
+        if etiqueta is not None:
+            etiqueta.configure(text="TARJETAS")
         if self.__dict__.get("var_pl_revisor_contador") is not None:
-            self._pl_actualizar_revisor()
-        if self.__dict__.get("_pl_revisor_interior") is not None:
-            self._pl_pintar_revisor()
+            self._pl_actualizar_barra_revisor()
         self._pl_actualizar_titulo_metadatos()
         self._pl_avisar("")
         if self._pl_canvas is not None:
@@ -5088,7 +5480,7 @@ class Verificador(tk.Tk):
     def _pl_texto(self, tarjeta: dict, editor: tk.Text) -> None:
         tarjeta["texto"] = editor.get("1.0", "end-1c")
         lineas = tarjeta["texto"].count("\n") + 1
-        alto = max(2, min(9, lineas))
+        alto = max(2, lineas if self._pl_revisor_activo else min(9, lineas))
         try:
             if int(editor.cget("height")) != alto:
                 editor.configure(height=alto)
@@ -5265,6 +5657,9 @@ class Verificador(tk.Tk):
         canvas = self._pl_canvas
         if canvas is None:
             return
+        if self._pl_revisor_activo:
+            self._pl_redibujar_revisor(enfocar)
+            return
         self._pl_sincronizar()
         try:
             scroll_previo = canvas.yview()[0]
@@ -5358,6 +5753,7 @@ class Verificador(tk.Tk):
         sin_ubicar: set[int],
         rutas: list[tuple[int, str]] | None = None,
         etiquetas_id: dict[str, str] | None = None,
+        revisor: bool = False,
     ) -> None:
         ident = tarjeta.get("ident")
         activa = ident == self.__dict__.get("_pl_activa")
@@ -5415,33 +5811,35 @@ class Verificador(tk.Tk):
                     else (lambda t=tarjeta, p=paso: self._pl_mover(t, p))
                 ),
             ).pack(side="right", padx=(6, 0))
-        # Relaciones en su propia fila: no compiten con el título.
-        fila_rel = tk.Frame(frame, bg=BG_ROW)
-        fila_rel.pack(fill="x", padx=8, pady=(0, 2))
-        if tipo == "cita":
-            # La «prima»: otra cita de la misma unidad, con categoría editable.
-            relaciones = [("hermano", self._pl_agregar_hermano)]
-        else:
-            relaciones = [
-                ("hijo", self._pl_agregar_hijo),
-                ("padre", self._pl_agregar_padre),
-            ]
-            if tarjeta.get("padre") is not None:
-                relaciones.append(("tío", self._pl_agregar_tio))
-            relaciones.append(("hermano", self._pl_agregar_hermano))
-        for texto, accion in relaciones:
-            tk.Button(
-                fila_rel,
-                text=texto,
-                relief="flat",
-                bd=0,
-                bg=BG_ROW,
-                fg=MUTED,
-                activebackground=BG_HUE,
-                cursor="hand2",
-                font=("DejaVu Sans", 8),
-                command=lambda t=tarjeta, a=accion: a(t),
-            ).pack(side="left", padx=(0, 6))
+        # Relaciones en su propia fila: no compiten con el título. En el
+        # revisor no se ofrecen porque crearían tarjetas fuera de los grupos.
+        if not revisor:
+            fila_rel = tk.Frame(frame, bg=BG_ROW)
+            fila_rel.pack(fill="x", padx=8, pady=(0, 2))
+            if tipo == "cita":
+                # La «prima»: otra cita de la misma unidad.
+                relaciones = [("hermano", self._pl_agregar_hermano)]
+            else:
+                relaciones = [
+                    ("hijo", self._pl_agregar_hijo),
+                    ("padre", self._pl_agregar_padre),
+                ]
+                if tarjeta.get("padre") is not None:
+                    relaciones.append(("tío", self._pl_agregar_tio))
+                relaciones.append(("hermano", self._pl_agregar_hermano))
+            for texto, accion in relaciones:
+                tk.Button(
+                    fila_rel,
+                    text=texto,
+                    relief="flat",
+                    bd=0,
+                    bg=BG_ROW,
+                    fg=MUTED,
+                    activebackground=BG_HUE,
+                    cursor="hand2",
+                    font=("DejaVu Sans", 8),
+                    command=lambda t=tarjeta, a=accion: a(t),
+                ).pack(side="left", padx=(0, 6))
         if tipo in ("unidad", "punto", "subpunto", "nodo"):
             defecto = tipo_libre or {
                 "unidad": "unidad",
@@ -5554,10 +5952,16 @@ class Verificador(tk.Tk):
             undo=True,
             highlightthickness=0,
         )
-        editor.insert("1.0", tarjeta.get("texto") or "")
-        alto = max(2, min(9, (tarjeta.get("texto") or "").count("\n") + 1))
+        texto_tarjeta = tarjeta.get("texto") or ""
+        editor.insert("1.0", texto_tarjeta)
+        lineas = texto_tarjeta.count("\n") + 1
+        alto = max(2, lineas if revisor else min(9, lineas))
         editor.configure(height=alto)
         editor.pack(fill="x", padx=8, pady=(0, 8))
+        # El cursor queda al final después de insertar: mostramos el comienzo
+        # para que la tarjeta no aparezca «recortada» por abajo.
+        editor.mark_set("insert", "1.0")
+        editor.see("1.0")
         editor.bind(
             "<KeyRelease>", lambda _e, t=tarjeta, w=editor: self._pl_texto(t, w)
         )
@@ -5582,6 +5986,9 @@ class Verificador(tk.Tk):
         self._pl_frames[ident] = {"frame": frame, "item": item, "editor": editor}
 
     def _pl_reubicar(self) -> None:
+        if self._pl_revisor_activo:
+            self._pl_reubicar_revisor()
+            return
         canvas = self._pl_canvas
         if canvas is None:
             return
@@ -5660,14 +6067,9 @@ class Verificador(tk.Tk):
         )
         # Las marcas del revisor viajan con la plantilla; el resto del JSON las
         # ignora (son claves de trabajo humano, no de estructura).
-        provenance = verdad.get("provenance")
-        if not isinstance(provenance, dict):
-            provenance = {"fecha": "", "autor": "", "nota": ""}
-            verdad["provenance"] = provenance
-        provenance["revision"] = sorted(
-            self.__dict__.get("_pl_revision", set())
+        return aplicar_revision(
+            verdad, self.__dict__.get("_pl_revision", set())
         )
-        return verdad
 
     def _pl_guardar(self) -> None:
         self._pl_sincronizar()
@@ -5781,9 +6183,8 @@ class Verificador(tk.Tk):
         )
         self._pl_revision = _revision_de(datos)
         self._pl_hallazgos = []
-        if self.__dict__.get("_pl_revisor_interior") is not None:
-            self._pl_pintar_revisor()
-        self._pl_actualizar_revisor()
+        if self.__dict__.get("var_pl_revisor_contador") is not None:
+            self._pl_actualizar_barra_revisor()
         self._pl_actualizar_titulo_metadatos()
         self._pl_redibujar()
         self._pl_avisar(
@@ -5802,6 +6203,13 @@ class Verificador(tk.Tk):
         self._pl_nota_visor = aviso
         if not comando:
             self._pl_avisar(aviso, error=True)
+            return
+        # Un solo visor por documento: si ya hay una ventana con este archivo
+        # (de esta app o de una corrida anterior), se reutiliza y se acomoda.
+        if ventana_por_titulo(self._wmctrl_lp(), ruta.stem):
+            self._visor_documento = self.documento
+            self._pl_avisar("El original ya estaba abierto: se reutiliza.")
+            self.after(300, self._acomodar_ventanas)
             return
         self._cerrar_visor_sistema()
         try:
