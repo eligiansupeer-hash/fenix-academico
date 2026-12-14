@@ -1269,3 +1269,120 @@ def test_cli_comparar_imprime_primero_la_tabla_por_tipo(tmp_path: Path):
     datos = json.loads(proceso.stdout)
     assert datos["tabla"][1]["tipo"] == "unidad"
     assert datos["coincidencias"] == {"unidad": 1, "punto": 1}
+
+
+# ---------------------------------------------------------------------------
+# Nota opcional y año de cursada
+# ---------------------------------------------------------------------------
+
+
+def test_validar_acepta_nota_texto_y_rechaza_no_texto():
+    from fenix_engine.verdad import normalizar_anio_cursada
+
+    assert normalizar_anio_cursada("") == ""
+    verdad = _verdad()
+    verdad["nodos"] = [
+        _nodo("unidad", "Unidad I", citas=[_cita("Obra")]),
+    ]
+    verdad["nodos"][0]["nota"] = "revisar contra el PDF"
+    verdad["nodos"][0]["citas"][0]["nota"] = "cita de la unidad"
+    assert validar(verdad) == []
+
+    verdad["nodos"][0]["nota"] = 123
+    assert any("nodos[0].nota" in error for error in validar(verdad))
+    verdad["nodos"][0]["nota"] = "ok"
+    verdad["nodos"][0]["citas"][0]["nota"] = ["no", "texto"]
+    assert any("citas[0].nota" in error for error in validar(verdad))
+
+    sin_nota = _verdad()
+    sin_nota["nodos"] = [_nodo("unidad", "Unidad I")]
+    assert validar(sin_nota) == []
+
+
+def test_canonico_limpia_nota_y_omite_vacia():
+    from fenix_engine.verdad import _canonico
+
+    verdad = _verdad()
+    verdad["nodos"] = [
+        _nodo(
+            "unidad",
+            "Unidad I",
+            citas=[
+                {**_cita("Obra"), "nota": "  con espacios  "},
+                {**_cita("Otra"), "nota": "   "},
+            ],
+        )
+    ]
+    verdad["nodos"][0]["nota"] = "  nota nodo \n"
+    limpia = _canonico(verdad)
+    assert limpia["nodos"][0]["nota"] == "nota nodo"
+    assert limpia["nodos"][0]["citas"][0]["nota"] == "con espacios"
+    assert "nota" not in limpia["nodos"][0]["citas"][1]
+
+
+def test_normalizar_anio_cursada_formas():
+    from fenix_engine.verdad import normalizar_anio_cursada
+
+    for formas, esperado in (
+        (("tercero", "tercer", "3", "III", "3.º", "3º", "3°", "3er"), "3"),
+        (("primero", "primer", "1", "I", "1ro", "1er"), "1"),
+        (("quinto", "5", "V"), "5"),
+        (("séptimo", "septimo", "setimo", "7", "VII"), "7"),
+        (("décimo", "decimo", "10", "X"), "10"),
+        (("segundo", "2", "II"), "2"),
+    ):
+        for forma in formas:
+            assert normalizar_anio_cursada(forma) == esperado, forma
+    assert normalizar_anio_cursada("  TERCERO ") == "3"
+    assert normalizar_anio_cursada("raro") == "raro"
+    assert normalizar_anio_cursada("  ") == ""
+    assert normalizar_anio_cursada("") == ""
+
+
+def test_comparar_metadato_anio_cursada_normaliza_equivalencias():
+    plantilla = _verdad()
+    plantilla["metadatos"]["anio_cursada"] = "tercero"
+    for valor in ("3", "III", "3.º"):
+        parsed = {
+            "unidades": [],
+            "citas": [],
+            "metadatos": {"curso": valor},
+        }
+        assert comparar(plantilla, parsed) == [], valor
+    parsed = {
+        "unidades": [],
+        "citas": [],
+        "metadatos": {"anio_curso": "cuarto"},
+    }
+    diffs = comparar(plantilla, parsed)
+    assert [(dif["tipo"], dif["nivel"], dif["contexto"]) for dif in diffs] == [
+        ("meta", "metadato", "anio_cursada")
+    ]
+
+
+def test_verdad_vacia_incluye_anio_cursada_vacio():
+    verdad = verdad_vacia("demo")
+    assert verdad["metadatos"]["anio_cursada"] == ""
+    assert "anio_cursada" in verdad["metadatos"]
+
+
+def test_guardar_y_cargar_conservan_nota_y_anio_cursada(tmp_path):
+    verdad = _verdad()
+    verdad["metadatos"]["anio_cursada"] = "III"
+    verdad["nodos"] = [
+        {
+            **_nodo(
+                "unidad",
+                "Unidad I",
+                citas=[{**_cita("Obra"), "nota": "  nota de cita  "}],
+            ),
+            "nota": "nota de nodo",
+        }
+    ]
+    ruta = tmp_path / "verdad.json"
+    guardar(verdad, ruta)
+    vuelta = cargar(ruta)
+    assert vuelta["metadatos"]["anio_cursada"] == "III"
+    assert vuelta["nodos"][0]["nota"] == "nota de nodo"
+    assert vuelta["nodos"][0]["citas"][0]["nota"] == "nota de cita"
+    assert vuelta["nodos"][0]["citas"][0]["texto"] == "Obra"

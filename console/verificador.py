@@ -1867,6 +1867,7 @@ CAMPOS_METADATOS = (
     ("carrera", "carrera"),
     ("catedra", "cátedra"),
     ("anio", "año"),
+    ("anio_cursada", "año de cursada"),
     ("vigencia", "vigencia"),
     ("regimen", "régimen"),
     ("carga_horaria", "carga horaria"),
@@ -3199,8 +3200,21 @@ def validar_tarjetas(tarjetas: list[dict]) -> list[str]:
     return errores
 
 
+def _nota_limpia(tarjeta: dict) -> str:
+    """Nota opcional de la tarjeta, sin espacios sobrantes; vacía si no hay."""
+    return _texto_limpio(tarjeta.get("nota"))
+
+
+def resumen_nota(nota: object, maximo: int = 46) -> str:
+    """Resumen de una línea para el botón/control de nota de la tarjeta."""
+    limpio = " ".join(str(nota or "").split())
+    if len(limpio) <= maximo:
+        return limpio
+    return limpio[: maximo - 1].rstrip() + "…"
+
+
 def _cita_json(tarjeta: dict) -> dict:
-    return {
+    cita = {
         "texto": _texto_limpio(tarjeta.get("texto")),
         "categoria": _CATEGORIA_VERDAD.get(
             _texto_limpio(tarjeta.get("categoria")), "obligatoria"
@@ -3208,12 +3222,16 @@ def _cita_json(tarjeta: dict) -> dict:
         "paginas": "",
         "pertenece_a": referencias_cita(tarjeta),
     }
+    nota = _nota_limpia(tarjeta)
+    if nota:
+        cita["nota"] = nota
+    return cita
 
 
 def _nodo_json(nodo: dict, profundidad: int) -> dict:
     """Nodo del esquema v2: id estable, tipo libre, título, citas y hijos."""
     tarjeta = nodo.get("tarjeta") or {}
-    return {
+    datos = {
         "id": _texto_limpio(tarjeta.get("id")),
         "tipo": _tipo_libre(tarjeta, profundidad),
         "titulo": _texto_limpio(tarjeta.get("texto")),
@@ -3222,6 +3240,10 @@ def _nodo_json(nodo: dict, profundidad: int) -> dict:
             _nodo_json(hijo, profundidad + 1) for hijo in nodo.get("hijos") or []
         ],
     }
+    nota = _nota_limpia(tarjeta)
+    if nota:
+        datos["nota"] = nota
+    return datos
 
 
 def construir_verdad(
@@ -3367,6 +3389,7 @@ def tarjetas_desde_verdad(
         *,
         id_nodo: str = "",
         pertenece: list[str] | None = None,
+        nota: object = "",
     ) -> dict:
         tarjeta = nueva_tarjeta(
             tipo, len(tarjetas) + 1, _texto_limpio(texto), _texto_limpio(categoria), padre
@@ -3375,6 +3398,9 @@ def tarjetas_desde_verdad(
             tarjeta["id"] = id_nodo
         if pertenece is not None:
             tarjeta["pertenece_a"] = list(pertenece)
+        nota_limpia = _texto_limpio(nota)
+        if nota_limpia:
+            tarjeta["nota"] = nota_limpia
         tarjetas.append(tarjeta)
         return tarjeta
 
@@ -3396,6 +3422,7 @@ def tarjetas_desde_verdad(
                 tipo_libre,
                 padre,
                 id_nodo=_texto_limpio(nodo.get("id")),
+                nota=nodo.get("nota"),
             )
             for cita in nodo.get("citas") or []:
                 if isinstance(cita, dict):
@@ -3405,6 +3432,7 @@ def tarjetas_desde_verdad(
                         categoria_de(cita),
                         tarjeta["ident"],
                         pertenece=referencias(cita),
+                        nota=cita.get("nota"),
                     )
             recorrer(nodo.get("hijos") or [], tarjeta["ident"])
 
@@ -3420,6 +3448,7 @@ def tarjetas_desde_verdad(
                 categoria_de(cita),
                 PADRE_GENERAL,
                 pertenece=referencias(cita),
+                nota=cita.get("nota"),
             )
     if tarjetas or nodos:
         migrar_pertenece(tarjetas)
@@ -6014,6 +6043,40 @@ class Verificador(tk.Tk):
         self._pl_avisar(f"+ tío de {tarjeta.get('ident')} (hermano de {padre_id})")
         self._pl_mostrar(tio)
 
+    def _pl_abrir_nota(self, boton: tk.Button, editor: tk.Text) -> None:
+        """Muestra el editor completo de la nota al pulsar el resumen."""
+        try:
+            boton.pack_forget()
+            editor.pack(fill="x", pady=(2, 0))
+            editor.focus_set()
+            editor.see("1.0")
+            self.after(10, self._pl_reubicar)
+        except tk.TclError:
+            pass
+
+    def _pl_nota(
+        self, tarjeta: dict, editor: tk.Text, boton: tk.Button | None = None
+    ) -> None:
+        """Autoguarda la nota en la tarjeta, sin redibujar ni mover nada."""
+        try:
+            nota = editor.get("1.0", "end-1c")
+        except tk.TclError:
+            return
+        if nota.strip():
+            tarjeta["nota"] = nota
+            if boton is not None:
+                try:
+                    boton.configure(text=f"nota: {resumen_nota(nota)}")
+                except tk.TclError:
+                    pass
+        else:
+            tarjeta.pop("nota", None)
+            if boton is not None:
+                try:
+                    boton.configure(text="+ nota")
+                except tk.TclError:
+                    pass
+
     def _pl_texto(self, tarjeta: dict, editor: tk.Text) -> None:
         tarjeta["texto"] = editor.get("1.0", "end-1c")
         lineas = tarjeta["texto"].count("\n") + 1
@@ -6200,6 +6263,16 @@ class Verificador(tk.Tk):
                 tarjeta["texto"] = datos["editor"].get("1.0", "end-1c")
             except tk.TclError:
                 pass
+            nota_editor = datos.get("nota_editor")
+            if nota_editor is not None:
+                try:
+                    nota = nota_editor.get("1.0", "end-1c")
+                except tk.TclError:
+                    continue
+                if nota.strip():
+                    tarjeta["nota"] = nota
+                else:
+                    tarjeta.pop("nota", None)
 
     def _pl_redibujar(self, enfocar: dict | None = None) -> None:
         canvas = self._pl_canvas
@@ -6533,9 +6606,80 @@ class Verificador(tk.Tk):
         )
         for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             editor.bind(secuencia, lambda e, w=editor: self._rueda_texto(e, w))
+        # Nota opcional de la tarjeta (nodo o cita): resumen de una línea y,
+        # al pulsarlo, un Text de dos líneas que autoguarda sin redibujar.
+        fila_nota = tk.Frame(frame, bg=BG_ROW)
+        fila_nota.pack(fill="x", padx=8, pady=(0, 6))
+        nota_actual = _texto_limpio(tarjeta.get("nota"))
+        boton_nota = tk.Button(
+            fila_nota,
+            text=(
+                f"nota: {resumen_nota(nota_actual)}"
+                if nota_actual
+                else "+ nota"
+            ),
+            relief="flat",
+            bd=0,
+            bg=BG_ROW,
+            fg=MUTED,
+            activebackground=BG_HUE,
+            cursor="hand2",
+            anchor="w",
+            justify="left",
+            wraplength=420,
+            font=("DejaVu Sans", 8),
+        )
+        boton_nota.pack(fill="x", anchor="w")
+        nota_editor = tk.Text(
+            fila_nota,
+            height=2,
+            wrap="word",
+            font=("DejaVu Sans", 9),
+            bg="#ffffff",
+            fg=FG,
+            relief="solid",
+            bd=1,
+            padx=5,
+            pady=2,
+            undo=True,
+            highlightthickness=0,
+        )
+        if nota_actual:
+            nota_editor.insert("1.0", nota_actual)
+        nota_editor.bind(
+            "<KeyRelease>",
+            lambda _e, t=tarjeta, w=nota_editor, b=boton_nota: self._pl_nota(
+                t, w, b
+            ),
+        )
+        nota_editor.bind(
+            "<<Paste>>",
+            lambda _e, t=tarjeta, w=nota_editor, b=boton_nota: self.after(
+                10, lambda: self._pl_nota(t, w, b)
+            ),
+        )
+        nota_editor.bind(
+            "<<Cut>>",
+            lambda _e, t=tarjeta, w=nota_editor, b=boton_nota: self.after(
+                10, lambda: self._pl_nota(t, w, b)
+            ),
+        )
+        for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            nota_editor.bind(
+                secuencia, lambda e, w=nota_editor: self._rueda_texto(e, w)
+            )
+        boton_nota.configure(
+            command=lambda b=boton_nota, w=nota_editor: self._pl_abrir_nota(b, w)
+        )
         item = canvas.create_window((0, 0), window=frame, anchor="nw")
         self._pl_items.append(item)
-        self._pl_frames[ident] = {"frame": frame, "item": item, "editor": editor}
+        self._pl_frames[ident] = {
+            "frame": frame,
+            "item": item,
+            "editor": editor,
+            "nota_editor": nota_editor,
+            "nota_boton": boton_nota,
+        }
 
     def _pl_reubicar(self) -> None:
         if self.__dict__.get("_pl_revisor_activo", False):

@@ -1796,7 +1796,7 @@ def test_comando_visor_prefiere_atril_y_no_usa_xdg_open(monkeypatch):
 
 def test_titulo_metadatos_resume_lo_cargado_y_cambia_la_flecha():
     vacio = titulo_metadatos({}, abierto=False)
-    assert vacio == "Metadatos de la cátedra ▸ (0/10)"
+    assert vacio == "Metadatos de la cátedra ▸ (0/11)"
     cargados = {
         "institucion": "UNSJ",
         "carrera": "Trabajo Social",
@@ -1805,10 +1805,10 @@ def test_titulo_metadatos_resume_lo_cargado_y_cambia_la_flecha():
     }
     abierto = titulo_metadatos(cargados, abierto=True)
     assert abierto == (
-        "Metadatos de la cátedra ▾ (4/10) · UNSJ · Trabajo Social · 2026"
+        "Metadatos de la cátedra ▾ (4/11) · UNSJ · Trabajo Social · 2026"
     )
-    assert contar_metadatos(cargados) == (4, 10)
-    assert contar_metadatos({"anio": "   "}) == (0, 10)
+    assert contar_metadatos(cargados) == (4, 11)
+    assert contar_metadatos({"anio": "   "}) == (0, 11)
 
 
 def test_resumen_metadatos_cae_a_otro_campo_si_faltan_los_tres():
@@ -2704,3 +2704,68 @@ def test_round_trip_de_cuatro_plantillas_reales_sin_perdida():
         )
         vueltas, _, _ = tarjetas_desde_verdad(verdad)
         assert firma(vueltas) == firma(tarjetas)
+
+
+# ------------------------------------------- nota por tarjeta y año de cursada
+def test_resumen_nota_es_una_linea_corta():
+    assert verificador.resumen_nota("") == ""
+    assert verificador.resumen_nota("revisar  contra\nel PDF") == (
+        "revisar contra el PDF"
+    )
+    largo = verificador.resumen_nota("x" * 80)
+    assert largo.endswith("…")
+    assert len(largo) <= 46
+
+
+def test_pl_nota_autoguarda_y_borra_sin_tocar_el_resto():
+    class _BotonFalso:
+        def __init__(self) -> None:
+            self.texto = "+ nota"
+
+        def configure(self, **cambios: object) -> None:
+            self.texto = str(cambios.get("text", self.texto))
+
+    tarjeta = nueva_tarjeta("cita", 1, "Obra", "general", padre=PADRE_GENERAL)
+    app = _app_plantilla([tarjeta])
+    boton = _BotonFalso()
+    app._pl_nota(tarjeta, _TextoFalso("nota de la cita"), boton)
+    assert tarjeta["nota"] == "nota de la cita"
+    assert boton.texto == "nota: nota de la cita"
+    app._pl_nota(tarjeta, _TextoFalso("   "), boton)
+    assert "nota" not in tarjeta
+    assert boton.texto == "+ nota"
+
+
+def test_nota_y_anio_cursada_van_y_vuelven_en_la_plantilla():
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("cita", 2, "Obra", "obligatoria", padre=1),
+    ]
+    tarjetas[0]["nota"] = "  nota del nodo  "
+    tarjetas[1]["nota"] = "nota de la cita"
+    verdad = construir_verdad(
+        tarjetas,
+        metadatos={"anio_cursada": "tercero"},
+        documento="p.pdf",
+        proyecto="p",
+    )
+    assert verdad["metadatos"]["anio_cursada"] == "tercero"
+    assert verdad["nodos"][0]["nota"] == "nota del nodo"
+    assert verdad["nodos"][0]["citas"][0]["nota"] == "nota de la cita"
+    vueltas, metadatos, _ = tarjetas_desde_verdad(verdad)
+    assert metadatos["anio_cursada"] == "tercero"
+    assert vueltas[0]["nota"] == "nota del nodo"
+    assert vueltas[1]["nota"] == "nota de la cita"
+
+    # Nota vacía: no se guarda la clave.
+    tarjetas[1]["nota"] = "   "
+    verdad_vacia_nota = construir_verdad(
+        tarjetas, documento="p.pdf", proyecto="p"
+    )
+    assert "nota" not in verdad_vacia_nota["nodos"][0]["citas"][0]
+
+
+def test_campos_metadatos_incluyen_anio_cursada_despues_de_anio():
+    claves = [clave for clave, _etiqueta in verificador.CAMPOS_METADATOS]
+    assert claves.index("anio_cursada") == claves.index("anio") + 1
+    assert dict(verificador.CAMPOS_METADATOS)["anio_cursada"] == "año de cursada"

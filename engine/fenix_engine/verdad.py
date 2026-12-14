@@ -88,6 +88,7 @@ CAMPOS_META = (
     "carrera",
     "catedra",
     "anio",
+    "anio_cursada",
     "vigencia",
     "regimen",
     "carga_horaria",
@@ -121,6 +122,7 @@ _MAPA_META = {
     "carrera": ("carrera",),
     "catedra": ("catedra",),
     "anio": ("anio_documento", "anio"),
+    "anio_cursada": ("anio_cursada", "curso", "anio_curso", "ano_curso"),
     "vigencia": ("vigencia_declarada", "vigencia"),
     "regimen": ("regimen",),
     "carga_horaria": ("carga_horaria",),
@@ -292,7 +294,28 @@ def _canonico(datos: Any) -> Any:
     base.setdefault("observaciones", "")
     nodos = base.get("nodos", [])
     base["nodos"] = _nodos_canonicos(nodos) if isinstance(nodos, list) else nodos
+    for clave in ("citas_generales", "citas_raiz"):
+        lista = base.get(clave)
+        if isinstance(lista, list):
+            base[clave] = [
+                _nota_canonica(cita) if isinstance(cita, dict) else cita
+                for cita in lista
+            ]
     return base
+
+
+def _nota_canonica(objeto: dict) -> dict:
+    """Copia un objeto y deja ``nota`` limpia; si queda vacía la omite."""
+    copia = dict(objeto)
+    if "nota" in copia:
+        nota = copia["nota"]
+        if isinstance(nota, str):
+            limpia = nota.strip()
+            if limpia:
+                copia["nota"] = limpia
+            else:
+                copia.pop("nota", None)
+    return copia
 
 
 def _nodos_canonicos(nodos: list[Any]) -> list[Any]:
@@ -301,10 +324,15 @@ def _nodos_canonicos(nodos: list[Any]) -> list[Any]:
         if not isinstance(nodo, dict):
             resultado.append(nodo)
             continue
-        canonico = dict(nodo)
+        canonico = _nota_canonica(nodo)
         canonico["tipo"] = _normalizar_tipo(nodo.get("tipo", ""))
         canonico["titulo"] = nodo.get("titulo", "")
-        canonico["citas"] = nodo.get("citas", [])
+        citas = nodo.get("citas", [])
+        canonico["citas"] = (
+            [_nota_canonica(cita) if isinstance(cita, dict) else cita for cita in citas]
+            if isinstance(citas, list)
+            else citas
+        )
         hijos = nodo.get("hijos", [])
         canonico["hijos"] = (
             _nodos_canonicos(hijos) if isinstance(hijos, list) else hijos
@@ -365,6 +393,8 @@ def _validar_cita(cita: Any, ruta: str, errores: list[str]) -> None:
     paginas = cita.get("paginas", "")
     if not isinstance(paginas, str):
         errores.append(f"{ruta}.paginas: debe ser texto (por ejemplo \"12-15\")")
+    if "nota" in cita and not isinstance(cita.get("nota"), str):
+        errores.append(f"{ruta}.nota: debe ser texto")
 
 
 def _validar_citas(citas: Any, ruta: str, errores: list[str]) -> None:
@@ -399,6 +429,8 @@ def _validar_arbol(nodos: Any, errores: list[str]) -> None:
         titulo = nodo.get("titulo")
         if not isinstance(titulo, str) or not titulo.strip():
             errores.append(f"{ruta}.titulo: no puede estar vacío")
+        if "nota" in nodo and not isinstance(nodo.get("nota"), str):
+            errores.append(f"{ruta}.nota: debe ser texto")
         _validar_citas(nodo.get("citas", []), f"{ruta}.citas", errores)
         hijos = nodo.get("hijos", [])
         if not isinstance(hijos, list):
@@ -536,6 +568,71 @@ def normalizar(texto: Any) -> str:
             break
         cadena = sin_marcador
     return cadena.strip(_CIERRE)
+
+
+# ---------------------------------------------------------------------------
+# Año de cursada
+# ---------------------------------------------------------------------------
+
+_ANIO_CURSADA_PALABRAS = {
+    "primero": "1",
+    "primer": "1",
+    "segundo": "2",
+    "tercero": "3",
+    "tercer": "3",
+    "cuarto": "4",
+    "quinto": "5",
+    "sexto": "6",
+    "septimo": "7",
+    "setimo": "7",
+    "octavo": "8",
+    "noveno": "9",
+    "decimo": "10",
+}
+_ANIO_CURSADA_ROMANOS = {
+    "i": "1",
+    "ii": "2",
+    "iii": "3",
+    "iv": "4",
+    "v": "5",
+    "vi": "6",
+    "vii": "7",
+    "viii": "8",
+    "ix": "9",
+    "x": "10",
+}
+
+
+def normalizar_anio_cursada(valor: str) -> str:
+    """Año de cursada canónico en arábigo (``1``..``10``) o texto normalizado.
+
+    Acepta ``3``, ``3°``, ``3º``, ``3.º``, ``3er``, ``III``, ``tercero`` y
+    ``tercer``; sin acentos, mayúsculas ni espacios sobrantes. Si no reconoce
+    la forma devuelve el texto normalizado; vacío devuelve ``""``.
+    """
+    if valor is None:
+        return ""
+    cadena = unicodedata.normalize("NFKD", str(valor))
+    cadena = "".join(
+        caracter for caracter in cadena if not unicodedata.combining(caracter)
+    )
+    limpio = _ESPACIOS.sub(" ", cadena.lower()).strip()
+    if not limpio:
+        return ""
+    compacto = re.sub(r"[.\s°ºª]+", "", limpio)
+    coincidencia = re.fullmatch(
+        r"(\d{1,2})(?:ro|ra|er|do|da|to|ta|mo|no|vo|o|a)?", compacto
+    )
+    if coincidencia:
+        numero = int(coincidencia.group(1))
+        if 1 <= numero <= 10:
+            return str(numero)
+        return limpio
+    if compacto in _ANIO_CURSADA_ROMANOS:
+        return _ANIO_CURSADA_ROMANOS[compacto]
+    if compacto in _ANIO_CURSADA_PALABRAS:
+        return _ANIO_CURSADA_PALABRAS[compacto]
+    return limpio
 
 
 # ---------------------------------------------------------------------------
@@ -1397,7 +1494,10 @@ def _comparar_metadatos(v: dict, parsed: dict, diffs: list[dict]) -> None:
         if not isinstance(esperado, str) or not esperado.strip():
             continue
         obtenido = _plano(_valor_meta(parsed, campo))
-        if normalizar(esperado) == normalizar(obtenido):
+        normalizar_campo = (
+            normalizar_anio_cursada if campo == "anio_cursada" else normalizar
+        )
+        if normalizar_campo(esperado) == normalizar_campo(obtenido):
             continue
         diffs.append(
             _dif(
