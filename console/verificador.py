@@ -2264,9 +2264,6 @@ def destino_tarjeta(tarjetas: list[dict], tipo: str) -> str | None:
     if tipo == "subpunto":
         return "punto" if _ultimo_por_tipo(tarjetas, ("punto",)) is not None else None
     if tipo == "cita":
-        for tarjeta in reversed(tarjetas):
-            if tarjeta.get("tipo") in ("subpunto", "punto", "nodo"):
-                return str(tarjeta.get("tipo"))
         return "general"
     return None
 
@@ -2277,17 +2274,16 @@ def armar_arbol(tarjetas: list[dict]) -> dict:
     Cada nodo conserva la referencia a su tarjeta para poder mostrar sangría y
     guardar el texto sin duplicarlo. ``padre`` manda: un nodo o una cita pueden
     colgar de un nodo que aparece **más abajo** en la lista, porque los nodos se
-    registran primero y la anidación se resuelve después (la bibliografía
-    específica suele llegar al final del documento). Solo cuando la tarjeta no
-    declara ``padre`` se usa la inferencia histórica por orden: unidad → punto →
-    subpunto y la cita en el último nodo interno abierto.
+    registran primero y la anidación se resuelve después. Los nodos punto y
+    subpunto sin ``padre`` se infieren por orden (unidad → punto → subpunto),
+    pero **las citas nunca**: una cita sin ``padre`` explícito va a
+    ``citas_generales`` con ``pertenece_a: []``.
 
     Las citas pueden declarar un destino sin nodo: ``PADRE_GENERAL`` las manda a
-    ``citas_generales`` (bibliografía general) y ``PADRE_RAIZ`` a ``citas_raiz``
-    (bibliografía de todo el documento). En los nodos, ``PADRE_RAIZ`` es la raíz
-    explícita: el nodo no se infiere por orden aunque sea un punto. Una cita
-    cuyo ``padre`` ya no existe va a la bibliografía general en lugar de
-    perderse.
+    ``citas_generales`` y ``PADRE_RAIZ`` a ``citas_raiz`` (bibliografía de todo
+    el documento). En los nodos, ``PADRE_RAIZ`` es la raíz explícita: el nodo no
+    se infiere por orden aunque sea un punto. Una cita cuyo ``padre`` ya no
+    existe va a la bibliografía general en lugar de perderse.
     """
     arbol: dict = {
         "nodos": [],
@@ -2305,18 +2301,14 @@ def armar_arbol(tarjetas: list[dict]) -> dict:
 
     padres: dict[int, int] = {}
     raices: list[int] = []
-    historico_cita: dict[int, int | None] = {}
     ultimo_unidad: dict | None = None
     ultimo_punto: dict | None = None
-    ultimo_interno: dict | None = None
 
-    # Paso 2: en orden de lectura, resolver el padre de cada nodo y anotar en
-    # qué contenedor caería una cita sin destino explícito.
+    # Paso 2: en orden de lectura, resolver el padre de cada nodo.
     for tarjeta in tarjetas:
         tipo = tarjeta.get("tipo")
         ident = _ident(tarjeta)
         if tipo == "cita":
-            historico_cita[ident] = _ident(ultimo_interno) if ultimo_interno else None
             continue
         nodo = nodos[ident]
         # «raíz» explícita: el nodo va a la raíz aunque sea un punto. Sin esto
@@ -2350,20 +2342,13 @@ def armar_arbol(tarjetas: list[dict]) -> dict:
         if efectivo == "unidad":
             ultimo_unidad = nodo
             ultimo_punto = None
-            ultimo_interno = nodo
         elif efectivo == "punto":
             ultimo_punto = nodo
-            ultimo_interno = nodo
-        elif efectivo == "subpunto":
-            ultimo_interno = nodo
         elif padre is None and tipo == "nodo":
             # Contenedor raíz (bloque, guía, eje): abre sección nueva y los
             # puntos siguientes no deben colgar de la unidad anterior.
             ultimo_unidad = None
             ultimo_punto = None
-            ultimo_interno = nodo
-        else:
-            ultimo_interno = nodo
 
     # Paso 3: colgar los hijos en orden de lectura y descartar ciclos: lo que no
     # se alcanza desde una raíz no puede serializarse, así que se avisa.
@@ -2394,9 +2379,11 @@ def armar_arbol(tarjetas: list[dict]) -> dict:
             arbol["citas_raiz"].append(tarjeta)
             continue
         padre_id = _padre_ident(destino)
-        if padre_id is None:
-            padre_id = historico_cita.get(_ident(tarjeta))
-        contenedor = nodos.get(padre_id) if padre_id in alcanzables else None
+        contenedor = (
+            nodos.get(padre_id)
+            if padre_id is not None and padre_id in alcanzables
+            else None
+        )
         if contenedor is None:
             arbol["citas_generales"].append(tarjeta)
         else:
@@ -2679,39 +2666,13 @@ def mover_a_rama(tarjetas: list[dict], tarjeta: dict, destino: int | str) -> str
 
 
 def orden_visible(tarjetas: list[dict], arbol: dict | None = None) -> list[dict]:
-    """Tarjetas en el orden en que se muestran: nodo, sus citas y sus hijos.
+    """Tarjetas en el orden exacto de la lista, sin reordenar por árbol.
 
-    El árbol manda sobre la lista. Así una cita asignada a una unidad con
-    «Pertenece a» se ve debajo de esa unidad aunque su tarjeta esté al final
-    del documento, que es como llega la bibliografía específica del parser.
-    Las citas del documento (``raiz``) y la bibliografía general van al final,
-    después de todas las raíces.
+    La lista es el orden de inserción que la usuaria controla con ↑/↓. La
+    profundidad del árbol solo decide la sangría; una cita asignada a una
+    unidad no se mueve visualmente de su lugar en la lista.
     """
-    arbol = arbol if arbol is not None else armar_arbol(tarjetas)
-    visibles: list[dict] = []
-    vistos: set[int] = set()
-
-    def agregar(tarjeta: dict) -> None:
-        if id(tarjeta) in vistos:
-            return
-        vistos.add(id(tarjeta))
-        visibles.append(tarjeta)
-
-    def recorrer(nodos: list[dict]) -> None:
-        for nodo in nodos:
-            agregar(nodo["tarjeta"])
-            for cita in nodo.get("citas") or []:
-                agregar(cita)
-            recorrer(nodo.get("hijos") or [])
-
-    recorrer(arbol["nodos"])
-    for cita in [*arbol["citas_raiz"], *arbol["citas_generales"]]:
-        agregar(cita)
-    for tarjeta in arbol["sin_ubicar"]:
-        agregar(tarjeta)
-    for tarjeta in tarjetas:  # ningún resto se pierde de la pantalla
-        agregar(tarjeta)
-    return visibles
+    return list(tarjetas)
 
 
 def rutas_nodos(tarjetas: list[dict]) -> list[tuple[int, str]]:
@@ -2857,7 +2818,7 @@ def asignar_pertenece(
 def resumen_etiquetas(etiquetas: dict[str, str], refs: list[str]) -> str:
     """Resumen corto de una selección: ``U1, U2`` o ``bibliografía general``."""
     if not refs:
-        return "bibliografía general"
+        return "sin asignar"
     cortos: list[str] = []
     for ref in refs:
         etiqueta = etiquetas.get(ref)
@@ -3146,10 +3107,10 @@ def migrar_pertenece(tarjetas: list[dict]) -> dict[int, str]:
 
 
 def completar_pertenece(arbol: dict) -> None:
-    """Da ``pertenece_a`` a las citas que el árbol ubicó por orden.
+    """Completa ``pertenece_a`` solo si la cita ya tiene un padre explícito.
 
-    Se llama después de ``armar_arbol`` para que una cita suelta (sin ``padre``)
-    se guarde con la referencia del nodo que la contiene, sin cambiar de lugar.
+    Una cita sin pertenencia explícita está en ``citas_generales`` y queda con
+    ``pertenece_a: []``; nunca se le inventa un nodo por cercanía.
     """
 
     def completar(citas: list[dict], id_nodo: str, padre: int | str) -> None:
@@ -5885,10 +5846,10 @@ class Verificador(tk.Tk):
         if tipo == "unidad":
             categoria = self.var_pl_formato.get() or TIPOS_UNIDAD[0]
         elif tipo == "cita":
-            # La cita nace ya ubicada: pertenece a la tarjeta activa (un nodo o
-            # la misma pertenencia de la cita activa). Sin activa, general.
+            # La cita nace sin pertenencia: la usuaria decide después con
+            # «Pertenece a». No hereda de la tarjeta activa ni del último nodo.
             categoria = CATEGORIAS_CITA[0]
-            refs = self._pl_pertenencia_activa()
+            refs = []
         elif tipo == "punto":
             padre = _ultimo_por_tipo(self._pl_tarjetas, ("unidad",))
         elif tipo == "subpunto":
@@ -5903,35 +5864,10 @@ class Verificador(tk.Tk):
             resumen = resumen_etiquetas(
                 dict(rutas_por_id(self._pl_tarjetas)), refs
             )
-            self._pl_avisar(f"+ cita en {resumen} (ya ubicada)")
+            self._pl_avisar(f"+ cita · Pertenece a: {resumen}")
         else:
             self._pl_avisar(f"+ {tipo} · {destino}" if destino != "raiz" else f"+ {tipo}")
         self._pl_mostrar(tarjeta)
-
-    def _pl_activa_tarjeta(self) -> dict | None:
-        """Tarjeta marcada como activa (la última en la que se hizo clic)."""
-        ident = self.__dict__.get("_pl_activa")
-        if ident is None:
-            return None
-        for tarjeta in self._pl_tarjetas:
-            if tarjeta.get("ident") == ident:
-                return tarjeta
-        return None
-
-    def _pl_pertenencia_activa(self) -> list[str]:
-        """Referencias que hereda una cita nueva de la tarjeta activa.
-
-        Nodo activo: ese nodo. Cita activa: la misma pertenencia que la cita,
-        así se cargan varias citas seguidas de la misma unidad sin elegir nada.
-        """
-        activa = self._pl_activa_tarjeta()
-        if activa is None:
-            return []
-        if activa.get("tipo") == "cita":
-            return referencias_cita(activa)
-        mapa = ids_nodos(self._pl_tarjetas)
-        ident = _ident(activa)
-        return [mapa[ident]] if ident in mapa else []
 
     def _pl_marcar_activa(self, tarjeta: dict) -> None:
         """Marca la tarjeta como activa y resalta su borde, sin redibujar."""
@@ -6037,7 +5973,11 @@ class Verificador(tk.Tk):
             str(tipo), self._pl_ident, "", categoria, padre=tarjeta.get("padre")
         )
         if tipo == "cita":
+            # «Hermano» es la excepción explícita: misma categoría, mismo
+            # padre y la misma pertenencia que la cita original.
             hermana["pertenece_a"] = referencias_cita(tarjeta)
+        elif "pertenece_a" in tarjeta:
+            hermana["pertenece_a"] = list(tarjeta.get("pertenece_a") or [])
         self._pl_tarjetas.insert(self._pl_fin_subarbol(tarjeta), hermana)
         if tipo != "cita":
             ids_nodos(self._pl_tarjetas)

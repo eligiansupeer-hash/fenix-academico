@@ -1277,9 +1277,12 @@ def _tarjetas_ejemplo() -> list[dict]:
             3,
             "Carballeda, A. (2002). La intervención en lo social.",
             "específica",
+            padre=2,
         ),
         nueva_tarjeta("subpunto", 4, "1.1.1 El campo de la intervención"),
-        nueva_tarjeta("cita", 5, "Bourdieu, P. (1997). Razones prácticas.", "general"),
+        nueva_tarjeta(
+            "cita", 5, "Bourdieu, P. (1997). Razones prácticas.", "general", padre=4
+        ),
         nueva_tarjeta("unidad", 6, "Eje II: Diagnóstico", "eje"),
         nueva_tarjeta("punto", 7, "2.1 Instrumentos"),
     ]
@@ -1312,10 +1315,9 @@ def test_arbol_plantilla_cita_sin_punto_va_a_general():
         nueva_tarjeta("subpunto", 3, "suelto"),
     ]
     arbol = armar_arbol(tarjetas)
-    # La cita posterior a una unidad pertenece a la unidad (bibliografía de
-    # unidad); no se cae a bibliografía general.
-    assert arbol["citas_generales"] == []
-    assert [c["texto"] for c in arbol["nodos"][0]["citas"]] == ["Obra general"]
+    # Una cita sin padre explícito no hereda de la unidad: queda sin asignar.
+    assert [c["texto"] for c in arbol["citas_generales"]] == ["Obra general"]
+    assert arbol["nodos"][0]["citas"] == []
     # Un subpunto sin punto no se inventa contenedor: queda sin ubicar.
     assert [t["ident"] for t in arbol["sin_ubicar"]] == [3]
 
@@ -1350,9 +1352,9 @@ def test_destino_tarjeta_respeta_el_orden_de_insercion():
         nueva_tarjeta("unidad", 1, "U", "unidad"),
         nueva_tarjeta("punto", 2, "P"),
     ]
-    assert destino_tarjeta(con_punto, "cita") == "punto"
+    assert destino_tarjeta(con_punto, "cita") == "general"
     con_subpunto = [*con_punto, nueva_tarjeta("subpunto", 3, "S")]
-    assert destino_tarjeta(con_subpunto, "cita") == "subpunto"
+    assert destino_tarjeta(con_subpunto, "cita") == "general"
 
 
 def test_validar_tarjetas_antes_de_guardar():
@@ -1851,7 +1853,8 @@ def test_arbol_cita_puede_colgar_de_un_nodo_posterior():
     assert [c["texto"] for c in unidad["citas"]] == ["Carballeda, A. (2002)."]
     # La cita se ve un escalón debajo de la unidad aunque esté primera.
     assert profundidad_tarjetas(arbol)[1] == 1
-    assert [t["ident"] for t in orden_visible(tarjetas)] == [2, 1, 3]
+    # El orden visible es el de la lista, no el del árbol.
+    assert [t["ident"] for t in orden_visible(tarjetas)] == [1, 2, 3]
 
 
 def test_arbol_cita_sin_padre_elegido_va_a_general():
@@ -1904,7 +1907,7 @@ def test_arbol_ciclo_de_padres_no_cuelga_de_la_raiz():
     arbol = armar_arbol(tarjetas)
     assert [n["tarjeta"]["ident"] for n in arbol["nodos"]] == [3]
     assert [t["ident"] for t in arbol["sin_ubicar"]] == [1, 2]
-    assert [t["ident"] for t in orden_visible(tarjetas)] == [3, 1, 2]
+    assert [t["ident"] for t in orden_visible(tarjetas)] == [1, 2, 3]
 
 
 def test_hermano_crea_mismo_tipo_y_mismo_padre():
@@ -1941,6 +1944,7 @@ def test_hermano_de_cita_hereda_la_categoria_de_cita():
         "específica",
         2,
     )
+    assert hermana["pertenece_a"] == []
     arbol = armar_arbol(app._pl_tarjetas)
     assert [c["ident"] for c in arbol["nodos"][0]["hijos"][0]["citas"]] == [3, 4]
 
@@ -2018,7 +2022,7 @@ def test_opciones_pertenece_ofrecen_raiz_y_bibliografia_general():
     assert etiqueta_pertenece(nueva_tarjeta("cita", 4, "Obra", "general"), opciones) == ""
 
 
-def test_cita_asignada_se_muestra_bajo_su_nodo_sin_reordenar_la_lista():
+def test_cita_asignada_conserva_su_lugar_en_la_lista():
     tarjetas = [
         nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
         nueva_tarjeta("unidad", 2, "Unidad II", "unidad"),
@@ -2026,8 +2030,8 @@ def test_cita_asignada_se_muestra_bajo_su_nodo_sin_reordenar_la_lista():
     ]
     assert [t["ident"] for t in orden_visible(tarjetas)] == [1, 2, 3]
     tarjetas[2]["padre"] = 1
-    assert [t["ident"] for t in orden_visible(tarjetas)] == [1, 3, 2]
-    # La tarjeta no se movió de la lista: solo cambió su padre.
+    # Asignar pertenencia no reordena la lista ni mueve la tarjeta.
+    assert [t["ident"] for t in orden_visible(tarjetas)] == [1, 2, 3]
     assert [t["ident"] for t in tarjetas] == [1, 2, 3]
 
 
@@ -2061,7 +2065,7 @@ def test_flujo_bloque_unidad_punto_cita_del_final_asignada_a_la_unidad():
     unidad = bloque["hijos"][0]
     assert [c["ident"] for c in unidad["citas"]] == [4]
     assert arbol["citas_generales"] == []
-    assert [t["ident"] for t in orden_visible(app._pl_tarjetas)] == [1, 2, 4, 3]
+    assert [t["ident"] for t in orden_visible(app._pl_tarjetas)] == [1, 2, 3, 4]
     assert mostradas[-1] is cita
 
     verdad = construir_verdad(app._pl_tarjetas, documento="p.pdf", proyecto="p")
@@ -2215,7 +2219,7 @@ def test_cita_con_dos_nodos_se_guarda_una_sola_vez():
     cita = tarjetas[2]
     mapa = ids_nodos(tarjetas)
     asignar_pertenece(tarjetas, cita, [mapa[1], mapa[2]])
-    assert [t["ident"] for t in orden_visible(tarjetas)] == [1, 3, 2]
+    assert [t["ident"] for t in orden_visible(tarjetas)] == [1, 2, 3]
 
     verdad = construir_verdad(tarjetas, documento="p.pdf", proyecto="p")
     assert [nodo["id"] for nodo in verdad["nodos"]] == ["n1", "n2"]
@@ -2368,29 +2372,27 @@ def _app_activa(tarjetas: list[dict]) -> Verificador:
     return app
 
 
-def test_clic_marca_activa_y_b_crea_la_cita_en_ese_nodo():
+def test_clic_marca_activa_y_b_crea_la_cita_sin_asignar():
     tarjetas = [
         nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
         nueva_tarjeta("unidad", 2, "Unidad II", "unidad"),
     ]
     app = _app_activa(tarjetas)
-    # Un clic en la tarjeta la deja activa (es lo que hacen los bindings de Tk).
     app._pl_marcar_activa(tarjetas[1])
     assert app._pl_activa == 2
 
     app._pl_agregar("cita")
     cita = app._pl_tarjetas[-1]
-    mapa = ids_nodos(app._pl_tarjetas)
-    assert cita["pertenece_a"] == [mapa[2]]
-    assert cita["padre"] == 2
-    # Ya está ubicada en el primer dibujo: no hay que abrir «Pertenece a».
+    # La tarjeta activa no auto-asigna pertenencia.
+    assert cita["pertenece_a"] == []
+    assert cita["padre"] == PADRE_GENERAL
     arbol = armar_arbol(app._pl_tarjetas)
-    assert [c["ident"] for c in arbol["nodos"][1]["citas"]] == [cita["ident"]]
+    assert [c["ident"] for c in arbol["citas_generales"]] == [cita["ident"]]
     assert app.mostradas == [cita]
     assert app._pl_activa == cita["ident"]
 
 
-def test_b_con_cita_activa_hereda_su_pertenencia():
+def test_b_con_cita_activa_no_hereda_su_pertenencia():
     tarjetas = [
         nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
         nueva_tarjeta("unidad", 2, "Unidad II", "unidad"),
@@ -2403,16 +2405,14 @@ def test_b_con_cita_activa_hereda_su_pertenencia():
 
     app._pl_agregar("cita")
     primera = app._pl_tarjetas[-1]
-    assert primera["pertenece_a"] == [mapa[1], mapa[2]]
-    assert primera["padre"] == 1
-    # La cita nueva quedó activa: la siguiente «B» hereda lo mismo, así se
-    # cargan varias citas de la misma unidad sin elegir pertenencia.
+    assert primera["pertenece_a"] == []
+    assert primera["padre"] == PADRE_GENERAL
     app._pl_agregar("cita")
     segunda = app._pl_tarjetas[-1]
-    assert segunda["pertenece_a"] == [mapa[1], mapa[2]]
+    assert segunda["pertenece_a"] == []
     arbol = armar_arbol(app._pl_tarjetas)
-    assert [c["ident"] for c in arbol["nodos"][0]["citas"]] == [
-        3,
+    assert [c["ident"] for c in arbol["nodos"][0]["citas"]] == [3]
+    assert [c["ident"] for c in arbol["citas_generales"]] == [
         primera["ident"],
         segunda["ident"],
     ]
@@ -2444,6 +2444,24 @@ def test_hermano_de_cita_copia_pertenencia_y_categoria():
     assert (hermana["tipo"], hermana["categoria"]) == ("cita", "específica")
     assert hermana["pertenece_a"] == refs
     assert hermana["padre"] == 1
+
+
+def test_hermano_de_cita_de_u2_conserva_u2_y_no_hereda_u1():
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("unidad", 2, "Unidad II", "unidad"),
+        nueva_tarjeta("cita", 3, "Obra de U2", "específica", padre=2),
+    ]
+    mapa = ids_nodos(tarjetas)
+    refs = [mapa[2]]
+    asignar_pertenece(tarjetas, tarjetas[2], refs)
+    app = _app_activa(tarjetas)
+    app._pl_agregar_hermano(tarjetas[2])
+    hermana = app._pl_tarjetas[3]
+    assert hermana["pertenece_a"] == [mapa[2]]
+    assert hermana["padre"] == 2
+    arbol_unidad = armar_arbol(app._pl_tarjetas)["nodos"][1]["citas"]
+    assert [c["ident"] for c in arbol_unidad] == [3, 4]
 
 
 def test_cambio_de_categoria_conserva_la_pertenencia():
@@ -2494,6 +2512,10 @@ def test_round_trip_de_citas_creadas_con_b_sigue_intacto():
     primera["texto"] = "Obra A"
     segunda["texto"] = "Obra B"
     mapa = ids_nodos(app._pl_tarjetas)
+    # Nacen sin asignar; la usuaria las asigna a la unidad manualmente.
+    assert primera["pertenece_a"] == [] and segunda["pertenece_a"] == []
+    asignar_pertenece(app._pl_tarjetas, primera, [mapa[2]])
+    asignar_pertenece(app._pl_tarjetas, segunda, [mapa[2]])
 
     verdad = construir_verdad(app._pl_tarjetas, documento="p.pdf", proyecto="p")
     bloque = verdad["nodos"][0]
@@ -2531,3 +2553,154 @@ def test_fuente_plantilla_prefiere_el_borrador_solo_si_es_mas_nuevo(tmp_path):
     assert verificador.fuente_plantilla(plantilla, borrador) == borrador
     borrador.unlink()
     assert verificador.fuente_plantilla(plantilla, borrador) is None
+
+
+# ----------------------------------- orden de lista y citas sin pertenencia
+def test_cita_sin_padre_ni_pertenencia_va_a_general_y_se_guarda_vacia():
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("punto", 2, "1.1 Punto", "punto", padre=1),
+        nueva_tarjeta("cita", 3, "Obra sin pertenencia", "obligatoria"),
+    ]
+    arbol = armar_arbol(tarjetas)
+    assert [c["ident"] for c in arbol["citas_generales"]] == [3]
+    assert arbol["citas_raiz"] == []
+    assert arbol["nodos"][0]["hijos"][0]["citas"] == []
+    # completar_pertenece no le inventa un nodo por cercanía.
+    verificador.completar_pertenece(arbol)
+    cita = arbol["citas_generales"][0]
+    assert cita["pertenece_a"] == []
+    assert cita["padre"] == PADRE_GENERAL
+    verdad = construir_verdad(tarjetas, documento="p.pdf", proyecto="p")
+    assert verdad["citas_generales"][0]["pertenece_a"] == []
+    assert verdad["nodos"][0]["citas"] == []
+    assert verdad["nodos"][0]["hijos"][0]["citas"] == []
+
+
+def test_crear_cita_con_activa_p3_o_u2_no_autoasigna_pertenencia():
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("punto", 2, "1.1 Punto", "punto", padre=1),
+        nueva_tarjeta("punto", 3, "1.2 Punto", "punto", padre=1),
+        nueva_tarjeta("unidad", 4, "Unidad II", "unidad"),
+    ]
+    app = _app_activa(tarjetas)
+    app._pl_marcar_activa(tarjetas[2])
+    app._pl_agregar("cita")
+    primera = app._pl_tarjetas[-1]
+    assert primera["pertenece_a"] == []
+    assert primera["padre"] == PADRE_GENERAL
+    app._pl_marcar_activa(tarjetas[3])
+    app._pl_agregar("cita")
+    segunda = app._pl_tarjetas[-1]
+    assert segunda["pertenece_a"] == []
+    assert segunda["padre"] == PADRE_GENERAL
+    arbol = armar_arbol(app._pl_tarjetas)
+    assert [c["ident"] for c in arbol["citas_generales"]] == [
+        primera["ident"],
+        segunda["ident"],
+    ]
+    assert all(
+        not nodo.get("citas")
+        for nodo in [arbol["nodos"][0], *arbol["nodos"][0]["hijos"], arbol["nodos"][1]]
+    )
+
+
+def test_asignar_pertenencia_u2_no_toca_otra_cita_de_u1_ni_el_orden():
+    tarjetas = [
+        nueva_tarjeta("nodo", 1, "Bloque I", "bloque"),
+        nueva_tarjeta("nodo", 2, "U1", "unidad", padre=1),
+        nueva_tarjeta("cita", 3, "Obra de B1 U1", "obligatoria", padre=2),
+        nueva_tarjeta("nodo", 4, "Bloque II", "bloque"),
+        nueva_tarjeta("nodo", 5, "U1", "unidad", padre=4),
+        nueva_tarjeta("cita", 6, "Obra sin asignar", "obligatoria", padre=PADRE_GENERAL),
+    ]
+    mapa = ids_nodos(tarjetas)
+    asignar_pertenece(tarjetas, tarjetas[2], [mapa[2]])
+    asignar_pertenece(tarjetas, tarjetas[5], [mapa[5]])
+    assert tarjetas[2]["padre"] == 2
+    assert tarjetas[2]["pertenece_a"] == [mapa[2]]
+    assert tarjetas[5]["padre"] == 5
+    assert tarjetas[5]["pertenece_a"] == [mapa[5]]
+    assert [t["ident"] for t in tarjetas] == [1, 2, 3, 4, 5, 6]
+    assert [t["ident"] for t in orden_visible(tarjetas)] == [1, 2, 3, 4, 5, 6]
+
+    app = _app_plantilla(tarjetas)
+    mostradas: list[dict] = []
+    app._pl_mostrar = mostradas.append
+    app.after = lambda _ms, funcion: funcion()
+    opciones = opciones_pertenece(
+        tarjetas, tarjetas[5], rutas_nodos(tarjetas)
+    )
+    etiqueta_b2 = next(
+        etiqueta for valor, etiqueta in opciones if valor == 5
+    )
+    assert etiqueta_b2.startswith("B2 · U1 —")
+    valores = {etiqueta: valor for valor, etiqueta in opciones}
+    app._pl_pertenece(tarjetas[5], etiqueta_b2, valores)
+    assert tarjetas[5]["padre"] == 5
+    assert tarjetas[5]["pertenece_a"] == [mapa[5]]
+    assert tarjetas[2]["padre"] == 2
+    assert tarjetas[2]["pertenece_a"] == [mapa[2]]
+    assert [t["ident"] for t in app._pl_tarjetas] == [1, 2, 3, 4, 5, 6]
+    assert [t["ident"] for t in orden_visible(app._pl_tarjetas)] == [1, 2, 3, 4, 5, 6]
+
+
+def test_round_trip_de_cuatro_plantillas_reales_sin_perdida():
+    slugs = (
+        "01-filosofia-social-2026-programa",
+        "01-humanidades-unlp-introduccion-filosofia-2023",
+        "02-humanidades-una-sistema-educativo-2016",
+        "02-programa-de-estudia-2026rsa",
+    )
+
+    def firma(tarjetas: list[dict]) -> list[tuple]:
+        return [
+            (
+                t.get("tipo"),
+                t.get("texto"),
+                t.get("categoria"),
+                tuple(t.get("pertenece_a") or []),
+            )
+            for t in tarjetas
+        ]
+
+    def lectura(datos: dict) -> list[str]:
+        textos: list[str] = []
+
+        def recorrer(nodos: list) -> None:
+            for nodo in nodos:
+                textos.append((nodo.get("titulo") or "").strip())
+                for cita in nodo.get("citas") or []:
+                    textos.append((cita.get("texto") or "").strip())
+                recorrer(nodo.get("hijos") or [])
+
+        recorrer(datos.get("nodos") or [])
+        for cita in datos.get("citas_generales") or []:
+            textos.append((cita.get("texto") or "").strip())
+        return textos
+
+    for slug in slugs:
+        ruta = (
+            Path.home()
+            / ".fenix-academico"
+            / "proyectos"
+            / slug
+            / "verdad"
+            / "verdad.json"
+        )
+        if not ruta.is_file():
+            continue
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        tarjetas, metadatos, formato = tarjetas_desde_verdad(datos)
+        assert [t["texto"] for t in tarjetas] == lectura(datos)
+        verdad = construir_verdad(
+            tarjetas,
+            metadatos=metadatos,
+            formato=formato,
+            documento=datos.get("documento", ""),
+            proyecto=datos.get("proyecto", ""),
+            observaciones=datos.get("observaciones", ""),
+        )
+        vueltas, _, _ = tarjetas_desde_verdad(verdad)
+        assert firma(vueltas) == firma(tarjetas)
