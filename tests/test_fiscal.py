@@ -428,11 +428,14 @@ def test_titulo_truncado_por_conector_final():
     assert hallazgos[0]["ids"] == ["n1"]
 
 
-def test_titulo_truncado_por_dos_puntos():
-    verdad = _verdad([_nodo("n1", "unidad", "Contenidos:")])
-    hallazgos = _codigos(revisar(verdad), "titulo_truncado")
-    assert len(hallazgos) == 1
-    assert "dos puntos" in hallazgos[0]["mensaje"]
+def test_titulo_con_dos_puntos_finales_no_se_marca_truncado():
+    verdad = _verdad(
+        [
+            _nodo("n1", "unidad", "Subjetividad en clave cognoscitiva:"),
+            _nodo("n2", "unidad", "Subjetividad y prácticas sociales:"),
+        ]
+    )
+    assert _codigos(revisar(verdad), "titulo_truncado") == []
 
 
 def test_titulo_completo_no_se_marca_truncado():
@@ -558,8 +561,11 @@ def test_metadato_coherente_no_genera_hallazgo():
 # ---------------------------------------------------------------------------
 
 
-def test_misma_cita_con_dos_categorias():
-    texto = "Castel, R. (1997). Las metamorfosis de la cuestión social. Paidós."
+def test_misma_cita_en_dos_categorias_mismo_padre_no_se_reporta():
+    texto = (
+        "Descartes, René, Discurso del Método, en Obras escogidas, "
+        "Op. Cit. (pp. 41-50)"
+    )
     verdad = _verdad(
         [
             _nodo(
@@ -567,29 +573,36 @@ def test_misma_cita_con_dos_categorias():
                 "unidad",
                 "Unidad 1",
                 citas=[
-                    _cita(texto, "complementaria"),
                     _cita(texto, "obligatoria"),
+                    _cita(texto, "general"),
                 ],
             )
         ]
     )
-    hallazgos = _codigos(revisar(verdad), "cita_categoria_distinta")
-    assert len(hallazgos) == 1
-    assert hallazgos[0]["severidad"] == "baja"
-    assert hallazgos[0]["nivel"] == "cita"
-    assert "complementaria" in hallazgos[0]["mensaje"]
-    assert "obligatoria" in hallazgos[0]["mensaje"]
+    assert revisar(verdad) == []
 
 
-def test_misma_cita_con_la_misma_categoria_no_se_marca():
-    texto = "Maliandi, R. (2004). Ética. Biblos."
+def test_casi_mismo_padre_distinta_categoria_no_se_reporta():
     verdad = _verdad(
         [
-            _nodo("n1", "unidad", "Unidad 1", citas=[_cita(texto, "obligatoria")]),
-            _nodo("n2", "unidad", "Unidad 2", citas=[_cita(texto, "obligatoria")]),
+            _nodo(
+                "n1",
+                "unidad",
+                "Unidad 1",
+                citas=[
+                    _cita(
+                        "Dussel, E. (1998). Ética de la liberación. Trotta.",
+                        "obligatoria",
+                    ),
+                    _cita(
+                        "Dussel, E. (1998). Ética de la liberación. Madrid: Trotta.",
+                        "general",
+                    ),
+                ],
+            )
         ]
     )
-    assert _codigos(revisar(verdad), "cita_categoria_distinta") == []
+    assert revisar(verdad) == []
 
 
 # ---------------------------------------------------------------------------
@@ -843,32 +856,6 @@ def test_items_casi_duplicado_muestra_los_dos_titulos_completos():
     assert [item["id"] for item in hallazgo["items"]] == ["n2", "n3"]
 
 
-def test_items_categoria_distinta_muestran_la_cita_completa_con_vineta():
-    texto = (
-        "● Castel, R. (1997). Las metamorfosis de la cuestión social:\n"
-        "Una crónica del salariado. Paidós."
-    )
-    verdad = _verdad(
-        [
-            _nodo(
-                "n1",
-                "unidad",
-                "Unidad 1",
-                citas=[
-                    _cita(texto, "complementaria"),
-                    _cita(texto, "obligatoria"),
-                ],
-            )
-        ]
-    )
-    hallazgo = _codigos(revisar(verdad), "cita_categoria_distinta")[0]
-    assert len(hallazgo["items"]) == 2
-    assert [item["texto"] for item in hallazgo["items"]] == [texto, texto]
-    assert hallazgo["items"][0]["texto"].startswith("●")
-    assert "\n" in hallazgo["items"][0]["texto"]
-    assert [item["id"] for item in hallazgo["items"]] == ["n1", "n1"]
-
-
 def test_items_no_aparece_con_buscado_completo_y_fragmento():
     texto = _titulo_largo("Una cita inventada que no figura en el texto original")
     verdad = _verdad(
@@ -1023,7 +1010,6 @@ def test_todos_los_codigos_traen_items_completos():
         "titulo_truncado",
         "jerarquia_rara",
         "metadato_contradictorio",
-        "cita_categoria_distinta",
     }
     for codigo in CODIGOS:
         verdad, paginas = _caso_por_codigo(codigo)
@@ -1114,3 +1100,100 @@ def test_exacta_en_el_mismo_padre_sigue_siendo_alta():
     assert len(hallazgos) == 1
     assert hallazgos[0]["severidad"] == "alta"
     assert _codigos(revisar(verdad), "repetida_entre_unidades") == []
+
+
+# ---------------------------------------------------------------------------
+# Presencia: encabezados/pies repetidos y citas partidas
+# ---------------------------------------------------------------------------
+
+
+def test_cita_partida_entre_paginas_con_pie_repetido_aparece():
+    pie1 = "Introducción a la filosofía (para alumnos) – 2023-2026"
+    pie2 = "U.N.L.P. Facultad de Humanidades y Ciencias de la Educación"
+    paginas = [
+        {
+            "pagina": 1,
+            "texto": (
+                f"{pie1}\n{pie2}\n5\n"
+                "Calvente, Sofía Beatriz, “David Hume y la distinción entre "
+                "filosofía especulativa"
+            ),
+        },
+        {
+            "pagina": 2,
+            "texto": (
+                f"{pie1}\n{pie2}\n6\n"
+                "y experimental”, en Diánoia, vol. 63, no. 81, 2019, pp. 109–131."
+            ),
+        },
+    ]
+    cita = (
+        "Calvente, Sofía Beatriz, “David Hume y la distinción entre filosofía "
+        "especulativa y experimental”, en Diánoia, vol. 63, no. 81, 2019, "
+        "pp. 109–131."
+    )
+    verdad = _verdad(
+        [_nodo("n1", "unidad", "Unidad", citas=[_cita(cita)])]
+    )
+    assert [
+        hallazgo
+        for hallazgo in _codigos(
+            revisar(verdad, paginas), "no_aparece_en_documento"
+        )
+        if hallazgo["nivel"] == "cita"
+    ] == []
+
+
+def test_cita_inventada_sigue_detectandose_con_paginas_limpias():
+    pie = "Encabezado repetido de la materia"
+    paginas = [
+        {"pagina": 1, "texto": f"{pie}\n1\nContenido real de la unidad."},
+        {"pagina": 2, "texto": f"{pie}\n2\nOtra página del programa."},
+    ]
+    verdad = _verdad(
+        [
+            _nodo(
+                "n1",
+                "unidad",
+                "Unidad",
+                citas=[_cita("Cita completamente inventada que no existe.")],
+            )
+        ]
+    )
+    hallazgos = _codigos(
+        revisar(verdad, paginas), "no_aparece_en_documento"
+    )
+    assert len(hallazgos) == 1
+    assert hallazgos[0]["nivel"] == "cita"
+
+
+def test_numero_de_pagina_en_el_cuerpo_no_se_confunde_con_pie():
+    paginas = [
+        {
+            "pagina": 1,
+            "texto": (
+                "Umbral del cuerpo\nSegunda línea\nTercera línea\n"
+                "pp. 63-\n73.\nfin de la cita\n"
+                "Página 1\nOtra línea del cuerpo\nMás texto\n"
+                "Encabezado repetido\n1"
+            ),
+        },
+        {
+            "pagina": 2,
+            "texto": (
+                "otra página\ncon cuerpo\n"
+                "Encabezado repetido\n2"
+            ),
+        },
+    ]
+    cita = "pp. 63- 73. fin de la cita"
+    verdad = _verdad(
+        [_nodo("n1", "unidad", "Unidad", citas=[_cita(cita)])]
+    )
+    assert [
+        hallazgo
+        for hallazgo in _codigos(
+            revisar(verdad, paginas), "no_aparece_en_documento"
+        )
+        if hallazgo["nivel"] == "cita"
+    ] == []

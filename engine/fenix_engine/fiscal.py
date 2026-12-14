@@ -37,7 +37,6 @@ CODIGOS = (
     "titulo_truncado",
     "jerarquia_rara",
     "metadato_contradictorio",
-    "cita_categoria_distinta",
 )
 
 # Mismo vocabulario sugerido que ``fenix_engine.verdad``. La plantilla puede
@@ -96,6 +95,7 @@ _ESPACIOS = re.compile(r"\s+")
 _NO_ALFANUM = re.compile(r"[^a-z0-9]+")
 _PALABRA = re.compile(r"[a-z0-9]+")
 _DIGITOS = re.compile(r"\d+")
+_PAGINA_NUM = re.compile(r"^(?:\d+|[ivxlcdm]+)$", re.IGNORECASE)
 _ANIO = re.compile(r"\b(19\d{2}|20\d{2})\b")
 _ANIO_DECLARADO = re.compile(
     r"\bano(?:\s+de)?(?:\s+lectivo)?\s*[:\-–—]?\s*(19\d{2}|20\d{2})\b"
@@ -509,25 +509,94 @@ def _grupos(pares: list[tuple[int, int]], total: int) -> list[list[int]]:
 # ---------------------------------------------------------------------------
 
 
-def _paginas_norm(paginas: list[dict] | None) -> list[dict]:
-    """Normaliza las páginas para buscar: compacto, legible y tokens."""
-    normalizadas: list[dict] = []
-    for indice, pagina in enumerate(paginas or []):
-        if isinstance(pagina, dict):
-            texto = (
-                pagina.get("texto")
-                or pagina.get("text")
-                or pagina.get("contenido")
-                or ""
+def _texto_pagina(pagina: Any) -> str:
+    if isinstance(pagina, dict):
+        return (
+            pagina.get("texto")
+            or pagina.get("text")
+            or pagina.get("contenido")
+            or ""
+        )
+    if isinstance(pagina, str):
+        return pagina
+    return ""
+
+
+def _linea_normalizada(linea: str) -> str:
+    """Clave de una línea para detectar encabezados/pies repetidos."""
+    cadena = unicodedata.normalize("NFKD", linea)
+    cadena = "".join(
+        caracter for caracter in cadena if not unicodedata.combining(caracter)
+    )
+    cadena = _ESPACIOS.sub(" ", cadena.lower()).strip()
+    return cadena.strip(" \t\r\n.:;,·•●-–—")
+
+
+def limpiar_paginas(paginas: list[dict] | None) -> list[dict]:
+    """Quita encabezados/pies repetidos y números de página aislados.
+
+    Una línea normalizada que aparece en dos o más páginas es membrete corrido
+    (encabezado o pie) y se elimina de todas. También se van las líneas que son
+    solo un número arábigo o romano. Es genérico: no conoce ningún documento.
+    """
+    crudas: list[tuple[int, str]] = [
+        (indice, _texto_pagina(pagina))
+        for indice, pagina in enumerate(paginas or [])
+    ]
+    # Un encabezado/pie corrido vive en el borde de la página (primeras o
+    # últimas líneas). Una cita repetida en el cuerpo no se toca.
+    paginas_por_linea: dict[str, set[int]] = defaultdict(set)
+    for indice, texto in crudas:
+        lineas = [
+            (posicion, linea, _linea_normalizada(linea))
+            for posicion, linea in enumerate(
+                [linea for linea in texto.splitlines() if linea.strip()]
             )
-        elif isinstance(pagina, str):
-            texto = pagina
-        else:
-            texto = ""
+        ]
+        total = len(lineas)
+        for posicion, _linea, clave in lineas:
+            if not clave:
+                continue
+            en_borde = posicion < 3 or posicion >= total - 3
+            if en_borde:
+                paginas_por_linea[clave].add(indice)
+    repetidas = {
+        clave
+        for clave, paginas_vistas in paginas_por_linea.items()
+        if len(paginas_vistas) >= 2
+    }
+    limpias: list[dict] = []
+    for indice, texto in crudas:
+        lineas = [
+            linea
+            for linea in texto.splitlines()
+            if linea.strip()
+        ]
+        total = len(lineas)
+        quedan: list[str] = []
+        for posicion, linea in enumerate(lineas):
+            clave = _linea_normalizada(linea)
+            if not clave:
+                continue
+            en_borde = posicion < 3 or posicion >= total - 3
+            if en_borde and (
+                _PAGINA_NUM.match(clave) or clave in repetidas
+            ):
+                continue
+            quedan.append(linea)
+        limpias.append({"indice": indice, "texto": "\n".join(quedan)})
+    return limpias
+
+
+def _paginas_norm(paginas: list[dict] | None) -> list[dict]:
+    """Normaliza las páginas limpias para buscar: compacto, legible y tokens."""
+    normalizadas: list[dict] = []
+    for pagina in limpiar_paginas(paginas):
+        texto = pagina["texto"]
         compacto = _compacto(texto)
         normalizadas.append(
             {
-                "indice": indice,
+                "indice": pagina["indice"],
                 "compacto": compacto,
                 "plano": _plano(texto),
                 "tokens": _palabras(compacto),
@@ -691,9 +760,10 @@ def _duplicados(
         texto = registro.get(campo) or ""
         if not texto:
             continue
-        grupos[(clave_tipo(registro), texto)].append(registro)
+        categoria = registro.get("categoria") if nivel == "cita" else ""
+        grupos[(clave_tipo(registro), texto, categoria)].append(registro)
     hallazgos: list[dict] = []
-    for (_, texto), ocurrencias in grupos.items():
+    for (_, texto, _categoria), ocurrencias in grupos.items():
         if len(ocurrencias) < 2:
             continue
         padres = {
@@ -748,7 +818,11 @@ def _casi_duplicados(
     por_clave: dict[tuple, list[dict]] = {}
     for registro in registros:
         if nivel == "cita":
-            clave = ("cita", registro.get("contenedor"))
+            clave = (
+                "cita",
+                registro.get("contenedor"),
+                registro.get("categoria"),
+            )
         else:
             clave = (registro["tipo_norm"], registro.get("padre"))
         por_clave.setdefault(clave, []).append(registro)
@@ -937,10 +1011,9 @@ def _truncados(nodos: list[dict]) -> list[dict]:
             continue
         palabras = _PALABRA.findall(nodo["titulo_norm"])
         termina_conector = bool(palabras) and palabras[-1] in CONECTORES_FINALES
-        termina_dos_puntos = titulo.rstrip().endswith(":")
-        if not (termina_conector or termina_dos_puntos):
+        if not termina_conector:
             continue
-        motivo = "dos puntos" if termina_dos_puntos else f"«{palabras[-1]}»"
+        motivo = f"«{palabras[-1]}»"
         hallazgos.append(
             _hallazgo(
                 "titulo_truncado",
@@ -1133,81 +1206,6 @@ def _primer_anio(valor: Any) -> int | None:
     return int(coincidencia.group(1)) if coincidencia else None
 
 
-def _hallazgo_categorias(
-    citas: list[dict], ocurrencias: list[dict]
-) -> dict | None:
-    categorias = {cita["categoria"] for cita in ocurrencias if cita["categoria"]}
-    if len(categorias) < 2:
-        return None
-    return _hallazgo(
-        "cita_categoria_distinta",
-        "baja",
-        "cita",
-        ocurrencias[0]["contexto"],
-        "la misma cita figura con categorías distintas: "
-        + ", ".join(sorted(categorias))
-        + f": «{_fragmento(ocurrencias[0]['texto'], 80)}»",
-        ids=[cita["contenedor"] for cita in ocurrencias],
-        items=_items_de(ocurrencias, "cita"),
-        evidencia=ocurrencias[0]["texto"],
-    )
-
-
-def _categorias_distintas(
-    citas: list[dict], umbral: float = 0.92
-) -> list[dict]:
-    """Misma cita con dos categorías, siempre dentro del mismo padre."""
-    por_padre: dict[str, list[dict]] = {}
-    for cita in citas:
-        por_padre.setdefault(cita["contenedor"], []).append(cita)
-    hallazgos: list[dict] = []
-    for grupo in por_padre.values():
-        if len(grupo) < 2:
-            continue
-        hallazgos.extend(_categorias_distintas_grupo(grupo, umbral))
-    return hallazgos
-
-
-def _categorias_distintas_grupo(
-    citas: list[dict], umbral: float = 0.92
-) -> list[dict]:
-    """La misma cita (exacta o casi) con dos categorías en un mismo padre."""
-    textos = _textos_por_registro(citas, "texto")
-    por_texto = _ocurrencias_por_texto(textos)
-    unicos = list(por_texto)
-    if len(unicos) < 2:
-        # Todavía puede haber una única cita repetida con dos categorías.
-        if len(unicos) == 1:
-            ocurrencias = [citas[indice] for indice in por_texto[unicos[0]]]
-            hallazgo = _hallazgo_categorias(citas, ocurrencias)
-            return [hallazgo] if hallazgo else []
-        return []
-    pares = _pares_similares(unicos, umbral)
-    grupos = _grupos(pares, len(unicos))
-    hallazgos: list[dict] = []
-    en_grupo: set[str] = set()
-    for grupo in grupos:
-        en_grupo.update(unicos[indice] for indice in grupo)
-        posiciones = [
-            posicion for indice in grupo for posicion in por_texto[unicos[indice]]
-        ]
-        hallazgo = _hallazgo_categorias(
-            citas, [citas[posicion] for posicion in posiciones]
-        )
-        if hallazgo:
-            hallazgos.append(hallazgo)
-    # Una cita repetida exacta sin vecinas parecidas no forma grupo de pares.
-    for texto, posiciones in por_texto.items():
-        if texto in en_grupo or len(posiciones) < 2:
-            continue
-        hallazgo = _hallazgo_categorias(
-            citas, [citas[posicion] for posicion in posiciones]
-        )
-        if hallazgo:
-            hallazgos.append(hallazgo)
-    return hallazgos
-
-
 # ---------------------------------------------------------------------------
 # API pública
 # ---------------------------------------------------------------------------
@@ -1267,7 +1265,6 @@ def revisar(
     hallazgos.extend(_truncados(nodos))
     hallazgos.extend(_jerarquia(nodos))
     hallazgos.extend(_metadatos(verdad, normalizadas))
-    hallazgos.extend(_categorias_distintas(citas))
 
     # Un mismo grupo no se informa dos veces aunque lo alcancen dos reglas con
     # el mismo texto (por ejemplo, una cita idéntica repetida y su categoría).
