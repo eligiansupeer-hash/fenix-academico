@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 
 from fenix_engine.fiscal import (
+    CODIGOS,
     clave_hallazgo,
     normalizar,
     paginas_de_extraido,
@@ -516,7 +517,7 @@ def test_metadato_anio_contradice_el_documento():
     assert hallazgos[0]["severidad"] == "baja"
     assert hallazgos[0]["nivel"] == "metadato"
     assert "2025" in hallazgos[0]["mensaje"]
-    assert hallazgos[0]["pagina"] == -1
+    assert hallazgos[0]["pagina"] == 0
 
 
 def test_metadato_vigencia_anterior_al_anio():
@@ -647,6 +648,7 @@ def test_hallazgo_tiene_todas_las_claves_del_contrato():
         "contexto",
         "mensaje",
         "ids",
+        "items",
         "pagina",
         "evidencia",
     }
@@ -733,3 +735,255 @@ def test_contexto_incluye_el_nivel_del_punto():
     )
     hallazgos = _codigos(revisar(verdad), "titulo_truncado")
     assert [hallazgo["contexto"] for hallazgo in hallazgos] == ["B1 · U2 · P1"]
+
+
+# ---------------------------------------------------------------------------
+# Ítems del detalle (contrato nuevo)
+# ---------------------------------------------------------------------------
+
+CLAVES_ITEM = {"id", "contexto", "tipo", "texto", "pagina"}
+
+
+def _titulo_largo(relleno: str) -> str:
+    return (relleno + " ") * 12
+
+
+def test_items_duplicado_exacto_entre_dos_nodos():
+    titulo = _titulo_largo(
+        "La acción social y el reconocimiento en la teoría crítica"
+    ).strip()
+    verdad = _verdad(
+        [
+            _nodo(
+                "n1",
+                "unidad",
+                "Unidad 1",
+                hijos=[
+                    _nodo("n2", "punto", titulo, citas=[_cita("Cita de apoyo")]),
+                    _nodo("n3", "punto", titulo, citas=[_cita("Cita de apoyo")]),
+                ],
+            )
+        ]
+    )
+    hallazgo = _codigos(revisar(verdad), "duplicado_exacto")[0]
+    assert len(hallazgo["items"]) == 2
+    assert hallazgo["items"][0]["texto"] == titulo
+    assert hallazgo["items"][1]["texto"] == titulo
+    assert [item["id"] for item in hallazgo["items"]] == ["n2", "n3"]
+    assert all(set(item) == CLAVES_ITEM for item in hallazgo["items"])
+    assert "…" not in hallazgo["items"][0]["texto"]
+
+
+def test_items_casi_duplicado_muestra_los_dos_titulos_completos():
+    primero = _titulo_largo(
+        "La teoría de la acción comunicativa en la sociedad moderna"
+    ).strip()
+    segundo = _titulo_largo(
+        "La teoría de la acción comunicativa en la sociedad moderno"
+    ).strip()
+    verdad = _verdad(
+        [
+            _nodo(
+                "n1",
+                "unidad",
+                "Unidad 1",
+                hijos=[
+                    _nodo("n2", "punto", primero, citas=[_cita("Cita")]),
+                    _nodo("n3", "punto", segundo, citas=[_cita("Cita")]),
+                ],
+            )
+        ]
+    )
+    hallazgo = _codigos(revisar(verdad), "duplicado_casi")[0]
+    assert [item["texto"] for item in hallazgo["items"]] == [primero, segundo]
+    assert [item["id"] for item in hallazgo["items"]] == ["n2", "n3"]
+
+
+def test_items_categoria_distinta_muestran_la_cita_completa_con_vineta():
+    texto = (
+        "● Castel, R. (1997). Las metamorfosis de la cuestión social:\n"
+        "Una crónica del salariado. Paidós."
+    )
+    verdad = _verdad(
+        [
+            _nodo("n1", "unidad", "Unidad 1", citas=[_cita(texto, "complementaria")]),
+            _nodo("n2", "unidad", "Unidad 2", citas=[_cita(texto, "obligatoria")]),
+        ]
+    )
+    hallazgo = _codigos(revisar(verdad), "cita_categoria_distinta")[0]
+    assert len(hallazgo["items"]) == 2
+    assert [item["texto"] for item in hallazgo["items"]] == [texto, texto]
+    assert hallazgo["items"][0]["texto"].startswith("●")
+    assert "\n" in hallazgo["items"][0]["texto"]
+    assert [item["id"] for item in hallazgo["items"]] == ["n1", "n2"]
+
+
+def test_items_no_aparece_con_buscado_completo_y_fragmento():
+    texto = _titulo_largo("Una cita inventada que no figura en el texto original")
+    verdad = _verdad(
+        [_nodo("n1", "unidad", "Unidad 1", citas=[_cita(texto)])]
+    )
+    paginas = [{"pagina": 1, "texto": "Programa de otra materia. Año 2026."}]
+    hallazgos = _codigos(revisar(verdad, paginas), "no_aparece_en_documento")
+    hallazgo = next(
+        hallazgo for hallazgo in hallazgos if hallazgo["nivel"] == "cita"
+    )
+    assert hallazgo["buscado"] == texto.strip()
+    assert hallazgo["en_documento"]
+    assert len(hallazgo["evidencia"]) <= 120
+    assert len(hallazgo["buscado"]) > 120
+    assert hallazgo["items"][0]["texto"] == texto.strip()
+    assert "…" not in hallazgo["items"][0]["texto"]
+    assert hallazgo["pagina"] == 0
+
+
+def test_items_mantienen_el_orden_de_aparicion_y_son_estables():
+    verdad = _verdad(
+        [
+            _nodo(
+                "n1",
+                "unidad",
+                "Unidad 1",
+                citas=[
+                    _cita("● Cita repetida. Primera."),
+                    _cita("● Cita repetida. Primera."),
+                ],
+            )
+        ]
+    )
+    primera = _codigos(revisar(verdad), "duplicado_exacto")[0]["items"]
+    segunda = _codigos(revisar(verdad), "duplicado_exacto")[0]["items"]
+    assert primera == segunda
+    assert len(primera) == 2
+
+
+def _caso_por_codigo(codigo: str) -> tuple[dict, list[dict] | None]:
+    if codigo == "duplicado_exacto":
+        return (
+            _verdad(
+                [
+                    _nodo(
+                        "n1",
+                        "unidad",
+                        "Unidad",
+                        hijos=[
+                            _nodo("n2", "punto", "Repetido", citas=[_cita("Cita")]),
+                            _nodo("n3", "punto", "Repetido", citas=[_cita("Cita")]),
+                        ],
+                    )
+                ]
+            ),
+            None,
+        )
+    if codigo == "duplicado_casi":
+        return (
+            _verdad(
+                [
+                    _nodo(
+                        "n1",
+                        "unidad",
+                        "Unidad",
+                        hijos=[
+                            _nodo(
+                                "n2",
+                                "punto",
+                                "La acción comunicativa en la sociedad moderna",
+                                citas=[_cita("Cita")],
+                            ),
+                            _nodo(
+                                "n3",
+                                "punto",
+                                "La acción comunicativa en la sociedad moderno",
+                                citas=[_cita("Cita")],
+                            ),
+                        ],
+                    )
+                ]
+            ),
+            None,
+        )
+    if codigo == "no_aparece_en_documento":
+        return (
+            _verdad([_nodo("n1", "unidad", "Texto que no está")]),
+            [{"pagina": 1, "texto": "Otra cosa"}],
+        )
+    if codigo == "pertenencia_inexistente":
+        return (
+            _verdad(
+                [
+                    _nodo(
+                        "n1",
+                        "unidad",
+                        "Unidad",
+                        citas=[_cita("Cita", pertenece_a=["n99"])],
+                    )
+                ]
+            ),
+            None,
+        )
+    if codigo == "categoria_invalida":
+        return (_verdad([_nodo("n1", "inventada", "Nodo raro")]), None)
+    if codigo == "titulo_truncado":
+        return (_verdad([_nodo("n1", "unidad", "Un título que termina en y")]), None)
+    if codigo == "jerarquia_rara":
+        return (
+            _verdad(
+                [
+                    _nodo(
+                        "n1",
+                        "punto",
+                        "Punto que contiene",
+                        hijos=[_nodo("n2", "unidad", "Unidad adentro")],
+                    )
+                ]
+            ),
+            None,
+        )
+    if codigo == "metadato_contradictorio":
+        return (
+            _verdad([], metadatos={"anio": "2026", "vigencia": "2026"}),
+            [{"pagina": 1, "texto": "Año 2025"}],
+        )
+    return (
+        _verdad(
+            [
+                _nodo(
+                    "n1",
+                    "unidad",
+                    "Unidad 1",
+                    citas=[_cita("La misma cita", "obligatoria")],
+                ),
+                _nodo(
+                    "n2",
+                    "unidad",
+                    "Unidad 2",
+                    citas=[_cita("La misma cita", "complementaria")],
+                ),
+            ]
+        ),
+        None,
+    )
+
+
+def test_todos_los_codigos_traen_items_completos():
+    assert set(CODIGOS) == {
+        "duplicado_exacto",
+        "duplicado_casi",
+        "no_aparece_en_documento",
+        "pertenencia_inexistente",
+        "categoria_invalida",
+        "titulo_truncado",
+        "jerarquia_rara",
+        "metadato_contradictorio",
+        "cita_categoria_distinta",
+    }
+    for codigo in CODIGOS:
+        verdad, paginas = _caso_por_codigo(codigo)
+        hallazgos = _codigos(revisar(verdad, paginas), codigo)
+        assert hallazgos, f"el caso no generó {codigo}"
+        for hallazgo in hallazgos:
+            assert hallazgo["items"], f"{codigo} sin items"
+            for item in hallazgo["items"]:
+                assert set(item) == CLAVES_ITEM
+                assert isinstance(item["texto"], str)
+                assert isinstance(item["pagina"], int)

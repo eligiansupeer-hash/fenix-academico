@@ -405,8 +405,15 @@ def _pares_similares(textos: list[str], umbral: float) -> list[tuple[int, int]]:
 
     candidatos: dict[int, set[int]] = defaultdict(set)
     for indice, conjunto in fragmentos.items():
+        # Solo un fragmento compartido puede bloquear un par: uno exclusivo
+        # del texto no lleva a ningún candidato.
         raros = sorted(
-            conjunto, key=lambda fragmento: (len(postings[fragmento]), fragmento)
+            (
+                fragmento
+                for fragmento in conjunto
+                if len(postings[fragmento]) >= 2
+            ),
+            key=lambda fragmento: (len(postings[fragmento]), fragmento),
         )[:5]
         for fragmento in raros:
             for otro in postings[fragmento]:
@@ -591,6 +598,48 @@ def _buscar_en_documento(
 # ---------------------------------------------------------------------------
 
 
+def _item(
+    identificador: Any,
+    contexto: Any,
+    tipo: Any,
+    texto: Any,
+    pagina: int = -1,
+) -> dict:
+    """Ítem implicado en un hallazgo, con el texto **completo** sin recortar."""
+    return {
+        "id": str(identificador or ""),
+        "contexto": str(contexto or ""),
+        "tipo": str(tipo or ""),
+        "texto": str(texto or ""),
+        "pagina": int(pagina),
+    }
+
+
+def _items_de(ocurrencias: list[dict], nivel: str) -> list[dict]:
+    """Un ítem por ocurrencia, en el orden en que aparecen en la plantilla."""
+    items: list[dict] = []
+    for ocurrencia in ocurrencias:
+        if nivel == "nodo":
+            items.append(
+                _item(
+                    ocurrencia.get("id"),
+                    ocurrencia.get("contexto"),
+                    ocurrencia.get("tipo"),
+                    ocurrencia.get("titulo"),
+                )
+            )
+        else:
+            items.append(
+                _item(
+                    ocurrencia.get("contenedor"),
+                    ocurrencia.get("contexto"),
+                    "cita",
+                    ocurrencia.get("texto"),
+                )
+            )
+    return items
+
+
 def _hallazgo(
     codigo: str,
     severidad: str,
@@ -600,21 +649,28 @@ def _hallazgo(
     ids: list[str] | None = None,
     pagina: int = -1,
     evidencia: str = "",
+    items: list[dict] | None = None,
+    extra: dict | None = None,
 ) -> dict:
     unicos: list[str] = []
     for identificador in ids or []:
         if identificador and identificador not in unicos:
             unicos.append(identificador)
-    return {
+    hallazgo = {
         "codigo": codigo,
         "severidad": severidad,
         "nivel": nivel,
         "contexto": contexto,
         "mensaje": mensaje,
         "ids": unicos,
+        "items": [dict(item) for item in items or []],
         "pagina": pagina,
         "evidencia": _fragmento(evidencia),
     }
+    for clave, valor in (extra or {}).items():
+        if clave not in hallazgo:
+            hallazgo[clave] = valor
+    return hallazgo
 
 
 def _ids_de(ocurrencias: list[dict]) -> list[str]:
@@ -655,6 +711,7 @@ def _duplicados(
                 ocurrencias[0].get("contexto", ""),
                 mensaje,
                 ids=_ids_de(ocurrencias),
+                items=_items_de(ocurrencias, nivel),
                 evidencia=ocurrencias[0].get("titulo") or ocurrencias[0].get("texto", ""),
             )
         )
@@ -724,6 +781,7 @@ def _casi_duplicados_del_tipo(
                 ocurrencias[0].get("contexto", ""),
                 f"{len(ocurrencias)} {etiqueta} (≥92 %): «{primero[:80]}»",
                 ids=_ids_de(ocurrencias),
+                items=_items_de(ocurrencias, nivel),
                 evidencia=ocurrencias[0].get(campo) or "",
             )
         )
@@ -756,6 +814,18 @@ def _presencia(
                 ids=[registro.get("id") or registro.get("contenedor")],
                 pagina=parecida["pagina"],
                 evidencia=parecida["evidencia"],
+                items=[
+                    _item(
+                        registro.get("id") or registro.get("contenedor"),
+                        registro.get("contexto"),
+                        registro.get("tipo") if nivel == "nodo" else "cita",
+                        texto,
+                    )
+                ],
+                extra={
+                    "buscado": texto,
+                    "en_documento": parecida["evidencia"],
+                },
             )
         )
     return hallazgos
@@ -781,6 +851,23 @@ def _pertenencias(citas: list[dict], ids: set[str]) -> list[dict]:
                 + ", ".join(faltantes),
                 ids=[cita["contenedor"], *faltantes],
                 evidencia=cita["texto"],
+                items=[
+                    _item(
+                        cita["contenedor"],
+                        cita["contexto"],
+                        "cita",
+                        cita["texto"],
+                    ),
+                    *[
+                        _item(
+                            referencia,
+                            cita["contexto"],
+                            "referencia",
+                            referencia,
+                        )
+                        for referencia in faltantes
+                    ],
+                ],
             )
         )
     return hallazgos
@@ -806,6 +893,9 @@ def _categorias(
                 f"la categoría del nodo {motivo}: «{_fragmento(nodo['tipo'])}»",
                 ids=[nodo["id"]],
                 evidencia=nodo["titulo"],
+                items=[
+                    _item(nodo["id"], nodo["contexto"], nodo["tipo"], nodo["titulo"])
+                ],
             )
         )
     for cita in citas:
@@ -822,6 +912,9 @@ def _categorias(
                 f"la categoría de la cita {motivo}: «{_fragmento(cita['categoria'])}»",
                 ids=[cita["contenedor"]],
                 evidencia=cita["texto"],
+                items=[
+                    _item(cita["contenedor"], cita["contexto"], "cita", cita["texto"])
+                ],
             )
         )
     return hallazgos
@@ -848,6 +941,7 @@ def _truncados(nodos: list[dict]) -> list[dict]:
                 f"el título parece cortado: termina en {motivo}",
                 ids=[nodo["id"]],
                 evidencia=titulo,
+                items=[_item(nodo["id"], nodo["contexto"], nodo["tipo"], titulo)],
             )
         )
     return hallazgos
@@ -877,6 +971,20 @@ def _jerarquia(nodos: list[dict]) -> list[dict]:
                             "un punto contiene una unidad (jerarquía invertida)",
                             ids=[nodo["id"]],
                             evidencia=nodo["titulo"],
+                            items=[
+                                _item(
+                                    nodo["id"],
+                                    nodo["contexto"],
+                                    nodo["tipo"],
+                                    nodo["titulo"],
+                                ),
+                                _item(
+                                    hijo.get("id"),
+                                    "",
+                                    hijo.get("tipo"),
+                                    hijo.get("titulo"),
+                                ),
+                            ],
                         )
                     )
                     break
@@ -898,6 +1006,14 @@ def _jerarquia(nodos: list[dict]) -> list[dict]:
                     "el nodo está vacío: no tiene hijos ni citas",
                     ids=[nodo["id"]],
                     evidencia=nodo["titulo"],
+                    items=[
+                        _item(
+                            nodo["id"],
+                            nodo["contexto"],
+                            nodo["tipo"],
+                            nodo["titulo"],
+                        )
+                    ],
                 )
             )
         # Mismo título y mismo tipo anidados uno dentro del otro.
@@ -921,6 +1037,20 @@ def _jerarquia(nodos: list[dict]) -> list[dict]:
                         "el mismo título y tipo aparecen anidados uno dentro del otro",
                         ids=[ancestro["id"], nodo["id"]],
                         evidencia=nodo["titulo"],
+                        items=[
+                            _item(
+                                ancestro["id"],
+                                ancestro["contexto"],
+                                ancestro["tipo"],
+                                ancestro["titulo"],
+                            ),
+                            _item(
+                                nodo["id"],
+                                nodo["contexto"],
+                                nodo["tipo"],
+                                nodo["titulo"],
+                            ),
+                        ],
                     )
                 )
                 break
@@ -943,18 +1073,26 @@ def _metadatos(verdad: dict, paginas: list[dict]) -> list[dict]:
                 "metadatos",
                 f"la vigencia ({vigencia}) es anterior al año ({anio})",
                 evidencia=f"vigencia {vigencia} · año {anio}",
+                items=[
+                    _item(
+                        "",
+                        "metadatos",
+                        "metadato",
+                        f"año: {anio}\nvigencia: {vigencia}",
+                    )
+                ],
             )
         )
     if anio is None or not paginas:
         return hallazgos
-    declarados: list[tuple[int, str]] = []
+    declarados: list[tuple[int, str, int]] = []
     for pagina in paginas:
         plano = pagina["plano"]
         # El patrón busca «año» sin tilde; la evidencia conserva el texto real.
         for coincidencia in _ANIO_DECLARADO.finditer(_compacto(plano)):
-            declarados.append((int(coincidencia.group(1)), plano))
-    if declarados and anio not in {valor for valor, _ in declarados}:
-        valor, plano = declarados[0]
+            declarados.append((int(coincidencia.group(1)), plano, pagina["indice"]))
+    if declarados and anio not in {valor for valor, _, _ in declarados}:
+        valor, plano, indice = declarados[0]
         inicio = max(0, plano.find(str(valor)) - 40)
         hallazgos.append(
             _hallazgo(
@@ -964,7 +1102,18 @@ def _metadatos(verdad: dict, paginas: list[dict]) -> list[dict]:
                 "metadatos",
                 f"el año declarado en el documento ({valor}) no coincide con "
                 f"el metadato ({anio})",
+                pagina=indice,
                 evidencia=plano[inicio : inicio + 120],
+                items=[
+                    _item("", "metadatos", "metadato", f"año: {anio}"),
+                    _item(
+                        "__documento__",
+                        f"documento · pág. {indice + 1}",
+                        "documento",
+                        f"Año {valor}",
+                        indice,
+                    ),
+                ],
             )
         )
     return hallazgos
@@ -990,6 +1139,7 @@ def _hallazgo_categorias(
         + ", ".join(sorted(categorias))
         + f": «{_fragmento(ocurrencias[0]['texto'], 80)}»",
         ids=[cita["contenedor"] for cita in ocurrencias],
+        items=_items_de(ocurrencias, "cita"),
         evidencia=ocurrencias[0]["texto"],
     )
 
