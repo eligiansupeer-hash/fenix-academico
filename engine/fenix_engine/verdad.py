@@ -16,14 +16,20 @@ Esquema (``ESQUEMA_VERSION = 2``)::
      "observaciones": "texto libre para el sistema/agente",
      "formato": "unidad",
      "nodos": [
-        {"tipo": "bloque temático", "titulo": "...", "citas": [...],
+        {"id": "n1", "tipo": "bloque temático", "titulo": "...", "citas": [...],
          "hijos": [
-            {"tipo": "unidad", "titulo": "...",
-             "hijos": [{"tipo": "punto", "titulo": "...", "hijos": []}]}
+            {"id": "n2", "tipo": "unidad", "titulo": "...",
+             "hijos": [{"id": "n3", "tipo": "punto", "titulo": "...", "hijos": []}]}
          ]}
      ],
      "citas_generales": [...],
      "provenance": {"fecha": "ISO", "autor": "SOVEREIGN", "nota": ""}}
+
+Cada nodo puede llevar un ``id`` estable (``n1``, ``n2``…). Una cita puede
+declarar ``pertenece_a`` con una lista de esos ids: se guarda una sola vez,
+dentro de las citas del primer nodo referenciado, y :func:`comparar` la cuenta
+como presente si el parser la trae en cualquiera de ellos. Una referencia a un
+id que no existe se informa como ``referencia_inexistente``.
 
 ``tipo`` es **texto libre** (minúsculas, sin lista cerrada); ``titulo`` es
 obligatorio y la profundidad es ilimitada (con protección contra ciclos). La
@@ -83,7 +89,16 @@ CAMPOS_META = (
     "carga_horaria",
     "equipo",
 )
-TIPOS_DIF = ("falta", "sobra", "fusion", "partido", "texto", "orden", "meta")
+TIPOS_DIF = (
+    "falta",
+    "sobra",
+    "fusion",
+    "partido",
+    "texto",
+    "orden",
+    "meta",
+    "referencia_inexistente",
+)
 # Niveles con nombre fijo; cualquier ``tipo`` libre se suma en ``resumen``.
 NIVELES = ("unidad", "punto", "subpunto", "nodo", "cita", "metadato")
 # Techo de niveles con nombre propio; de ahí para abajo todo es «nodo».
@@ -1049,14 +1064,159 @@ def _citas_de(obtenido: Any, indice: dict[str, Any], tipo: str) -> list[dict]:
     return unidas
 
 
+def _referencias(cita: Any) -> list[str]:
+    """Ids de nodo declarados en ``pertenece_a`` (texto o lista, sin repetir)."""
+    if not isinstance(cita, dict):
+        return []
+    valor = cita.get("pertenece_a")
+    if isinstance(valor, str):
+        partes: list[Any] = valor.split(",")
+    elif isinstance(valor, (list, tuple)):
+        partes = list(valor)
+    else:
+        return []
+    refs: list[str] = []
+    for parte in partes:
+        referencia = str(parte).strip()
+        if referencia and referencia not in refs:
+            refs.append(referencia)
+    return refs
+
+
+def _firma_cita(cita: Any) -> tuple[str, str]:
+    """Firma (texto, categoría) normalizada de una cita."""
+    if not isinstance(cita, dict):
+        return ("", "")
+    return (
+        normalizar(_texto_cita(cita)),
+        normalizar(cita.get("categoria") or ""),
+    )
+
+
+def _ids_nodos(plantilla: dict) -> set[str]:
+    """Ids estables declarados por los nodos de la plantilla."""
+    ids: set[str] = set()
+    pila = list(plantilla.get("nodos") or [])
+    while pila:
+        nodo = pila.pop()
+        if not isinstance(nodo, dict):
+            continue
+        valor = nodo.get("id")
+        if isinstance(valor, str) and valor.strip():
+            ids.add(valor.strip())
+        pila.extend(nodo.get("hijos") or [])
+    return ids
+
+
+def _todas_las_citas(plantilla: dict) -> list[dict]:
+    """Citas de la plantilla en cualquier profundidad, generales incluidas."""
+    citas: list[Any] = list(plantilla.get("citas_generales") or [])
+    pila = list(plantilla.get("nodos") or [])
+    while pila:
+        nodo = pila.pop()
+        if not isinstance(nodo, dict):
+            continue
+        citas.extend(nodo.get("citas") or [])
+        pila.extend(nodo.get("hijos") or [])
+    return [cita for cita in citas if isinstance(cita, dict)]
+
+
+def _firmas_citas(item: Any, firmas: set[tuple[str, str]]) -> None:
+    """Acumula firmas de todas las citas de un lado (parser o plantilla)."""
+    if isinstance(item, dict):
+        for cita in item.get("citas") or []:
+            if isinstance(cita, dict):
+                firmas.add(_firma_cita(cita))
+        for clave in ("unidades", "puntos", "subpuntos", "hijos"):
+            _firmas_citas(item.get(clave) or [], firmas)
+    elif isinstance(item, list):
+        for hijo in item:
+            _firmas_citas(hijo, firmas)
+
+
+def _revisar_referencias(plantilla: dict, ids: set[str], diffs: list[dict]) -> None:
+    """Reporta ``pertenece_a`` que apuntan a ids que no existen.
+
+    No descarta nada: la cita se compara igual y el desvío queda visible como
+    ``referencia_inexistente``.
+    """
+
+    def revisar(citas: Any, contexto: str) -> None:
+        for indice, cita in enumerate(citas or [], 1):
+            if not isinstance(cita, dict):
+                continue
+            etiqueta = f"{contexto} · cita {indice}" if contexto else f"cita {indice}"
+            for referencia in _referencias(cita):
+                if referencia in ids:
+                    continue
+                diffs.append(
+                    _dif(
+                        "referencia_inexistente",
+                        "cita",
+                        _texto_cita(cita),
+                        referencia,
+                        etiqueta,
+                        0,
+                        f"pertenece_a apunta a un nodo que no está en la "
+                        f"plantilla: {referencia}",
+                    )
+                )
+
+    def recorrer(nodos: Any, contexto: str, profundidad: int) -> None:
+        for indice, nodo in enumerate(nodos or [], 1):
+            if not isinstance(nodo, dict):
+                continue
+            letra = _abreviatura(nodo.get("tipo"), profundidad)
+            actual = f"{letra}{indice}"
+            lugar = f"{contexto} · {actual}" if contexto else actual
+            revisar(nodo.get("citas") or [], lugar)
+            recorrer(nodo.get("hijos") or [], lugar, profundidad + 1)
+
+    recorrer(plantilla.get("nodos") or [], "", 1)
+    revisar(plantilla.get("citas_generales") or [], "general")
+
+
 def _comparar_citas(
     esperadas: list[Any],
     obtenidas: list[Any],
     contexto: str,
     diffs: list[dict],
+    *,
+    referenciadas: set[tuple[str, str]] | None = None,
+    presentes: set[tuple[str, str]] | None = None,
+    vistas: set[tuple[str, str]] | None = None,
 ) -> None:
+    """Compara citas de un contenedor.
+
+    Una cita con ``pertenece_a`` puede estar declarada una sola vez y valer
+    para varios nodos: si el parser la trae en cualquiera de ellos cuenta como
+    presente. ``vistas`` evita comparar dos veces la misma cita cuando la
+    plantilla la repite, y ``referenciadas`` evita reportarla como sobrante en
+    otro nodo del que también forma parte.
+    """
     if not esperadas:
         return
+    referenciadas = referenciadas or set()
+    presentes = presentes or set()
+    vistas = vistas if vistas is not None else set()
+    filtradas: list[Any] = []
+    for cita in esperadas:
+        if isinstance(cita, dict) and _referencias(cita):
+            firma = _firma_cita(cita)
+            if firma in presentes:
+                continue
+            if firma in vistas:
+                continue
+            vistas.add(firma)
+        filtradas.append(cita)
+    if not filtradas:
+        return
+    if referenciadas:
+        obtenidas = [
+            cita
+            for cita in obtenidas
+            if not (isinstance(cita, dict) and _firma_cita(cita) in referenciadas)
+        ]
 
     def emparejar(esperada, obtenida, etiqueta):
         categoria_e = normalizar(esperada.get("categoria") if isinstance(esperada, dict) else "")
@@ -1076,7 +1236,7 @@ def _comparar_citas(
             )
 
     _comparar_lista(
-        esperadas,
+        filtradas,
         obtenidas,
         nivel="cita",
         texto=_texto_cita,
@@ -1120,6 +1280,9 @@ def _comparar_nodos(
     contexto: str,
     indice_citas: dict[str, Any],
     diffs: list[dict],
+    referenciadas: set[tuple[str, str]] | None = None,
+    presentes: set[tuple[str, str]] | None = None,
+    vistas: set[tuple[str, str]] | None = None,
 ) -> None:
     """Compara un nivel del árbol y baja a los hijos de cada par alineado.
 
@@ -1143,6 +1306,9 @@ def _comparar_nodos(
             _citas_nodo(obtenido, indice_citas, profundidad),
             ctx,
             diffs,
+            referenciadas=referenciadas,
+            presentes=presentes,
+            vistas=vistas,
         )
         _comparar_nodos(
             esperado.get("hijos") or [],
@@ -1151,6 +1317,9 @@ def _comparar_nodos(
             contexto=ctx,
             indice_citas=indice_citas,
             diffs=diffs,
+            referenciadas=referenciadas,
+            presentes=presentes,
+            vistas=vistas,
         )
 
     _comparar_lista(
@@ -1244,6 +1413,16 @@ def comparar(v: dict, parsed: dict) -> list[dict]:
     parsed = parsed if isinstance(parsed, dict) else {}
     _comparar_metadatos(plantilla, parsed, diffs)
     indice_citas = _indice_citas(parsed)
+    # Citas con varias pertenencias: cuentan como presentes si el parser las
+    # trae en cualquiera de sus nodos y no se comparan dos veces.
+    referenciadas = {
+        _firma_cita(cita)
+        for cita in _todas_las_citas(plantilla)
+        if _referencias(cita)
+    }
+    presentes: set[tuple[str, str]] = set()
+    _firmas_citas(parsed, presentes)
+    vistas: set[tuple[str, str]] = set()
     _comparar_nodos(
         plantilla.get("nodos") or [],
         parsed.get("unidades") or [],
@@ -1251,13 +1430,20 @@ def comparar(v: dict, parsed: dict) -> list[dict]:
         contexto="",
         indice_citas=indice_citas,
         diffs=diffs,
+        referenciadas=referenciadas,
+        presentes=presentes,
+        vistas=vistas,
     )
     _comparar_citas(
         plantilla.get("citas_generales") or [],
         indice_citas["general"],
         "general",
         diffs,
+        referenciadas=referenciadas,
+        presentes=presentes,
+        vistas=vistas,
     )
+    _revisar_referencias(plantilla, _ids_nodos(plantilla), diffs)
     return diffs
 
 

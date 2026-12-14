@@ -2054,8 +2054,10 @@ def armar_arbol(tarjetas: list[dict]) -> dict:
 
     Las citas pueden declarar un destino sin nodo: ``PADRE_GENERAL`` las manda a
     ``citas_generales`` (bibliografía general) y ``PADRE_RAIZ`` a ``citas_raiz``
-    (bibliografía de todo el documento). Una cita cuyo ``padre`` ya no existe va
-    a la bibliografía general en lugar de perderse.
+    (bibliografía de todo el documento). En los nodos, ``PADRE_RAIZ`` es la raíz
+    explícita: el nodo no se infiere por orden aunque sea un punto. Una cita
+    cuyo ``padre`` ya no existe va a la bibliografía general en lugar de
+    perderse.
     """
     arbol: dict = {
         "nodos": [],
@@ -2087,11 +2089,16 @@ def armar_arbol(tarjetas: list[dict]) -> dict:
             historico_cita[ident] = _ident(ultimo_interno) if ultimo_interno else None
             continue
         nodo = nodos[ident]
-        padre_id = _padre_ident(tarjeta.get("padre"))
+        # «raíz» explícita: el nodo va a la raíz aunque sea un punto. Sin esto
+        # la inferencia histórica lo colgaría de la última unidad abierta.
+        raiz_explicita = tarjeta.get("padre") == PADRE_RAIZ
+        padre_id = None if raiz_explicita else _padre_ident(tarjeta.get("padre"))
         padre: dict | None = None
         if padre_id is not None:
             if padre_id != ident:
                 padre = nodos.get(padre_id)
+        elif raiz_explicita:
+            padre = None
         elif tipo == "punto":
             padre = ultimo_unidad
         elif tipo == "subpunto":
@@ -2100,7 +2107,9 @@ def armar_arbol(tarjetas: list[dict]) -> dict:
         if padre is None:
             # Un punto o un subpunto sin contenedor no se inventa; y un padre
             # declarado que no existe tampoco se adivina: quedan sin ubicar.
-            if padre_id is not None or tipo in ("punto", "subpunto"):
+            if not raiz_explicita and (
+                padre_id is not None or tipo in ("punto", "subpunto")
+            ):
                 arbol["sin_ubicar"].append(tarjeta)
                 continue
             raices.append(ident)
@@ -2298,6 +2307,147 @@ def aplanar_arbol(arbol: dict) -> list[dict]:
     return esperado
 
 
+def ancestros_tarjeta(tarjetas: list[dict], ident: object) -> list[int]:
+    """Idents de los ancestros, del padre directo hacia arriba.
+
+    Se corta en la primera tarjeta sin padre (o con ``PADRE_RAIZ``), y los
+    padres inexistentes o repetidos no alargan la cadena: una tarjeta no puede
+    ser su propio ancestro.
+    """
+    try:
+        actual = int(ident)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return []
+    por_ident = {_ident(tarjeta): tarjeta for tarjeta in tarjetas}
+    cadena: list[int] = []
+    vistos = {actual}
+    while True:
+        tarjeta = por_ident.get(actual)
+        if tarjeta is None:
+            break
+        padre_id = _padre_ident(tarjeta.get("padre"))
+        if padre_id is None or padre_id not in por_ident or padre_id in vistos:
+            break
+        cadena.append(padre_id)
+        vistos.add(padre_id)
+        actual = padre_id
+    return cadena
+
+
+def niveles_padre(tarjetas: list[dict], tarjeta: dict) -> list[int]:
+    """Niveles que ofrece el botón «padre»: 1 = padre directo, 2 = abuelo…
+
+    Un nodo raíz admite un solo nivel: envolverlo con un padre nuevo. Cuantos
+    más ancestros tenga, más arriba se puede insertar el nodo nuevo.
+    """
+    return list(range(1, len(ancestros_tarjeta(tarjetas, tarjeta.get("ident"))) + 2))
+
+
+def nombre_nivel_padre(nivel: int) -> str:
+    """Etiqueta del menú «padre»: nivel 1 = padre directo, 2 = abuelo…"""
+    nombres = ("padre directo", "abuelo", "bisabuelo", "tatarabuelo")
+    if 1 <= nivel <= len(nombres):
+        return f"{nombres[nivel - 1]} (nivel {nivel})"
+    return f"nivel {nivel}"
+
+
+def tipo_padre_sugerido(tipo_hijo: object) -> str:
+    """Tipo por defecto del nodo nuevo que se crea por encima («padre»).
+
+    Es la relación inversa de ``tipo_hijo_sugerido``: un punto cuelga de una
+    unidad, un subpunto de un punto y una unidad de un bloque. Sigue siendo
+    texto libre: el combobox de la tarjeta lo puede cambiar.
+    """
+    tipo = _texto_limpio(tipo_hijo).lower()
+    if tipo == "punto":
+        return "unidad"
+    if tipo == "subpunto":
+        return "punto"
+    if tipo in ("unidad", "bolilla", "eje", "núcleo", "nucleo", "taller", "seminario"):
+        return "bloque"
+    return "unidad"
+
+
+def insertar_padre(
+    tarjetas: list[dict],
+    tarjeta: dict,
+    nivel: int,
+    ident: int,
+    categoria: str | None = None,
+) -> dict | None:
+    """Crea un nodo por encima de ``tarjeta``, en el nivel de ancestro elegido.
+
+    Nivel 1 mete el nodo entre la tarjeta y su padre. Nivel 2 ocupa el lugar
+    del abuelo: el padre actual pasa a colgar del nodo nuevo. En general, el
+    nivel ``n`` inserta el nodo encima del ancestro ``n-1`` y los ancestros por
+    encima se conservan. Devuelve la tarjeta nueva, o None si el nivel no
+    existe. La tarjeta nueva queda en la lista justo antes del ancestro que
+    envuelve, para no alterar el orden de los hermanos.
+    """
+    if nivel < 1:
+        return None
+    cadena = ancestros_tarjeta(tarjetas, tarjeta.get("ident"))
+    if nivel > len(cadena) + 1:
+        return None
+    por_ident = {_ident(actual): actual for actual in tarjetas}
+    if nivel == 1:
+        objetivo = tarjeta
+    else:
+        objetivo = por_ident.get(cadena[nivel - 2])
+        if objetivo is None:
+            return None
+    if categoria is None:
+        categoria = tipo_padre_sugerido(tipo_efectivo(objetivo))
+    padre_objetivo = objetivo.get("padre")
+    nuevo = nueva_tarjeta("nodo", ident, "", categoria, padre=padre_objetivo)
+    if padre_objetivo is None:
+        nuevo.pop("padre", None)
+    objetivo["padre"] = ident
+    indice = next(
+        (pos for pos, actual in enumerate(tarjetas) if actual is objetivo),
+        len(tarjetas),
+    )
+    tarjetas.insert(indice, nuevo)
+    return nuevo
+
+
+def motivo_pertenece(
+    tarjetas: list[dict], tarjeta: dict, destino: int | str
+) -> str:
+    """Por qué no se puede colgar la tarjeta del destino ("" = se puede)."""
+    es_cita = tarjeta.get("tipo") == "cita"
+    if destino == PADRE_GENERAL:
+        return "" if es_cita else "la bibliografía general es solo para citas"
+    if destino == PADRE_RAIZ:
+        return ""
+    destino_id = _padre_ident(destino)
+    if destino_id is None:
+        return "el destino elegido no es un nodo del documento"
+    nodos = {_ident(actual) for actual in tarjetas if actual.get("tipo") != "cita"}
+    if destino_id not in nodos:
+        return "el destino elegido no es un nodo del documento"
+    if not es_cita and destino_id in descendientes_tarjetas(
+        tarjetas, tarjeta.get("ident")
+    ):
+        return "el destino está dentro de su propio subárbol: sería un ciclo"
+    return ""
+
+
+def mover_a_rama(tarjetas: list[dict], tarjeta: dict, destino: int | str) -> str:
+    """Cuelga la tarjeta (con su subárbol) de otra rama. "" si se movió.
+
+    Es la acción del desplegable «Pertenece a»: no toca el texto ni el orden de
+    la lista, solo el ``padre``. Un destino dentro del propio subárbol se
+    rechaza y la tarjeta queda como estaba.
+    """
+    motivo = motivo_pertenece(tarjetas, tarjeta, destino)
+    if motivo:
+        return motivo
+    padre_id = _padre_ident(destino)
+    tarjeta["padre"] = destino if padre_id is None else padre_id
+    return ""
+
+
 def orden_visible(tarjetas: list[dict], arbol: dict | None = None) -> list[dict]:
     """Tarjetas en el orden en que se muestran: nodo, sus citas y sus hijos.
 
@@ -2359,18 +2509,34 @@ def rutas_nodos(tarjetas: list[dict]) -> list[tuple[int, str]]:
     return opciones
 
 
-def opciones_pertenece(tarjetas: list[dict]) -> list[tuple[int | str, str]]:
-    """Pares ``(valor de padre, etiqueta)`` del desplegable «Pertenece a»."""
-    opciones: list[tuple[int | str, str]] = [
-        (PADRE_RAIZ, "raíz"),
-        (PADRE_GENERAL, "bibliografía general"),
-    ]
-    opciones.extend(rutas_nodos(tarjetas))
+def opciones_pertenece(
+    tarjetas: list[dict],
+    tarjeta: dict | None = None,
+    rutas: list[tuple[int, str]] | None = None,
+) -> list[tuple[int | str, str]]:
+    """Pares ``(valor de padre, etiqueta)`` del desplegable «Pertenece a».
+
+    Sin ``tarjeta`` la lista sirve para una cita: raíz, bibliografía general y
+    todos los nodos. Con ``tarjeta`` se arma para esa tarjeta: los nodos
+    excluyen el propio nodo y sus descendientes (elegirlos sería un ciclo) y la
+    bibliografía general solo aparece para las citas. ``rutas`` permite
+    reutilizar la lista de nodos ya calculada en un redibujado.
+    """
+    es_cita = tarjeta is None or tarjeta.get("tipo") == "cita"
+    opciones: list[tuple[int | str, str]] = [(PADRE_RAIZ, "raíz")]
+    if es_cita:
+        opciones.append((PADRE_GENERAL, "bibliografía general"))
+    if rutas is None:
+        rutas = rutas_nodos(tarjetas)
+    excluidos: set[int] = set()
+    if tarjeta is not None and not es_cita:
+        excluidos = descendientes_tarjetas(tarjetas, tarjeta.get("ident"))
+    opciones.extend(par for par in rutas if par[0] not in excluidos)
     return opciones
 
 
 def etiqueta_pertenece(tarjeta: dict, opciones: list[tuple[int | str, str]]) -> str:
-    """Texto que muestra el desplegable para el ``padre`` actual de la cita."""
+    """Texto que muestra el desplegable para el ``padre`` actual de la tarjeta."""
     valor = tarjeta.get("padre")
     ident = _padre_ident(valor)
     for candidato, etiqueta in opciones:
@@ -2379,7 +2545,163 @@ def etiqueta_pertenece(tarjeta: dict, opciones: list[tuple[int | str, str]]) -> 
                 return etiqueta
         elif str(valor) == str(candidato):
             return etiqueta
+    if tarjeta.get("tipo") != "cita" and valor is None:
+        # Un nodo sin padre está en la raíz: se muestra «raíz», no un hueco.
+        for candidato, etiqueta in opciones:
+            if candidato == PADRE_RAIZ:
+                return etiqueta
     return ""
+
+
+def ids_nodos(tarjetas: list[dict]) -> dict[int, str]:
+    """Mapa ``ident → id estable`` de los nodos (``n1``, ``n2``…).
+
+    El id se asigna una vez y viaja al JSON: es lo que las citas usan en
+    ``pertenece_a``. No cambia aunque la tarjeta se mueva de rama. Los ids
+    repetidos o vacíos se reemplazan por uno libre.
+    """
+    usados = {
+        _texto_limpio(tarjeta.get("id"))
+        for tarjeta in tarjetas
+        if tarjeta.get("tipo") != "cita" and _texto_limpio(tarjeta.get("id"))
+    }
+    mapa: dict[int, str] = {}
+    siguiente = 1
+    for tarjeta in tarjetas:
+        if tarjeta.get("tipo") == "cita":
+            continue
+        ident = _ident(tarjeta)
+        actual = _texto_limpio(tarjeta.get("id"))
+        if not actual or actual in mapa.values():
+            while f"n{siguiente}" in usados:
+                siguiente += 1
+            actual = f"n{siguiente}"
+            usados.add(actual)
+            siguiente += 1
+            tarjeta["id"] = actual
+        mapa[ident] = actual
+    return mapa
+
+
+def rutas_por_id(tarjetas: list[dict]) -> list[tuple[str, str]]:
+    """Opciones del selector múltiple: ``(id del nodo, ruta legible)``."""
+    mapa = ids_nodos(tarjetas)
+    return [
+        (mapa[ident], etiqueta)
+        for ident, etiqueta in rutas_nodos(tarjetas)
+        if ident in mapa
+    ]
+
+
+def referencias_cita(cita: dict) -> list[str]:
+    """Ids de nodo que declara la cita en ``pertenece_a``."""
+    return normalizar_pertenece_a(cita.get("pertenece_a"))
+
+
+def alternar_pertenece(seleccion: list[str], id_nodo: str) -> list[str]:
+    """Marca o desmarca un nodo conservando el orden de selección."""
+    if id_nodo in seleccion:
+        return [actual for actual in seleccion if actual != id_nodo]
+    return [*seleccion, id_nodo]
+
+
+def asignar_pertenece(
+    tarjetas: list[dict], cita: dict, refs: list[str]
+) -> list[str]:
+    """Fija ``pertenece_a`` de una cita y su padre interno (primer nodo).
+
+    La cita se guarda una vez, dentro de las citas del primer nodo referenciado
+    (o en la bibliografía general si no queda ninguna referencia). Las
+    referencias a ids inexistentes se conservan para que ``comparar`` las
+    reporte.
+    """
+    mapa = ids_nodos(tarjetas)
+    por_id = {valor: ident for ident, valor in mapa.items()}
+    seleccion = normalizar_pertenece_a(refs)
+    cita["pertenece_a"] = seleccion
+    primero = next((ref for ref in seleccion if ref in por_id), None)
+    cita["padre"] = por_id[primero] if primero else PADRE_GENERAL
+    return seleccion
+
+
+def resumen_etiquetas(etiquetas: dict[str, str], refs: list[str]) -> str:
+    """Resumen corto de una selección: ``U1, U2`` o ``bibliografía general``."""
+    if not refs:
+        return "bibliografía general"
+    cortos: list[str] = []
+    for ref in refs:
+        etiqueta = etiquetas.get(ref)
+        if etiqueta:
+            cortos.append(etiqueta.split(" — ")[0].split(" · ")[-1])
+        else:
+            cortos.append(ref)
+    return ", ".join(cortos)
+
+
+def resumen_pertenece(tarjetas: list[dict], cita: dict) -> str:
+    """Resumen de la tarjeta de cita a partir de sus referencias actuales."""
+    return resumen_etiquetas(dict(rutas_por_id(tarjetas)), referencias_cita(cita))
+
+
+def migrar_pertenece(tarjetas: list[dict]) -> dict[int, str]:
+    """Completa ``pertenece_a`` de las citas según su ``padre`` y lo sincroniza.
+
+    Compatibilidad: una cita vieja solo tiene ``padre`` (un ident o
+    ``PADRE_GENERAL``); se traduce al id estable del nodo. Las citas sin
+    ``padre`` quedan pendientes: su nodo se conoce al armar el árbol, y de eso
+    se ocupa ``completar_pertenece``.
+    """
+    ids = ids_nodos(tarjetas)
+    por_id = {valor: ident for ident, valor in ids.items()}
+    for tarjeta in tarjetas:
+        if tarjeta.get("tipo") != "cita":
+            continue
+        if "pertenece_a" not in tarjeta:
+            padre_id = _padre_ident(tarjeta.get("padre"))
+            if padre_id is not None and padre_id in ids:
+                tarjeta["pertenece_a"] = [ids[padre_id]]
+            elif tarjeta.get("padre") in (PADRE_GENERAL, PADRE_RAIZ):
+                tarjeta["pertenece_a"] = []
+            else:
+                continue
+        refs = normalizar_pertenece_a(tarjeta.get("pertenece_a"))
+        tarjeta["pertenece_a"] = refs
+        primero = next((ref for ref in refs if ref in por_id), None)
+        if primero is not None:
+            tarjeta["padre"] = por_id[primero]
+        elif not refs:
+            tarjeta["padre"] = PADRE_GENERAL
+        # Con referencias pero sin ningún id existente se conserva el padre
+        # actual: la cita no se pierde y comparar reporta la referencia.
+    return ids
+
+
+def completar_pertenece(arbol: dict) -> None:
+    """Da ``pertenece_a`` a las citas que el árbol ubicó por orden.
+
+    Se llama después de ``armar_arbol`` para que una cita suelta (sin ``padre``)
+    se guarde con la referencia del nodo que la contiene, sin cambiar de lugar.
+    """
+
+    def completar(citas: list[dict], id_nodo: str, padre: int | str) -> None:
+        for cita in citas:
+            if "pertenece_a" in cita:
+                continue
+            cita["pertenece_a"] = [id_nodo] if id_nodo else []
+            cita["padre"] = padre
+
+    pila = list(arbol.get("nodos") or [])
+    while pila:
+        nodo = pila.pop()
+        tarjeta = nodo.get("tarjeta") or {}
+        completar(
+            nodo.get("citas") or [],
+            _texto_limpio(tarjeta.get("id")),
+            _ident(nodo),
+        )
+        pila.extend(nodo.get("hijos") or [])
+    for cita in [*(arbol.get("citas_raiz") or []), *(arbol.get("citas_generales") or [])]:
+        completar([cita], "", PADRE_GENERAL)
 
 
 def _tipo_libre(tarjeta: dict, profundidad: int) -> str:
@@ -2449,13 +2771,15 @@ def _cita_json(tarjeta: dict) -> dict:
             _texto_limpio(tarjeta.get("categoria")), "obligatoria"
         ),
         "paginas": "",
+        "pertenece_a": referencias_cita(tarjeta),
     }
 
 
 def _nodo_json(nodo: dict, profundidad: int) -> dict:
-    """Nodo del esquema v2: tipo libre, título, citas y hijos recursivos."""
+    """Nodo del esquema v2: id estable, tipo libre, título, citas y hijos."""
     tarjeta = nodo.get("tarjeta") or {}
     return {
+        "id": _texto_limpio(tarjeta.get("id")),
         "tipo": _tipo_libre(tarjeta, profundidad),
         "titulo": _texto_limpio(tarjeta.get("texto")),
         "citas": [_cita_json(cita) for cita in nodo.get("citas") or []],
@@ -2479,11 +2803,15 @@ def construir_verdad(
 
     Lleva el árbol editable (``nodos`` → ``hijos`` con sus ``citas``) a la
     forma que valida el motor. ``tipo`` es el que escribió la usuaria; si la
-    tarjeta lo dejó vacío se completa con el nivel. Además agrega ``esperado``:
-    la misma información aplanada con rutas (``1``, ``1.2``, ``1.2.1``),
-    cómoda para revisar a ojo. El módulo de verdad ignora ``esperado``.
+    tarjeta lo dejó vacío se completa con el nivel. Cada nodo lleva un ``id``
+    estable y cada cita su lista ``pertenece_a``: la cita se guarda una sola
+    vez, dentro del primer nodo referenciado. Además agrega ``esperado``: la
+    misma información aplanada con rutas (``1``, ``1.2``, ``1.2.1``), cómoda
+    para revisar a ojo. El módulo de verdad ignora ``esperado``.
     """
+    migrar_pertenece(tarjetas)
     arbol = armar_arbol(tarjetas)
+    completar_pertenece(arbol)
     verdad: dict = dict(base) if isinstance(base, dict) else {}
     verdad.pop("unidades", None)
     verdad["esquema"] = 2
@@ -2583,12 +2911,30 @@ def tarjetas_desde_verdad(
 
     tarjetas: list[dict] = []
 
-    def agregar(tipo: str, texto: object, categoria: str = "", padre: int | None = None) -> dict:
+    def agregar(
+        tipo: str,
+        texto: object,
+        categoria: str = "",
+        padre: int | str | None = None,
+        *,
+        id_nodo: str = "",
+        pertenece: list[str] | None = None,
+    ) -> dict:
         tarjeta = nueva_tarjeta(
             tipo, len(tarjetas) + 1, _texto_limpio(texto), _texto_limpio(categoria), padre
         )
+        if id_nodo:
+            tarjeta["id"] = id_nodo
+        if pertenece is not None:
+            tarjeta["pertenece_a"] = list(pertenece)
         tarjetas.append(tarjeta)
         return tarjeta
+
+    def referencias(cita: dict) -> list[str] | None:
+        """``pertenece_a`` del JSON; None si la cita vieja no lo declara."""
+        if "pertenece_a" not in cita:
+            return None
+        return normalizar_pertenece_a(cita.get("pertenece_a"))
 
     def recorrer(nodos: list, padre: int | None) -> None:
         for nodo in nodos:
@@ -2597,11 +2943,21 @@ def tarjetas_desde_verdad(
             tipo_libre = _texto_limpio(nodo.get("tipo"))
             clase = tipo_libre if tipo_libre in ("unidad", "punto", "subpunto") else "nodo"
             tarjeta = agregar(
-                clase, nodo.get("titulo") or nodo.get("texto"), tipo_libre, padre
+                clase,
+                nodo.get("titulo") or nodo.get("texto"),
+                tipo_libre,
+                padre,
+                id_nodo=_texto_limpio(nodo.get("id")),
             )
             for cita in nodo.get("citas") or []:
                 if isinstance(cita, dict):
-                    agregar("cita", cita.get("texto"), categoria_de(cita), tarjeta["ident"])
+                    agregar(
+                        "cita",
+                        cita.get("texto"),
+                        categoria_de(cita),
+                        tarjeta["ident"],
+                        pertenece=referencias(cita),
+                    )
             recorrer(nodo.get("hijos") or [], tarjeta["ident"])
 
     nodos = datos.get("nodos")
@@ -2610,8 +2966,15 @@ def tarjetas_desde_verdad(
     recorrer(nodos, None)
     for cita in datos.get("citas_generales") or []:
         if isinstance(cita, dict):
-            agregar("cita", cita.get("texto"), categoria_de(cita), PADRE_GENERAL)
+            agregar(
+                "cita",
+                cita.get("texto"),
+                categoria_de(cita),
+                PADRE_GENERAL,
+                pertenece=referencias(cita),
+            )
     if tarjetas or nodos:
+        migrar_pertenece(tarjetas)
         return tarjetas, metadatos, formato
 
     # Plantilla sin árbol (solo ``esperado``): se reconstruye por ruta.
@@ -2622,6 +2985,7 @@ def tarjetas_desde_verdad(
         if tipo not in TIPOS_TARJETA:
             continue
         agregar(tipo, item.get("texto"), item.get("categoria") or "")
+    migrar_pertenece(tarjetas)
     return tarjetas, metadatos, formato
 
 
@@ -4113,7 +4477,11 @@ class Verificador(tk.Tk):
         elif tipo == "subpunto":
             padre = _ultimo_por_tipo(self._pl_tarjetas, ("punto",))
         tarjeta = nueva_tarjeta(tipo, self._pl_ident, "", categoria, padre=padre)
+        if tipo == "cita":
+            tarjeta["pertenece_a"] = []
         self._pl_tarjetas.append(tarjeta)
+        if tipo != "cita":
+            ids_nodos(self._pl_tarjetas)
         if tipo == "cita":
             self._pl_avisar(
                 "+ cita en bibliografía general · elegí «Pertenece a» para su nodo"
@@ -4136,7 +4504,7 @@ class Verificador(tk.Tk):
         ]
         return max(indices) + 1 if indices else len(self._pl_tarjetas)
 
-    def _pl_agregar_dentro(self, tarjeta: dict) -> None:
+    def _pl_agregar_hijo(self, tarjeta: dict) -> None:
         """Crea un nodo hijo con el tipo heredado del padre (editable)."""
         if tarjeta.get("tipo") == "cita":
             return
@@ -4146,17 +4514,62 @@ class Verificador(tk.Tk):
             "nodo", self._pl_ident, "", categoria, padre=tarjeta.get("ident")
         )
         self._pl_tarjetas.insert(self._pl_fin_subarbol(tarjeta), hijo)
+        ids_nodos(self._pl_tarjetas)
         self._pl_avisar(
-            f"+ {categoria or 'nodo'} dentro de la tarjeta {tarjeta.get('ident')}"
+            f"+ {categoria or 'nodo'} como hijo de la tarjeta {tarjeta.get('ident')}"
         )
         self._pl_mostrar(hijo)
+
+    def _pl_agregar_padre(self, tarjeta: dict) -> None:
+        """Nodo por encima de la tarjeta: padre directo, abuelo, bisabuelo…
+
+        Se ofrece un menú con todos los niveles posibles; con un solo nivel se
+        crea sin preguntar. El nodo nuevo ocupa ese nivel y conserva los
+        ancestros que estaban por encima.
+        """
+        if tarjeta.get("tipo") == "cita":
+            return
+        niveles = niveles_padre(self._pl_tarjetas, tarjeta)
+        if not niveles:
+            self._pl_avisar("no se puede crear un padre para esta tarjeta", error=True)
+            return
+        if len(niveles) == 1:
+            self._pl_crear_padre(tarjeta, niveles[0])
+            return
+        menu = tk.Menu(self, tearoff=0)
+        for nivel in niveles:
+            menu.add_command(
+                label=nombre_nivel_padre(nivel),
+                command=lambda n=nivel, t=tarjeta: self._pl_crear_padre(t, n),
+            )
+        try:
+            menu.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
+        finally:
+            menu.grab_release()
+
+    def _pl_crear_padre(self, tarjeta: dict, nivel: int) -> None:
+        """Inserta el nodo nuevo en el nivel de ancestro elegido."""
+        self._pl_ident += 1
+        nuevo = insertar_padre(self._pl_tarjetas, tarjeta, nivel, self._pl_ident)
+        if nuevo is None:
+            self._pl_avisar(
+                f"no hay un ancestro en el nivel {nivel} para esta tarjeta",
+                error=True,
+            )
+            return
+        self._pl_avisar(
+            f"+ {_texto_limpio(nuevo.get('categoria')) or 'nodo'} "
+            f"en el nivel {nivel} sobre la tarjeta {tarjeta.get('ident')}"
+        )
+        ids_nodos(self._pl_tarjetas)
+        self._pl_mostrar(nuevo)
 
     def _pl_agregar_hermano(self, tarjeta: dict) -> None:
         """Crea una tarjeta del mismo tipo efectivo y mismo padre.
 
         Se inserta justo después del subárbol del original, así el hermano no
         se mete entre la tarjeta y sus hijos. Si el original es una cita, la
-        nueva tarjeta hereda también la categoría de cita.
+        nueva tarjeta hereda también la categoría y los nodos de pertenencia.
         """
         tipo = tarjeta.get("tipo") if tarjeta.get("tipo") in TIPOS_TARJETA else "nodo"
         categoria = _texto_limpio(tarjeta.get("categoria"))
@@ -4166,7 +4579,11 @@ class Verificador(tk.Tk):
         hermana = nueva_tarjeta(
             str(tipo), self._pl_ident, "", categoria, padre=tarjeta.get("padre")
         )
+        if tipo == "cita":
+            hermana["pertenece_a"] = referencias_cita(tarjeta)
         self._pl_tarjetas.insert(self._pl_fin_subarbol(tarjeta), hermana)
+        if tipo != "cita":
+            ids_nodos(self._pl_tarjetas)
         self._pl_avisar(f"+ hermano de la tarjeta {tarjeta.get('ident')}")
         self._pl_mostrar(hermana)
 
@@ -4192,14 +4609,123 @@ class Verificador(tk.Tk):
         etiqueta: str,
         valores: dict[str, int | str],
     ) -> None:
-        """Fija el ``padre`` de una cita desde el desplegable «Pertenece a»."""
+        """Cuelga la tarjeta de otra rama desde el desplegable «Pertenece a».
+
+        En un nodo mueve su rama con todo el subárbol; si el destino cae dentro
+        de ese subárbol se rechaza para no armar un ciclo. En una cita deja una
+        sola referencia (la tarjeta usa el selector múltiple).
+        """
         if etiqueta not in valores:
             return
-        tarjeta["padre"] = valores[etiqueta]
-        self._pl_avisar(f"cita {tarjeta.get('ident')} → {etiqueta}")
+        destino = valores[etiqueta]
+        if tarjeta.get("tipo") == "cita":
+            destino_id = _padre_ident(destino)
+            mapa = ids_nodos(self._pl_tarjetas)
+            refs = [mapa[destino_id]] if destino_id in mapa else []
+            asignar_pertenece(self._pl_tarjetas, tarjeta, refs)
+            self._pl_avisar(f"cita {tarjeta.get('ident')} → {etiqueta}")
+            self.after(10, lambda t=tarjeta: self._pl_mostrar(t))
+            return
+        motivo = mover_a_rama(self._pl_tarjetas, tarjeta, destino)
+        if motivo:
+            self._pl_avisar(
+                f"no se movió la tarjeta {tarjeta.get('ident')}: {motivo}",
+                error=True,
+            )
+            # El combobox quedó mostrando el destino rechazado: redibujar lo
+            # devuelve al valor real de la tarjeta.
+            self.after(10, self._pl_redibujar)
+            return
+        self._pl_avisar(f"tarjeta {tarjeta.get('ident')} → {etiqueta}")
         # El combobox que disparó el evento se destruye al redibujar: se
         # difiere para no romper el manejador de Tk.
         self.after(10, lambda t=tarjeta: self._pl_mostrar(t))
+
+    def _pl_elegir_pertenece(self, tarjeta: dict) -> None:
+        """Selector múltiple de nodos para una cita: casillas + general.
+
+        La selección conserva el orden en que se marcaron los nodos: es el
+        orden de ``pertenece_a`` y decide bajo qué nodo se dibuja la cita.
+        """
+        if tarjeta.get("tipo") != "cita":
+            return
+        etiquetas = rutas_por_id(self._pl_tarjetas)
+        estado = {"seleccion": referencias_cita(tarjeta)}
+        ventana = tk.Toplevel(self)
+        ventana.title("Pertenece a")
+        ventana.transient(self)
+        marco = tk.Frame(ventana)
+        marco.pack(fill="both", expand=True, padx=10, pady=(10, 4))
+        caja = tk.Canvas(marco, height=320, highlightthickness=0)
+        barra = ttk.Scrollbar(marco, orient="vertical", command=caja.yview)
+        caja.configure(yscrollcommand=barra.set)
+        barra.pack(side="right", fill="y")
+        caja.pack(side="left", fill="both", expand=True)
+        lista = tk.Frame(caja)
+        caja.create_window((0, 0), window=lista, anchor="nw")
+        lista.bind(
+            "<Configure>",
+            lambda _e: caja.configure(scrollregion=caja.bbox("all")),
+        )
+        variables: dict[str, tk.BooleanVar] = {}
+        var_general = tk.BooleanVar(value=not estado["seleccion"])
+
+        def alternar(id_nodo: str, variable: tk.BooleanVar) -> None:
+            estado["seleccion"] = alternar_pertenece(
+                estado["seleccion"], id_nodo
+            )
+            variable.set(id_nodo in estado["seleccion"])
+            if estado["seleccion"]:
+                var_general.set(False)
+
+        for id_nodo, etiqueta in etiquetas:
+            variable = tk.BooleanVar(value=id_nodo in estado["seleccion"])
+            variables[id_nodo] = variable
+            tk.Checkbutton(
+                lista,
+                text=etiqueta,
+                variable=variable,
+                anchor="w",
+                command=lambda n=id_nodo, v=variable: alternar(n, v),
+            ).pack(fill="x")
+        tk.Checkbutton(
+            lista,
+            text="bibliografía general",
+            variable=var_general,
+            anchor="w",
+            command=lambda: self._pl_solo_general(estado, variables, var_general),
+        ).pack(fill="x", pady=(6, 0))
+
+        botones = tk.Frame(ventana)
+        botones.pack(fill="x", padx=10, pady=(0, 10))
+
+        def aceptar() -> None:
+            refs = [] if var_general.get() else list(estado["seleccion"])
+            asignar_pertenece(self._pl_tarjetas, tarjeta, refs)
+            ventana.destroy()
+            self._pl_mostrar(tarjeta)
+
+        tk.Button(botones, text="Cancelar", command=ventana.destroy).pack(side="right")
+        tk.Button(botones, text="Aceptar", command=aceptar).pack(
+            side="right", padx=(0, 6)
+        )
+        try:
+            ventana.grab_set()
+        except tk.TclError:
+            pass
+
+    def _pl_solo_general(
+        self,
+        estado: dict,
+        variables: dict[str, tk.BooleanVar],
+        var_general: tk.BooleanVar,
+    ) -> None:
+        """«bibliografía general» destilda todos los nodos de la cita."""
+        if not var_general.get():
+            return
+        estado["seleccion"] = []
+        for variable in variables.values():
+            variable.set(False)
 
     def _pl_mover(self, tarjeta: dict, paso: int) -> None:
         """↑/↓: mueve la tarjeta con todo su subárbol, sin desarmarlo."""
@@ -4259,12 +4785,18 @@ class Verificador(tk.Tk):
         arbol = armar_arbol(self._pl_tarjetas)
         self._pl_prof = profundidad_tarjetas(arbol)
         sin_ubicar = {_ident(tarjeta) for tarjeta in arbol["sin_ubicar"]}
-        # Una sola lista de destinos para todas las tarjetas de cita.
-        pertenece = opciones_pertenece(self._pl_tarjetas)
+        # Una sola lista de rutas de nodos para todos los desplegables.
+        ids = ids_nodos(self._pl_tarjetas)
+        rutas = rutas_nodos(self._pl_tarjetas)
+        etiquetas_id = {
+            ids[ident]: etiqueta for ident, etiqueta in rutas if ident in ids
+        }
         visibles = orden_visible(self._pl_tarjetas, arbol)
         self._pl_orden = [_ident(tarjeta) for tarjeta in visibles]
         for orden, tarjeta in enumerate(visibles, 1):
-            self._pl_crear_tarjeta(canvas, orden, tarjeta, sin_ubicar, pertenece)
+            self._pl_crear_tarjeta(
+                canvas, orden, tarjeta, sin_ubicar, rutas, etiquetas_id
+            )
         self._enlazar_rueda_canvas(self._pl_canvas, self._pl_canvas)
         self._pl_contar()
         self._pl_reubicar()
@@ -4305,7 +4837,8 @@ class Verificador(tk.Tk):
         orden: int,
         tarjeta: dict,
         sin_ubicar: set[int],
-        pertenece: list[tuple[int | str, str]] | None = None,
+        rutas: list[tuple[int, str]] | None = None,
+        etiquetas_id: dict[str, str] | None = None,
     ) -> None:
         frame = tk.Frame(
             canvas, bg=BG_ROW, highlightthickness=1, highlightbackground=BORDER
@@ -4320,6 +4853,11 @@ class Verificador(tk.Tk):
             titulo += f" · {tipo_libre}"
         if ident in sin_ubicar:
             titulo += "  ⚠ sin contenedor"
+        if tipo == "cita":
+            marcas = len(referencias_cita(tarjeta))
+            if marcas > 1:
+                # La cita se dibuja bajo el primer nodo y avisa cuántos más.
+                titulo += f"  +{marcas - 1}"
         tk.Label(
             cabecera,
             text=titulo,
@@ -4345,11 +4883,11 @@ class Verificador(tk.Tk):
                     else (lambda t=tarjeta, p=paso: self._pl_mover(t, p))
                 ),
             ).pack(side="right", padx=(6, 0))
-        # Un nodo de cualquier tipo puede contener hijos: «dentro» los crea.
+        # Un nodo de cualquier tipo puede contener hijos: «hijo» los crea.
         if tipo != "cita":
             tk.Button(
                 cabecera,
-                text="dentro",
+                text="hijo",
                 relief="flat",
                 bd=0,
                 bg=BG_ROW,
@@ -4357,7 +4895,20 @@ class Verificador(tk.Tk):
                 activebackground=BG_HUE,
                 cursor="hand2",
                 font=("DejaVu Sans", 8),
-                command=lambda t=tarjeta: self._pl_agregar_dentro(t),
+                command=lambda t=tarjeta: self._pl_agregar_hijo(t),
+            ).pack(side="right", padx=(6, 0))
+            # «padre» crea un nodo por encima: padre directo, abuelo, …
+            tk.Button(
+                cabecera,
+                text="padre",
+                relief="flat",
+                bd=0,
+                bg=BG_ROW,
+                fg=MUTED,
+                activebackground=BG_HUE,
+                cursor="hand2",
+                font=("DejaVu Sans", 8),
+                command=lambda t=tarjeta: self._pl_agregar_padre(t),
             ).pack(side="right", padx=(6, 0))
         # Hermano: misma clase, mismo tipo y mismo padre que el original.
         tk.Button(
@@ -4419,11 +4970,31 @@ class Verificador(tk.Tk):
                 "<<ComboboxSelected>>",
                 lambda _e, t=tarjeta, v=variable: self._pl_categoria(t, v.get()),
             )
-            # «Pertenece a»: el desplegable que asocia la cita con su nodo. La
-            # lista sale del árbol completo, así también ofrece nodos que están
-            # más abajo en el documento que la propia cita.
-            fila_pertenece = tk.Frame(frame, bg=BG_ROW)
-            fila_pertenece.pack(fill="x", padx=8, pady=(0, 2))
+        # «Pertenece a» en toda tarjeta. En una cita abre un selector múltiple
+        # (varios nodos o bibliografía general); en un nodo es un desplegable
+        # de un solo destino para mover su rama.
+        fila_pertenece = tk.Frame(frame, bg=BG_ROW)
+        fila_pertenece.pack(fill="x", padx=8, pady=(0, 2))
+        if tipo == "cita":
+            resumen = resumen_etiquetas(
+                etiquetas_id or {}, referencias_cita(tarjeta)
+            )
+            tk.Button(
+                fila_pertenece,
+                text=f"Pertenece a: {resumen}",
+                relief="flat",
+                bd=0,
+                bg=BG_HUE,
+                fg=FG,
+                activebackground=ACCENT,
+                activeforeground="#ffffff",
+                cursor="hand2",
+                anchor="w",
+                font=("DejaVu Sans", 8),
+                command=lambda t=tarjeta: self._pl_elegir_pertenece(t),
+            ).pack(side="left", fill="x", expand=True)
+        else:
+            opciones = opciones_pertenece(self._pl_tarjetas, tarjeta, rutas)
             tk.Label(
                 fila_pertenece,
                 text="Pertenece a",
@@ -4431,11 +5002,6 @@ class Verificador(tk.Tk):
                 fg=MUTED,
                 font=("DejaVu Sans", 8),
             ).pack(side="left", padx=(0, 4))
-            opciones = (
-                pertenece
-                if pertenece is not None
-                else opciones_pertenece(self._pl_tarjetas)
-            )
             etiquetas = [etiqueta for _valor, etiqueta in opciones]
             valores = {etiqueta: valor for valor, etiqueta in opciones}
             variable_padre = tk.StringVar(

@@ -896,3 +896,84 @@ def test_guardar_deja_un_unico_archivo_sin_temporales(tmp_path):
     # Guardar dos veces tampoco acumula nada.
     guardar(verdad_vacia("doc.pdf", "doc"), destino)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["verdad.json"]
+
+
+# ----------------------------------------- pertenece_a múltiple (citas)
+def _nodo_con_id(tipo: str, titulo: str, id_nodo: str, citas=None) -> dict:
+    nodo = _nodo(tipo, titulo, citas=citas)
+    nodo["id"] = id_nodo
+    return nodo
+
+
+def _cita_con_refs(texto: str, categoria: str, refs: list[str]) -> dict:
+    cita = _cita(texto, categoria)
+    cita["pertenece_a"] = list(refs)
+    return cita
+
+
+def _parser_dos_unidades(citas_unidad_2: list[dict]) -> dict:
+    return {
+        "metadatos": {},
+        "citas": [],
+        "unidades": [
+            {"numero": 1, "titulo": "Unidad I", "citas": [], "puntos": []},
+            {"numero": 2, "titulo": "Unidad II", "citas": citas_unidad_2, "puntos": []},
+        ],
+    }
+
+
+def test_cita_con_dos_nodos_cuenta_como_presente_y_no_se_duplica():
+    plantilla = _verdad()
+    plantilla["nodos"] = [
+        _nodo_con_id(
+            "unidad",
+            "Unidad I",
+            "n1",
+            citas=[_cita_con_refs("Obra compartida", "obligatoria", ["n1", "n2"])],
+        ),
+        _nodo_con_id("unidad", "Unidad II", "n2"),
+    ]
+    # El parser la encontró en la otra unidad de las que declara la plantilla:
+    # cuenta como presente y no aparece como falta ni como sobra.
+    parsed = _parser_dos_unidades([_cita("Obra compartida", "obligatoria")])
+    assert comparar(plantilla, parsed) == []
+
+    # Si la plantilla repite la misma cita en los dos nodos, se compara una vez.
+    plantilla["nodos"][1]["citas"] = [
+        _cita_con_refs("Obra compartida", "obligatoria", ["n1", "n2"])
+    ]
+    parsed = _parser_dos_unidades([])
+    diffs = comparar(plantilla, parsed)
+    assert [dif["tipo"] for dif in diffs] == ["falta"]
+    assert diffs[0]["esperado"] == "Obra compartida"
+
+
+def test_cita_con_referencia_inexistente_se_reporta():
+    plantilla = _verdad()
+    plantilla["nodos"] = [
+        _nodo_con_id(
+            "unidad",
+            "Unidad I",
+            "n1",
+            citas=[_cita_con_refs("Obra del programa", "general", ["n1", "n99"])],
+        )
+    ]
+    parsed = {
+        "metadatos": {},
+        "citas": [],
+        "unidades": [
+            {
+                "numero": 1,
+                "titulo": "Unidad I",
+                "citas": [_cita("Obra del programa", "general")],
+                "puntos": [],
+            }
+        ],
+    }
+    diffs = comparar(plantilla, parsed)
+    assert [dif["tipo"] for dif in diffs] == ["referencia_inexistente"]
+    assert diffs[0]["nivel"] == "cita"
+    assert diffs[0]["obtenido"] == "n99"
+    assert diffs[0]["esperado"] == "Obra del programa"
+    assert "n99" in diffs[0]["detalle"]
+    assert resumen(diffs)["por_tipo"]["referencia_inexistente"] == 1

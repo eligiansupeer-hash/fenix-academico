@@ -17,8 +17,10 @@ from verificador import (  # noqa: E402
     PARSER_VERSION,
     HistorialMarcas,
     Verificador,
+    alternar_pertenece,
     analizar_codigo,
     armar_arbol,
+    asignar_pertenece,
     bloques_documento,
     cache_parser_vigente,
     categoria_efectiva,
@@ -53,11 +55,13 @@ from verificador import (  # noqa: E402
     geometria_tk,
     geometria_ventanas,
     guardar_decision_nomenclatura,
+    ids_nodos,
     indice_busqueda,
     indice_documento,
     leer_decisiones_nomenclaturas,
     linea_con_margen,
     metadatos_para_panel,
+    migrar_pertenece,
     migrar_registro,
     modulos_engine,
     mover_tarjeta,
@@ -77,8 +81,10 @@ from verificador import (  # noqa: E402
     plan_registro,
     profundidad_tarjetas,
     proporcion_escala,
+    referencias_cita,
     resumen_lente,
     resumen_metadatos,
+    resumen_pertenece,
     resumir_registro,
     ruta_cache_paginas,
     ruta_original,
@@ -86,6 +92,7 @@ from verificador import (  # noqa: E402
     ruta_pdf_convertido,
     ruta_verdad,
     rutas_nodos,
+    rutas_por_id,
     scroll_tras_redibujar,
     tarjetas_desde_verdad,
     texto_busqueda_encabezado,
@@ -1937,7 +1944,7 @@ def test_hermano_de_cita_hereda_la_categoria_de_cita():
     assert [c["ident"] for c in arbol["nodos"][0]["hijos"][0]["citas"]] == [3, 4]
 
 
-def test_dentro_hereda_el_tipo_del_padre_y_sigue_siendo_editable():
+def test_hijo_hereda_el_tipo_del_padre_y_sigue_siendo_editable():
     assert tipo_hijo_sugerido("unidad") == "punto"
     assert tipo_hijo_sugerido("punto") == "subpunto"
     assert tipo_hijo_sugerido("subpunto") == "subpunto"
@@ -1946,7 +1953,7 @@ def test_dentro_hereda_el_tipo_del_padre_y_sigue_siendo_editable():
 
     app = _app_plantilla([nueva_tarjeta("unidad", 1, "Unidad I", "unidad")])
     app._pl_mostrar = lambda _tarjeta: None
-    app._pl_agregar_dentro(app._pl_tarjetas[0])
+    app._pl_agregar_hijo(app._pl_tarjetas[0])
     hijo = app._pl_tarjetas[1]
     assert (hijo["tipo"], hijo["categoria"], hijo["padre"]) == ("nodo", "punto", 1)
     # El tipo quedó en la tarjeta: el combobox editable puede cambiarlo.
@@ -2031,9 +2038,9 @@ def test_flujo_bloque_unidad_punto_cita_del_final_asignada_a_la_unidad():
 
     app._pl_agregar("nodo")
     app._pl_tarjetas[0]["categoria"] = "bloque"
-    app._pl_agregar_dentro(app._pl_tarjetas[0])
+    app._pl_agregar_hijo(app._pl_tarjetas[0])
     assert app._pl_tarjetas[1]["categoria"] == "unidad"
-    app._pl_agregar_dentro(app._pl_tarjetas[1])
+    app._pl_agregar_hijo(app._pl_tarjetas[1])
     assert app._pl_tarjetas[2]["categoria"] == "punto"
 
     # La cita llega al final del documento, en bibliografía general.
@@ -2135,3 +2142,147 @@ def test_validar_tarjetas_avisa_cita_asociada_a_un_nodo_inexistente():
 
     tarjetas[1]["padre"] = 1
     assert validar_tarjetas(tarjetas) == []
+
+
+# ------------------------------- pertenece_a múltiple (varias unidades)
+def _tarjetas_dos_unidades() -> list[dict]:
+    return [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("unidad", 2, "Unidad II", "unidad"),
+        nueva_tarjeta(
+            "cita", 3, "Obra compartida", "obligatoria", padre=PADRE_GENERAL
+        ),
+    ]
+
+
+def test_pertenece_migra_padre_unico_a_lista():
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("unidad", 2, "Unidad II", "unidad"),
+        nueva_tarjeta("cita", 3, "Obra de U1", "específica", padre=1),
+        nueva_tarjeta("cita", 4, "Obra general", "general", padre=PADRE_GENERAL),
+    ]
+    ids = migrar_pertenece(tarjetas)
+    assert ids == {1: "n1", 2: "n2"}
+    assert tarjetas[2]["pertenece_a"] == ["n1"]
+    assert tarjetas[3]["pertenece_a"] == []
+    # Idempotente: no inventa ids nuevos ni cambia las referencias.
+    assert migrar_pertenece(tarjetas) == ids
+    assert tarjetas[2]["pertenece_a"] == ["n1"]
+    assert tarjetas[3]["pertenece_a"] == []
+
+
+def test_selector_multiple_conserva_seleccion_y_orden():
+    tarjetas = _tarjetas_dos_unidades()
+    cita = tarjetas[2]
+    mapa = ids_nodos(tarjetas)
+    id1, id2 = mapa[1], mapa[2]
+    assert rutas_por_id(tarjetas) == [
+        (id1, "U1 — Unidad I"),
+        (id2, "U2 — Unidad II"),
+    ]
+
+    seleccion = alternar_pertenece([], id2)
+    seleccion = alternar_pertenece(seleccion, id1)
+    assert seleccion == [id2, id1]
+    # Desmarcar y volver a marcar manda el nodo al final: manda el orden elegido.
+    seleccion = alternar_pertenece(seleccion, id2)
+    assert seleccion == [id1]
+    seleccion = alternar_pertenece(seleccion, id2)
+    assert seleccion == [id1, id2]
+
+    asignar_pertenece(tarjetas, cita, seleccion)
+    assert referencias_cita(cita) == [id1, id2]
+    assert cita["padre"] == 1  # el primer nodo de la lista decide dónde se dibuja
+    assert resumen_pertenece(tarjetas, cita) == "U1, U2"
+
+    # Cambiar el orden cambia el nodo dueño, no las referencias.
+    asignar_pertenece(tarjetas, cita, [id2, id1])
+    assert cita["padre"] == 2
+    assert resumen_pertenece(tarjetas, cita) == "U2, U1"
+
+    # Una referencia inexistente se conserva y no mueve la cita.
+    asignar_pertenece(tarjetas, cita, ["n99"])
+    assert referencias_cita(cita) == ["n99"]
+    assert cita["padre"] == PADRE_GENERAL
+    assert resumen_pertenece(tarjetas, cita) == "n99"
+
+
+def test_cita_con_dos_nodos_se_guarda_una_sola_vez():
+    tarjetas = _tarjetas_dos_unidades()
+    cita = tarjetas[2]
+    mapa = ids_nodos(tarjetas)
+    asignar_pertenece(tarjetas, cita, [mapa[1], mapa[2]])
+    assert [t["ident"] for t in orden_visible(tarjetas)] == [1, 3, 2]
+
+    verdad = construir_verdad(tarjetas, documento="p.pdf", proyecto="p")
+    assert [nodo["id"] for nodo in verdad["nodos"]] == ["n1", "n2"]
+    # Se guarda una vez, dentro del primer nodo referenciado.
+    assert [c["texto"] for c in verdad["nodos"][0]["citas"]] == ["Obra compartida"]
+    assert verdad["nodos"][1]["citas"] == []
+    assert verdad["nodos"][0]["citas"][0]["pertenece_a"] == ["n1", "n2"]
+    assert verdad["citas_generales"] == []
+
+    vueltas, _, _ = tarjetas_desde_verdad(verdad)
+    cita_vuelta = next(t for t in vueltas if t["tipo"] == "cita")
+    assert cita_vuelta["pertenece_a"] == ["n1", "n2"]
+    assert cita_vuelta["padre"] == 1
+    assert [t.get("id") for t in vueltas if t["tipo"] != "cita"] == ["n1", "n2"]
+
+
+def test_ids_nodos_son_estables_unicos_y_sobreviven_al_movimiento():
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("punto", 2, "1.1 Punto", "punto", padre=1),
+    ]
+    mapa = ids_nodos(tarjetas)
+    assert mapa == {1: "n1", 2: "n2"}
+    # Mover la tarjeta de rama no renueva su id.
+    tarjetas[1]["padre"] = None
+    assert ids_nodos(tarjetas) == mapa
+    # Un id repetido se reemplaza por uno libre sin tocar el primero.
+    tarjetas[1]["id"] = "n1"
+    mapa = ids_nodos(tarjetas)
+    assert mapa[1] == "n1"
+    assert mapa[2] not in ("", "n1")
+
+
+def test_desde_verdad_lee_ids_y_pertenece_a_multiples():
+    verdad = {
+        "esquema": 2,
+        "documento": "p.pdf",
+        "proyecto": "p",
+        "metadatos": {},
+        "formato": "unidad",
+        "observaciones": "",
+        "nodos": [
+            {
+                "id": "n1",
+                "tipo": "unidad",
+                "titulo": "Unidad I",
+                "hijos": [],
+                "citas": [
+                    {
+                        "texto": "Obra compartida",
+                        "categoria": "obligatoria",
+                        "paginas": "",
+                        "pertenece_a": ["n2", "n1"],
+                    }
+                ],
+            },
+            {"id": "n2", "tipo": "unidad", "titulo": "Unidad II", "hijos": [], "citas": []},
+        ],
+        "citas_generales": [],
+        "provenance": {"fecha": "", "autor": "", "nota": ""},
+    }
+    tarjetas, _, _ = tarjetas_desde_verdad(verdad)
+    nodos = [t for t in tarjetas if t["tipo"] != "cita"]
+    assert [t["id"] for t in nodos] == ["n1", "n2"]
+    cita = next(t for t in tarjetas if t["tipo"] == "cita")
+    assert cita["pertenece_a"] == ["n2", "n1"]
+    # La primera referencia manda: la cita se dibuja bajo la Unidad II
+    # (ident 3: los idents se renumeran en orden de lectura).
+    assert cita["padre"] == 3
+    arbol = armar_arbol(tarjetas)
+    assert [c["texto"] for c in arbol["nodos"][1]["citas"]] == ["Obra compartida"]
+    assert arbol["nodos"][0]["citas"] == []
