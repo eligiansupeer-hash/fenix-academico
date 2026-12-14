@@ -2301,3 +2301,51 @@ def test_tio_abre_la_unidad_siguiente_en_el_mismo_bloque():
     bloque = arbol["nodos"][0]
     assert [u["tarjeta"]["titulo"] if "titulo" in u["tarjeta"] else u["tarjeta"].get("texto")
             for u in bloque["hijos"]] == ["Unidad 1", "Unidad 2"]
+
+
+def test_round_trip_completo_conserva_tipos_jerarquia_citas_y_metadatos():
+    """Guardar y volver a cargar no puede cambiar un solo dato de la plantilla."""
+    tarjetas = [
+        nueva_tarjeta("nodo", 1, "BLOQUE I", "bloque temático"),
+        nueva_tarjeta("nodo", 2, "Unidad 1", "unidad", padre=1),
+        nueva_tarjeta("punto", 3, "1.1 Primer punto", padre=2),
+        nueva_tarjeta("punto", 4, "1.2 Segundo punto", padre=2),
+        nueva_tarjeta("subpunto", 5, "1.2.1 Detalle", padre=4),
+        nueva_tarjeta("cita", 6, "Obra de U1 y punto 1.2", "obligatoria", padre=2),
+    ]
+    ids_nodos(tarjetas)
+    id_unidad = next(t["id"] for t in tarjetas if t["ident"] == 2)
+    id_punto = next(t["id"] for t in tarjetas if t["ident"] == 4)
+    tarjetas[5]["pertenece_a"] = [id_unidad, id_punto]
+    metadatos = {"catedra": "Filosofía Social", "anio": "2026"}
+
+    verdad = construir_verdad(
+        tarjetas,
+        metadatos=metadatos,
+        formato="bloque",
+        documento="doc.pdf",
+        proyecto="doc",
+        observaciones="las citas van al final del documento",
+    )
+    recargadas, meta2, formato2 = tarjetas_desde_verdad(verdad)
+    verdad2 = construir_verdad(
+        recargadas,
+        metadatos=meta2,
+        formato=formato2,
+        documento="doc.pdf",
+        proyecto="doc",
+        observaciones=verdad.get("observaciones", ""),
+    )
+    assert verdad2["nodos"] == verdad["nodos"]
+    assert verdad2["metadatos"] == verdad["metadatos"]
+    assert verdad2["observaciones"] == verdad["observaciones"]
+    def efectivo(tarjeta):
+        if tarjeta["tipo"] == "nodo":
+            return tarjeta.get("categoria") or ""
+        return tarjeta["tipo"]
+
+    assert sorted(efectivo(t) for t in recargadas) == sorted(
+        ["bloque temático", "unidad", "punto", "punto", "subpunto", "cita"]
+    )
+    cita = next(t for t in recargadas if t["tipo"] == "cita")
+    assert cita["pertenece_a"] == [id_unidad, id_punto]
