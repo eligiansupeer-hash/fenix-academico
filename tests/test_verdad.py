@@ -1201,9 +1201,9 @@ def test_caso_real_filosofia_por_tipo_y_sin_falsas_faltas():
     assert (filas["punto"]["plantilla"], filas["punto"]["parser"]) == (16, 26)
     assert (filas["punto"]["coinciden"], filas["punto"]["faltan"]) == (15, 1)
     assert filas["punto"]["sobran"] == 11
-    assert (filas["cita"]["plantilla"], filas["cita"]["parser"]) == (48, 38)
-    assert (filas["cita"]["coinciden"], filas["cita"]["faltan"]) == (35, 13)
-    assert filas["cita"]["sobran"] == 3
+    assert (filas["cita"]["plantilla"], filas["cita"]["parser"]) == (48, 46)
+    assert (filas["cita"]["coinciden"], filas["cita"]["faltan"]) == (44, 4)
+    assert filas["cita"]["sobran"] == 2
 
     # El bloque no modelado se informa una sola vez y no produce faltas.
     assert filas["bloque temático"]["modelado"] is False
@@ -1219,7 +1219,7 @@ def test_caso_real_filosofia_por_tipo_y_sin_falsas_faltas():
     assert detalle["resumen"]["coincidencias"] == {
         "unidad": 3,
         "punto": 15,
-        "cita": 35,
+        "cita": 44,
     }
 
 

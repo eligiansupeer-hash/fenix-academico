@@ -18,7 +18,7 @@ from .segmentar import segmentar
 
 # Versión del parser. Cambiarla invalida todo caché: el verificador reprocesa
 # cuando ``work/parsed.json`` no tiene exactamente esta versión.
-PARSER_VERSION = "2026-12-13.11"
+PARSER_VERSION = "2026-12-14.12"
 
 # Huella del código de este archivo, calculada al importar. El verificador la
 # compara con la guardada en parsed.json para no auditar un código distinto.
@@ -268,7 +268,9 @@ _PARECE_ENTRADA = re.compile(
 # Viñeta al inicio de una entrada de bibliografía. El contenido que sigue es la
 # entrada; una viñeta SOLA es un separador entre entradas (no una cita).
 # \uf0b7 es la viñeta de la fuente Symbol que usa PyMuPDF en varios PDFs.
-_VINETA_BIB = re.compile(r"^\s*[-–—•*➢➤⮚►■□▪▫·\uf0b7\uf0a7\uf0d8]\s*(.*)$")
+_VINETA_BIB = re.compile(
+    r"^\s*[-–—•●○◦*➢➤⮚►▶▸■□▪▫·\uf0b7\uf0a7\uf0d8]\s*(.*)$"
+)
 # Rótulos de sección dentro de la bibliografía: cierran la entrada abierta y no
 # se citan ("ESPECIAL" hoy se pegaba al final de la entrada anterior).
 _ROTULO_SECCION_BIB = re.compile(
