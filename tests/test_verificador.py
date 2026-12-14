@@ -2512,3 +2512,22 @@ def test_round_trip_de_citas_creadas_con_b_sigue_intacto():
     arbol = armar_arbol(vueltas)
     unidad = arbol["nodos"][0]["hijos"][0]
     assert [c["texto"] for c in unidad["citas"]] == ["Obra A", "Obra B"]
+
+
+def test_fuente_plantilla_prefiere_el_borrador_solo_si_es_mas_nuevo(tmp_path):
+    """Un borrador más nuevo que la plantilla es trabajo sin guardar."""
+    import os
+    import time
+
+    plantilla = tmp_path / "verdad.json"
+    borrador = tmp_path / "borrador.json"
+    plantilla.write_text("{}", encoding="utf-8")
+    assert verificador.fuente_plantilla(plantilla, borrador) == plantilla
+    time.sleep(0.02)
+    borrador.write_text("{}", encoding="utf-8")
+    os.utime(borrador, (plantilla.stat().st_atime + 5, plantilla.stat().st_mtime + 5))
+    assert verificador.fuente_plantilla(plantilla, borrador) == borrador
+    plantilla.unlink()
+    assert verificador.fuente_plantilla(plantilla, borrador) == borrador
+    borrador.unlink()
+    assert verificador.fuente_plantilla(plantilla, borrador) is None

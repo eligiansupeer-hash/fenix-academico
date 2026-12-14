@@ -2900,6 +2900,19 @@ def _nodos_desde_v1(datos: dict) -> list[dict]:
     return nodos
 
 
+def fuente_plantilla(plantilla: Path, borrador: Path) -> Path | None:
+    """Qué archivo cargar: el borrador si es más nuevo que la plantilla.
+
+    Un borrador que sobrevive a la plantilla es trabajo sin guardar (cierre
+    abrupto); perderlo sería perder lo último que escribió la usuaria.
+    """
+    if plantilla.is_file():
+        if borrador.is_file() and borrador.stat().st_mtime > plantilla.stat().st_mtime:
+            return borrador
+        return plantilla
+    return borrador if borrador.is_file() else None
+
+
 def tarjetas_desde_verdad(
     verdad: dict | None,
 ) -> tuple[list[dict], dict, dict]:
@@ -4422,14 +4435,17 @@ class Verificador(tk.Tk):
             self.after(30, self._pl_reubicar)
             return
         self._pl_listo = True
-        if ruta_verdad(self.proyecto).is_file():
-            self._pl_cargar(silencioso=True)
-        elif self._pl_borrador().is_file():
-            # Se cerró la app sin guardar: se recupera el borrador automático.
-            self._pl_cargar_de(self._pl_borrador(), silencioso=True)
+        plantilla = ruta_verdad(self.proyecto)
+        borrador = self._pl_borrador()
+        fuente = fuente_plantilla(plantilla, borrador)
+        if fuente is not None and fuente != plantilla:
+            # Borrador posterior a la plantilla (o único): trabajo sin guardar.
+            self._pl_cargar_de(fuente, silencioso=True)
             self._pl_avisar(
-                "Se recuperó el borrador automático. Guardá la plantilla para fijarla."
+                "Se recuperó el borrador automático. Revisá y guardá para fijarlo."
             )
+        elif fuente is not None:
+            self._pl_cargar(silencioso=True)
         self._pl_contar()
         self.after(30, self._pl_reubicar)
 
