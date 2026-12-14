@@ -944,6 +944,41 @@ def _caso_por_codigo(codigo: str) -> tuple[dict, list[dict] | None]:
             _verdad([], metadatos={"anio": "2026", "vigencia": "2026"}),
             [{"pagina": 1, "texto": "Año 2025"}],
         )
+    if codigo == "repetida_entre_unidades":
+        texto = "● Dussel, E. (1998). Ética de la liberación. Trotta."
+        return (
+            _verdad(
+                [
+                    _nodo(
+                        "n1",
+                        "bloque temático",
+                        "Bloque I",
+                        hijos=[
+                            _nodo(
+                                "n2",
+                                "unidad",
+                                "Unidad 1",
+                                citas=[_cita(texto)],
+                            )
+                        ],
+                    ),
+                    _nodo(
+                        "n3",
+                        "bloque temático",
+                        "Bloque II",
+                        hijos=[
+                            _nodo(
+                                "n4",
+                                "unidad",
+                                "Unidad 1",
+                                citas=[_cita(texto)],
+                            )
+                        ],
+                    ),
+                ]
+            ),
+            None,
+        )
     return (
         _verdad(
             [
@@ -969,6 +1004,7 @@ def test_todos_los_codigos_traen_items_completos():
     assert set(CODIGOS) == {
         "duplicado_exacto",
         "duplicado_casi",
+        "repetida_entre_unidades",
         "no_aparece_en_documento",
         "pertenencia_inexistente",
         "categoria_invalida",
@@ -987,3 +1023,102 @@ def test_todos_los_codigos_traen_items_completos():
                 assert set(item) == CLAVES_ITEM
                 assert isinstance(item["texto"], str)
                 assert isinstance(item["pagina"], int)
+
+
+# ---------------------------------------------------------------------------
+# Repetida entre unidades: sugerencia, no error
+# ---------------------------------------------------------------------------
+
+
+def test_exacta_entre_unidades_es_sugerencia_baja():
+    texto = "● Dussel, E. (1998). Ética de la liberación. Trotta."
+    verdad = _verdad(
+        [
+            _nodo(
+                "n1",
+                "bloque temático",
+                "Bloque I",
+                hijos=[_nodo("n2", "unidad", "Unidad A", citas=[_cita(texto)])],
+            ),
+            _nodo(
+                "n3",
+                "bloque temático",
+                "Bloque II",
+                hijos=[_nodo("n4", "unidad", "Unidad B", citas=[_cita(texto)])],
+            ),
+        ]
+    )
+    hallazgos = revisar(verdad)
+    assert _codigos(hallazgos, "duplicado_exacto") == []
+    sugerencias = _codigos(hallazgos, "repetida_entre_unidades")
+    assert len(sugerencias) == 1
+    sugerencia = sugerencias[0]
+    assert sugerencia["severidad"] == "baja"
+    assert "B1 · U1" in sugerencia["mensaje"]
+    assert "B2 · U1" in sugerencia["mensaje"]
+    assert "pertenencia doble" in sugerencia["mensaje"]
+
+
+def test_casi_entre_unidades_es_sugerencia_baja():
+    verdad = _verdad(
+        [
+            _nodo(
+                "n1",
+                "unidad",
+                "Unidad 1",
+                citas=[_cita("Dussel, E. (1998). Ética de la liberación. Trotta.")],
+            ),
+            _nodo(
+                "n2",
+                "unidad",
+                "Unidad 2",
+                citas=[
+                    _cita(
+                        "Dussel, E. (1998). Ética de la liberación. Madrid: Trotta."
+                    )
+                ],
+            ),
+        ]
+    )
+    hallazgos = revisar(verdad)
+    assert _codigos(hallazgos, "duplicado_casi") == []
+    sugerencias = _codigos(hallazgos, "repetida_entre_unidades")
+    assert len(sugerencias) == 1
+    assert sugerencias[0]["severidad"] == "baja"
+    assert "pertenencia doble" in sugerencias[0]["mensaje"]
+
+
+def test_categoria_distinta_cross_unidad_incluye_categorias_en_sugerencia():
+    texto = "● Castel, R. (1997). Las metamorfosis. Paidós."
+    verdad = _verdad(
+        [
+            _nodo("n1", "unidad", "Unidad 1", citas=[_cita(texto, "complementaria")]),
+            _nodo("n2", "unidad", "Unidad 2", citas=[_cita(texto, "obligatoria")]),
+        ]
+    )
+    hallazgos = revisar(verdad)
+    sugerencia = _codigos(hallazgos, "repetida_entre_unidades")[0]
+    assert "complementaria" in sugerencia["mensaje"]
+    assert "obligatoria" in sugerencia["mensaje"]
+    categoria = _codigos(hallazgos, "cita_categoria_distinta")
+    assert len(categoria) == 1
+    assert "complementaria" in categoria[0]["mensaje"]
+    assert "obligatoria" in categoria[0]["mensaje"]
+
+
+def test_exacta_en_el_mismo_padre_sigue_siendo_alta():
+    texto = "● Fanon, F. (2009). Piel negra, máscaras blancas. Akal."
+    verdad = _verdad(
+        [
+            _nodo(
+                "n1",
+                "unidad",
+                "Unidad 1",
+                citas=[_cita(texto), _cita(texto)],
+            )
+        ]
+    )
+    hallazgos = _codigos(revisar(verdad), "duplicado_exacto")
+    assert len(hallazgos) == 1
+    assert hallazgos[0]["severidad"] == "alta"
+    assert _codigos(revisar(verdad), "repetida_entre_unidades") == []

@@ -22,6 +22,7 @@ Uso:
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime as dt
 import hashlib
 import io
@@ -2072,14 +2073,24 @@ def repartir_tarjetas(
     return reparto
 
 
+def es_sugerencia(hallazgo: dict) -> bool:
+    """Las sugerencias no son errores y no cuentan como pendientes."""
+    return hallazgo.get("codigo") == "repetida_entre_unidades"
+
+
+def sugerencias_revisor(hallazgos: list[dict]) -> int:
+    return sum(1 for hallazgo in hallazgos if es_sugerencia(hallazgo))
+
+
 def resumen_revisor(
     hallazgos: list[dict], revision: set[str]
 ) -> tuple[int, int]:
-    """(pendientes, falsos positivos) de los hallazgos actuales."""
+    """(pendientes, falsos positivos) **sin** contar las sugerencias."""
+    errores = [hallazgo for hallazgo in hallazgos if not es_sugerencia(hallazgo)]
     pendientes = sum(
-        1 for hallazgo in hallazgos if clave_revision(hallazgo) not in revision
+        1 for hallazgo in errores if clave_revision(hallazgo) not in revision
     )
-    return pendientes, len(hallazgos) - pendientes
+    return pendientes, len(errores) - pendientes
 
 
 def texto_contador_revisor(pendientes: int, falsos: int) -> str:
@@ -2837,10 +2848,249 @@ def resumen_etiquetas(etiquetas: dict[str, str], refs: list[str]) -> str:
     for ref in refs:
         etiqueta = etiquetas.get(ref)
         if etiqueta:
-            cortos.append(etiqueta.split(" — ")[0].split(" · ")[-1])
+            cortos.append(etiqueta.split(" — ")[0].strip())
         else:
             cortos.append(ref)
     return ", ".join(cortos)
+
+
+def _ruta_sin_titulo(etiqueta: str | None) -> str:
+    """Ruta completa sin el « — Título» que agrega ``rutas_nodos``."""
+    return (etiqueta or "").split(" — ")[0].strip()
+
+
+def ruta_de_tarjeta(tarjeta: dict, etiquetas_id: dict[str, str]) -> str:
+    """Ruta completa desde la raíz de una tarjeta de nodo o de cita."""
+    if tarjeta.get("tipo") == "cita":
+        rutas: list[str] = []
+        for referencia in referencias_cita(tarjeta):
+            ruta = _ruta_sin_titulo(etiquetas_id.get(referencia))
+            if ruta and ruta not in rutas:
+                rutas.append(ruta)
+        return " ↔ ".join(rutas)
+    return _ruta_sin_titulo(etiquetas_id.get(str(tarjeta.get("id") or "")))
+
+
+def contexto_hallazgo(hallazgo: dict, tarjetas: list[dict]) -> str:
+    """Rutas de todos los nodos implicados, separadas por « ↔ ».
+
+    Para un hallazgo de un solo nodo devuelve su ruta completa; si cruza dos
+    bloques, ``B1 · U1 ↔ B2 · U1``. Cuando el ítem no es un nodo (metadato,
+    documento, referencia rota) se conserva el contexto del hallazgo.
+    """
+    rutas = {
+        id_nodo: _ruta_sin_titulo(etiqueta)
+        for id_nodo, etiqueta in rutas_por_id(tarjetas)
+    }
+    vistas: list[str] = []
+    for item in hallazgo.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        ruta = rutas.get(str(item.get("id") or ""))
+        if ruta and ruta not in vistas:
+            vistas.append(ruta)
+    if vistas:
+        return " ↔ ".join(vistas)
+    return str(hallazgo.get("contexto") or "")
+
+
+def posicion_entre_hermanos(tarjetas: list[dict], tarjeta: dict) -> int:
+    """Posición 0-based de la tarjeta entre sus hermanos del mismo tipo."""
+    valor_padre = tarjeta.get("padre")
+    es_cita = tarjeta.get("tipo") == "cita"
+    hermanos = [
+        actual
+        for actual in tarjetas
+        if actual.get("padre") == valor_padre
+        and (actual.get("tipo") == "cita") == es_cita
+    ]
+    for posicion, actual in enumerate(hermanos):
+        if _ident(actual) == _ident(tarjeta):
+            return posicion
+    return len(hermanos)
+
+
+def ruta_padre_de_tarjeta(tarjeta: dict, tarjetas: list[dict]) -> str:
+    """Ruta completa del padre: ``B2 · U1``, «raíz» o bibliografía general."""
+    valor_padre = tarjeta.get("padre")
+    padre = _padre_ident(valor_padre)
+    if padre is not None:
+        mapa = {
+            ident: id_estable
+            for ident, id_estable in ids_nodos(tarjetas).items()
+        }
+        rutas = {
+            id_estable: _ruta_sin_titulo(etiqueta)
+            for id_estable, etiqueta in rutas_por_id(tarjetas)
+        }
+        return rutas.get(mapa.get(padre, ""), "")
+    if valor_padre == PADRE_GENERAL:
+        return "bibliografía general"
+    if valor_padre == PADRE_RAIZ or valor_padre is None:
+        return "raíz"
+    return "padre inexistente"
+
+
+def corregidas_por_desaparicion(
+    anteriores: list[dict],
+    nuevos: list[dict],
+    antes: list[dict],
+    actuales: list[dict],
+) -> list[dict]:
+    """Hallazgos que dejaron de aparecer y sus tarjetas para restaurar.
+
+    ``antes`` es la foto de las tarjetas previa a la corrección. Cada tarjeta
+    guarda su dict completo, su padre y su índice original. ``presente`` dice
+    si la tarjeta sigue en la plantilla actual; las editadas se listan pero no
+    necesitan restauración.
+    """
+    claves_nuevas = {clave_revision(hallazgo) for hallazgo in nuevos}
+    por_ident_antes = {
+        _ident(tarjeta): (indice, tarjeta)
+        for indice, tarjeta in enumerate(antes)
+    }
+    por_ident_actual = {_ident(tarjeta): tarjeta for tarjeta in actuales}
+    tarjetas_nuevas = [
+        set(tarjetas_del_hallazgo(hallazgo, actuales)) for hallazgo in nuevos
+    ]
+    entradas: list[dict] = []
+    for hallazgo in anteriores:
+        clave = clave_revision(hallazgo)
+        if clave in claves_nuevas:
+            continue
+        tarjetas: list[dict] = []
+        idents_antes = set(tarjetas_del_hallazgo(hallazgo, antes))
+        # Un hallazgo que cambió de mensaje/contexto pero sigue apuntando a
+        # las mismas tarjetas y al mismo código no es una corrección: es el
+        # mismo grupo que se está moviendo o editando.
+        if any(
+            nuevo.get("codigo") == hallazgo.get("codigo")
+            and idents_antes & tarjetas_nuevas[indice]
+            for indice, nuevo in enumerate(nuevos)
+        ):
+            continue
+        for ident in tarjetas_del_hallazgo(hallazgo, antes):
+            indice_tarjeta = por_ident_antes.get(ident)
+            if indice_tarjeta is None:
+                continue
+            indice, tarjeta_antes = indice_tarjeta
+            tarjeta_actual = por_ident_actual.get(ident)
+            tarjetas.append(
+                {
+                    "ident": ident,
+                    "indice": indice,
+                    "padre": _padre_ident(tarjeta_antes.get("padre")),
+                    "padre_valor": tarjeta_antes.get("padre"),
+                    "padre_id": ids_nodos(antes).get(
+                        _padre_ident(tarjeta_antes.get("padre"))
+                    ),
+                    "ruta_padre": ruta_padre_de_tarjeta(
+                        tarjeta_antes, antes
+                    ),
+                    "posicion": posicion_entre_hermanos(
+                        antes, tarjeta_antes
+                    ),
+                    "tarjeta": copy.deepcopy(tarjeta_antes),
+                    "presente": tarjeta_actual is not None,
+                    "actual": (
+                        copy.deepcopy(tarjeta_actual)
+                        if tarjeta_actual is not None
+                        else None
+                    ),
+                }
+            )
+        entradas.append(
+            {
+                "clave": clave,
+                "hallazgo": copy.deepcopy(hallazgo),
+                "tarjetas": tarjetas,
+            }
+        )
+    return entradas
+
+
+def purgar_corregidas(corregidas: list[dict], hallazgos: list[dict]) -> list[dict]:
+    """Quita de «Ya corregidas» lo que volvió a aparecer como pendiente."""
+    claves = {clave_revision(hallazgo) for hallazgo in hallazgos}
+    return [entrada for entrada in corregidas if entrada["clave"] not in claves]
+
+
+def _indice_tarjeta(tarjetas: list[dict], ident: int) -> int | None:
+    for indice, tarjeta in enumerate(tarjetas):
+        if _ident(tarjeta) == ident:
+            return indice
+    return None
+
+
+def _fin_subarbol(tarjetas: list[dict], ident: int) -> int:
+    """Índice inmediatamente posterior a la tarjeta y todo lo que cuelga."""
+    ids = descendientes_tarjetas(tarjetas, ident)
+    indices = [
+        indice
+        for indice, tarjeta in enumerate(tarjetas)
+        if _ident(tarjeta) in ids
+    ]
+    return max(indices) + 1 if indices else len(tarjetas)
+
+
+def restaurar_corregidas(
+    tarjetas: list[dict], entradas: list[dict]
+) -> list[int]:
+    """Reinserta las tarjetas ausentes bajo su padre exacto y su posición.
+
+    El padre se identifica por el ident del snapshot, no por la ruta visible:
+    dos unidades «U1» de bloques distintos siguen siendo padres distintos. Si
+    el padre se restauró antes (orden ascendente por índice original), el hijo
+    encuentra su lugar entre sus hermanos.
+    """
+    insertadas: list[int] = []
+    for entrada in sorted(entradas, key=lambda item: item["indice"]):
+        ident = entrada["ident"]
+        if any(_ident(tarjeta) == ident for tarjeta in tarjetas):
+            continue
+        tarjeta = copy.deepcopy(entrada["tarjeta"])
+        tarjeta["padre"] = entrada.get(
+            "padre_valor", tarjeta.get("padre")
+        )
+        valor_padre = tarjeta.get("padre")
+        es_cita = tarjeta.get("tipo") == "cita"
+        hermanos = [
+            actual
+            for actual in tarjetas
+            if actual.get("padre") == valor_padre
+            and (actual.get("tipo") == "cita") == es_cita
+        ]
+        posicion = int(entrada.get("posicion", 0))
+        indice: int | None = None
+        if posicion < len(hermanos):
+            indice = _indice_tarjeta(tarjetas, _ident(hermanos[posicion]))
+        elif hermanos:
+            ultimo = _ident(hermanos[-1])
+            indice = (
+                (_indice_tarjeta(tarjetas, ultimo) or 0) + 1
+                if es_cita
+                else _fin_subarbol(tarjetas, ultimo)
+            )
+        else:
+            padre = _padre_ident(valor_padre)
+            indice_padre = (
+                _indice_tarjeta(tarjetas, padre)
+                if padre is not None
+                else None
+            )
+            if indice_padre is not None:
+                indice = (
+                    _fin_subarbol(tarjetas, padre)
+                    if es_cita
+                    else indice_padre + 1
+                )
+        if indice is None:
+            indice = int(entrada.get("indice", len(tarjetas)))
+        indice = max(0, min(indice, len(tarjetas)))
+        tarjetas.insert(indice, tarjeta)
+        insertadas.append(ident)
+    ids_nodos(tarjetas)
+    return insertadas
 
 
 def resumen_pertenece(tarjetas: list[dict], cita: dict) -> str:
@@ -3603,6 +3853,11 @@ class Verificador(tk.Tk):
         self._pl_revisor_reparto: list[dict] = []
         self._pl_revisor_bloques: list[dict] = []
         self._pl_revisor_grupo_y: dict[int, int] = {}
+        self._pl_corregidas: list[dict] = []
+        self._pl_corregidas_abierto = False
+        self._pl_snapshot: list[dict] = []
+        self._pl_recalculo_id: str | None = None
+        self._pl_revisor_sugerencias_desde = 0
         self._pl_botones_riel: list[tk.Button] = []
         # Abierto/cerrado es preferencia de sesión: nunca va al JSON.
         self._pl_metadatos_abierto = False
@@ -4701,7 +4956,7 @@ class Verificador(tk.Tk):
     # --------------------------------------------------------------- revisor
     def _pl_activar_revisor(self) -> None:
         """Muestra los grupos en la misma columna, sin abrir otra ventana."""
-        if self._pl_revisor_activo:
+        if self.__dict__.get("_pl_revisor_activo", False):
             self._pl_revisar()
             return
         self._pl_revisor_activo = True
@@ -4714,6 +4969,8 @@ class Verificador(tk.Tk):
         if etiqueta is not None:
             etiqueta.configure(text="REVISOR · TARJETAS POR HALLAZGO")
         self._pl_actualizar_barra_revisor()
+        if not self._pl_snapshot:
+            self._pl_snapshot = copy.deepcopy(self._pl_tarjetas)
         self._pl_revisar()
         if self._pl_canvas is not None:
             try:
@@ -4722,7 +4979,7 @@ class Verificador(tk.Tk):
                 pass
 
     def _pl_desactivar_revisor(self) -> None:
-        if not self._pl_revisor_activo:
+        if not self.__dict__.get("_pl_revisor_activo", False):
             return
         self._pl_revisor_activo = False
         for boton in self._pl_botones_riel:
@@ -4737,7 +4994,7 @@ class Verificador(tk.Tk):
         self._pl_redibujar()
 
     def _pl_regenerar_revisor(self) -> None:
-        if not self._pl_revisor_activo:
+        if not self.__dict__.get("_pl_revisor_activo", False):
             self._pl_activar_revisor()
             return
         self._pl_revisar()
@@ -4749,7 +5006,7 @@ class Verificador(tk.Tk):
         self.var_pl_revisor_contador.set(
             texto_contador_revisor(pendientes, falsos)
         )
-        if self._pl_revisor_activo:
+        if self.__dict__.get("_pl_revisor_activo", False):
             self._boton_entrar_revisor.pack_forget()
             self._boton_volver_revisor.pack(side="left", padx=(0, 4))
             self._boton_regenerar_revisor.pack(side="left", padx=(0, 4))
@@ -4777,14 +5034,20 @@ class Verificador(tk.Tk):
         except Exception:  # noqa: BLE001 - un extraído raro no rompe la consola
             return None
 
-    def _pl_revisar(self) -> None:
-        """Corre el revisor sobre las tarjetas actuales, sin tocar el JSON."""
-        if not self._pl_revisor_activo:
+    def _pl_revisar(self, redibujar_siempre: bool = True) -> None:
+        """Corre el revisor sobre las tarjetas actuales, sin tocar el JSON.
+
+        ``redibujar_siempre=False`` se usa al editar una tarjeta: si el texto
+        no cambió los hallazgos, no se destruye el editor y el cursor sigue
+        donde estaba. Si el grupo cambia o desaparece, se redibuja igual.
+        """
+        if not self.__dict__.get("_pl_revisor_activo", False):
             self._pl_activar_revisor()
             return
         modulo = cargar_modulo_fiscal()
         if modulo is None:
             self._pl_hallazgos = []
+            self._pl_snapshot = copy.deepcopy(self._pl_tarjetas)
             self._pl_actualizar_barra_revisor()
             self._pl_redibujar_revisor()
             self._pl_avisar(
@@ -4796,11 +5059,14 @@ class Verificador(tk.Tk):
         if not self._pl_tarjetas:
             self._pl_hallazgos = []
             self._pl_revision.clear()
+            self._pl_snapshot = []
             self._pl_actualizar_barra_revisor()
             self._pl_redibujar_revisor()
             self._pl_avisar("La plantilla está vacía: no hay nada que revisar.")
             return
         self._pl_sincronizar()
+        anteriores = list(self._pl_hallazgos)
+        antes = copy.deepcopy(self._pl_snapshot or self._pl_tarjetas)
         verdad = self._pl_verdad()
         if not isinstance(verdad, dict):
             self._pl_avisar("No se pudo armar la plantilla para revisar.", error=True)
@@ -4811,24 +5077,64 @@ class Verificador(tk.Tk):
         except Exception as exc:  # noqa: BLE001 - el revisor nunca borra nada
             self._pl_avisar(f"No se pudo revisar: {exc}", error=True)
             return
-        self._pl_hallazgos = [
+        nuevos = [
             hallazgo for hallazgo in hallazgos if isinstance(hallazgo, dict)
         ]
-        actuales = {clave_revision(hallazgo) for hallazgo in self._pl_hallazgos}
-        self._pl_revision &= actuales
+        entradas = corregidas_por_desaparicion(
+            anteriores, nuevos, antes, self._pl_tarjetas
+        )
+        for entrada in entradas:
+            if not any(
+                actual["clave"] == entrada["clave"]
+                for actual in self._pl_corregidas
+            ):
+                self._pl_corregidas.append(entrada)
+                self._pl_corregidas_abierto = True
+        purgadas = purgar_corregidas(self._pl_corregidas, nuevos)
+        se_purgaron = len(purgadas) != len(self._pl_corregidas)
+        self._pl_corregidas = purgadas
+        claves_antes = {clave_revision(hallazgo) for hallazgo in anteriores}
+        claves_nuevas = {clave_revision(hallazgo) for hallazgo in nuevos}
+        self._pl_hallazgos = nuevos
+        self._pl_revision &= claves_nuevas
+        self._pl_snapshot = copy.deepcopy(self._pl_tarjetas)
         self._pl_actualizar_barra_revisor()
-        self._pl_redibujar_revisor()
+        if (
+            redibujar_siempre
+            or claves_antes != claves_nuevas
+            or bool(entradas)
+            or se_purgaron
+        ):
+            self._pl_redibujar_revisor()
         pendientes, falsos = resumen_revisor(
             self._pl_hallazgos, self._pl_revision
         )
+        sugerencias = sugerencias_revisor(self._pl_hallazgos)
+        errores = len(self._pl_hallazgos) - sugerencias
         nota = "" if paginas is not None else " · sin texto extraído"
         if not self._pl_hallazgos:
             self._pl_avisar("Revisor: sin pendientes.")
         else:
             self._pl_avisar(
-                f"Revisor: {len(self._pl_hallazgos)} grupos · "
-                f"{pendientes} pendientes · {falsos} falsos positivos{nota}"
+                f"Revisor: {errores} grupos · {pendientes} pendientes · "
+                f"{falsos} falsos positivos · {sugerencias} sugerencias{nota}"
             )
+
+    def _pl_programar_recalculo(self) -> None:
+        """Recalcula tras una edición, sin tocar el editor en cada tecla."""
+        if not self.__dict__.get("_pl_revisor_activo", False):
+            return
+        if self._pl_recalculo_id is not None:
+            try:
+                self.after_cancel(self._pl_recalculo_id)
+            except tk.TclError:
+                pass
+        self._pl_recalculo_id = self.after(350, self._pl_recalcular_revisor)
+
+    def _pl_recalcular_revisor(self) -> None:
+        self._pl_recalculo_id = None
+        if self.__dict__.get("_pl_revisor_activo", False):
+            self._pl_revisar(redibujar_siempre=False)
 
     def _pl_redibujar_revisor(self, enfocar: dict | None = None) -> None:
         """Dibuja los grupos de hallazgos en el canvas de las tarjetas."""
@@ -4869,11 +5175,23 @@ class Verificador(tk.Tk):
             )
         }
         por_ident = {_ident(tarjeta): tarjeta for tarjeta in self._pl_tarjetas}
+        errores = [
+            hallazgo
+            for hallazgo in self._pl_hallazgos
+            if not es_sugerencia(hallazgo)
+        ]
+        sugerencias = [
+            hallazgo
+            for hallazgo in self._pl_hallazgos
+            if es_sugerencia(hallazgo)
+        ]
+        particion = [*errores, *sugerencias]
+        self._pl_revisor_sugerencias_desde = len(errores)
         self._pl_revisor_reparto = repartir_tarjetas(
-            self._pl_hallazgos, self._pl_tarjetas
+            particion, self._pl_tarjetas
         )
 
-        if not self._pl_hallazgos:
+        if not particion:
             self._pl_bloque_texto(
                 canvas,
                 "Sin pendientes",
@@ -4881,45 +5199,104 @@ class Verificador(tk.Tk):
                 "la lista normal.",
             )
         else:
-            for indice, hallazgo in enumerate(self._pl_hallazgos):
-                reparto = self._pl_revisor_reparto[indice]
-                cabecera = self._pl_cabecera_grupo(canvas, indice, hallazgo)
-                self._pl_anadir_bloque(
-                    canvas, cabecera, grupo=indice, tipo="grupo"
+            for indice, hallazgo in enumerate(errores):
+                self._pl_render_grupo(
+                    canvas,
+                    indice,
+                    hallazgo,
+                    self._pl_revisor_reparto[indice],
+                    False,
+                    orden,
+                    por_ident,
+                    sin_ubicar,
+                    rutas,
+                    etiquetas_id,
                 )
-                for ident in reparto["mostrar"]:
-                    tarjeta = por_ident.get(ident)
-                    if tarjeta is None:
-                        continue
-                    self._pl_crear_tarjeta(
+            if sugerencias:
+                self._pl_bloque_seccion_sugerencias(
+                    canvas, len(sugerencias)
+                )
+                for desplazamiento, hallazgo in enumerate(sugerencias):
+                    indice = len(errores) + desplazamiento
+                    self._pl_render_grupo(
                         canvas,
-                        orden.get(ident, 1),
-                        tarjeta,
+                        indice,
+                        hallazgo,
+                        self._pl_revisor_reparto[indice],
+                        True,
+                        orden,
+                        por_ident,
                         sin_ubicar,
                         rutas,
                         etiquetas_id,
-                        revisor=True,
                     )
-                    datos = self._pl_frames.get(ident)
-                    if datos is not None:
-                        self._pl_anadir_bloque(
-                            canvas,
-                            datos["frame"],
-                            item=datos["item"],
-                            sangria=8,
-                            grupo=indice,
-                            ident=ident,
-                        )
-                for referencia in reparto["referencias"]:
-                    self._pl_bloque_referencia(
-                        canvas, referencia, indice
-                    )
-                self._pl_bloques_sin_tarjeta(canvas, hallazgo)
-                if hallazgo.get("codigo") == "no_aparece_en_documento":
-                    self._pl_bloques_documento(canvas, hallazgo)
+        if self._pl_corregidas:
+            self._pl_bloque_corregidas(canvas)
         self._enlazar_rueda_canvas(canvas, canvas)
         self._pl_reubicar_revisor()
         self._pl_restaurar_scroll(scroll_previo, enfocar)
+
+    def _pl_render_grupo(
+        self,
+        canvas: tk.Canvas,
+        indice: int,
+        hallazgo: dict,
+        reparto: dict,
+        sugerencia: bool,
+        orden: dict[int, int],
+        por_ident: dict[int, dict],
+        sin_ubicar: set[int],
+        rutas: list[tuple[int, str]],
+        etiquetas_id: dict[str, str],
+    ) -> None:
+        cabecera = self._pl_cabecera_grupo(
+            canvas, indice, hallazgo, sugerencia
+        )
+        self._pl_anadir_bloque(
+            canvas, cabecera, grupo=indice, tipo="grupo"
+        )
+        for ident in reparto["mostrar"]:
+            tarjeta = por_ident.get(ident)
+            if tarjeta is None:
+                continue
+            self._pl_crear_tarjeta(
+                canvas,
+                orden.get(ident, 1),
+                tarjeta,
+                sin_ubicar,
+                rutas,
+                etiquetas_id,
+                revisor=True,
+            )
+            datos = self._pl_frames.get(ident)
+            if datos is not None:
+                self._pl_anadir_bloque(
+                    canvas,
+                    datos["frame"],
+                    item=datos["item"],
+                    sangria=8,
+                    grupo=indice,
+                    ident=ident,
+                )
+        for referencia in reparto["referencias"]:
+            self._pl_bloque_referencia(canvas, referencia, indice)
+        self._pl_bloques_sin_tarjeta(canvas, hallazgo)
+        if hallazgo.get("codigo") == "no_aparece_en_documento":
+            self._pl_bloques_documento(canvas, hallazgo)
+
+    def _pl_bloque_seccion_sugerencias(
+        self, canvas: tk.Canvas, total: int
+    ) -> None:
+        frame = tk.Frame(canvas, bg=BG_HUE)
+        tk.Label(
+            frame,
+            text=f"SUGERENCIAS ({total}) · no bloquean el cierre",
+            bg=BG_HUE,
+            fg=ACCENT,
+            anchor="w",
+            font=("DejaVu Sans", 8, "bold"),
+        ).pack(fill="x", padx=6, pady=5)
+        self._pl_anadir_bloque(canvas, frame, tipo="seccion")
 
     def _pl_anadir_bloque(
         self,
@@ -4981,12 +5358,25 @@ class Verificador(tk.Tk):
             pass
 
     def _pl_cabecera_grupo(
-        self, canvas: tk.Canvas, indice: int, hallazgo: dict
+        self,
+        canvas: tk.Canvas,
+        indice: int,
+        hallazgo: dict,
+        sugerencia: bool = False,
     ) -> tk.Frame:
         clave = clave_revision(hallazgo)
         revisado = clave in self._pl_revision
         severidad = str(hallazgo.get("severidad") or "").lower()
         colores = {"alta": "#a34a4a", "media": "#9a6a1f", "baja": MUTED}
+        if sugerencia:
+            numero = indice - self._pl_revisor_sugerencias_desde + 1
+            prefijo = f"SUGERENCIA {numero}"
+            color = ACCENT
+            boton = "✓ ignorada" if revisado else "ignorar"
+        else:
+            prefijo = f"GRUPO {indice + 1}"
+            color = colores.get(severidad, MUTED)
+            boton = "✓ falso positivo" if revisado else "falso positivo"
         frame = tk.Frame(
             canvas,
             bg=BG_HUE,
@@ -4998,17 +5388,17 @@ class Verificador(tk.Tk):
         tk.Label(
             fila,
             text=(
-                f"GRUPO {indice + 1} · {severidad.upper() or '—'} · "
+                f"{prefijo} · {severidad.upper() or '—'} · "
                 f"{hallazgo.get('codigo') or '—'}"
             ),
             bg=BG_HUE,
-            fg=colores.get(severidad, MUTED),
+            fg=color,
             anchor="w",
             font=("DejaVu Sans", 8, "bold"),
         ).pack(side="left")
         tk.Label(
             fila,
-            text=str(hallazgo.get("contexto") or ""),
+            text=contexto_hallazgo(hallazgo, self._pl_tarjetas),
             bg=BG_HUE,
             fg=MUTED,
             anchor="w",
@@ -5016,7 +5406,7 @@ class Verificador(tk.Tk):
         ).pack(side="left", padx=(6, 0))
         tk.Button(
             fila,
-            text="✓ falso positivo" if revisado else "falso positivo",
+            text=boton,
             relief="flat",
             bd=0,
             bg=BG_HUE,
@@ -5038,6 +5428,168 @@ class Verificador(tk.Tk):
         ).pack(fill="x", padx=6, pady=(0, 4))
         return frame
 
+    def _pl_bloque_corregidas(self, canvas: tk.Canvas) -> None:
+        flecha = "▾" if self._pl_corregidas_abierto else "▸"
+        frame = tk.Frame(
+            canvas,
+            bg=BG_HUE,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+        )
+        tk.Button(
+            frame,
+            text=f"{flecha} YA CORREGIDAS ({len(self._pl_corregidas)})",
+            relief="flat",
+            bd=0,
+            bg=BG_HUE,
+            fg=FG,
+            activebackground=ACCENT,
+            activeforeground="#ffffff",
+            anchor="w",
+            cursor="hand2",
+            font=("DejaVu Sans", 8, "bold"),
+            command=self._pl_alternar_corregidas,
+        ).pack(fill="x", padx=4, pady=4)
+        self._pl_anadir_bloque(canvas, frame, tipo="corregidas")
+        if not self._pl_corregidas_abierto:
+            return
+        for entrada in self._pl_corregidas:
+            self._pl_bloque_corregida(canvas, entrada)
+
+    def _pl_alternar_corregidas(self) -> None:
+        self._pl_corregidas_abierto = not self._pl_corregidas_abierto
+        self._pl_redibujar_revisor()
+
+    def _pl_bloque_corregida(
+        self, canvas: tk.Canvas, entrada: dict
+    ) -> None:
+        hallazgo = entrada.get("hallazgo") or {}
+        clave = str(entrada.get("clave") or "")
+        severidad = str(hallazgo.get("severidad") or "").lower()
+        colores = {"alta": "#a34a4a", "media": "#9a6a1f", "baja": MUTED}
+        frame = tk.Frame(
+            canvas,
+            bg=BG_ROW,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+        )
+        fila = tk.Frame(frame, bg=BG_ROW)
+        fila.pack(fill="x", padx=6, pady=(4, 1))
+        tk.Label(
+            fila,
+            text=(
+                f"CORREGIDO · {severidad.upper() or '—'} · "
+                f"{hallazgo.get('codigo') or '—'}"
+            ),
+            bg=BG_ROW,
+            fg=colores.get(severidad, MUTED),
+            anchor="w",
+            font=("DejaVu Sans", 8, "bold"),
+        ).pack(side="left")
+        tarjetas_contexto = list(self._pl_tarjetas)
+        presentes = {_ident(tarjeta) for tarjeta in tarjetas_contexto}
+        for tarjeta in entrada.get("tarjetas") or []:
+            if not tarjeta.get("presente") and tarjeta.get("ident") not in presentes:
+                tarjetas_contexto.append(tarjeta.get("tarjeta") or {})
+        tk.Label(
+            fila,
+            text=contexto_hallazgo(hallazgo, tarjetas_contexto),
+            bg=BG_ROW,
+            fg=MUTED,
+            anchor="w",
+            font=("DejaVu Sans", 8),
+        ).pack(side="left", padx=(6, 0))
+        ausentes = [
+            tarjeta
+            for tarjeta in entrada.get("tarjetas") or []
+            if not tarjeta.get("presente")
+        ]
+        if ausentes:
+            tk.Button(
+                fila,
+                text="Restaurar",
+                relief="flat",
+                bd=0,
+                bg=BG_HUE,
+                fg=FG,
+                activebackground=ACCENT,
+                activeforeground="#ffffff",
+                cursor="hand2",
+                font=("DejaVu Sans", 7, "bold"),
+                command=lambda c=clave: self._pl_restaurar_corregida(c),
+            ).pack(side="right")
+        tk.Label(
+            frame,
+            text=str(hallazgo.get("mensaje") or ""),
+            bg=BG_ROW,
+            fg=MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=360,
+            font=("DejaVu Sans", 8),
+        ).pack(fill="x", padx=6, pady=(0, 4))
+        self._pl_anadir_bloque(canvas, frame, sangria=8)
+        for tarjeta in entrada.get("tarjetas") or []:
+            presente = bool(tarjeta.get("presente"))
+            actual = tarjeta.get("actual") if presente else None
+            antes = tarjeta.get("tarjeta") or {}
+            datos = actual or antes
+            editada = bool(
+                presente
+                and actual is not None
+                and any(
+                    actual.get(campo) != antes.get(campo)
+                    for campo in (
+                        "texto",
+                        "categoria",
+                        "tipo",
+                        "padre",
+                        "pertenece_a",
+                    )
+                )
+            )
+            if not presente:
+                estado = "eliminada"
+            elif editada:
+                estado = "presente · editada"
+            else:
+                estado = "presente"
+            ruta_padre = str(tarjeta.get("ruta_padre") or "raíz")
+            posicion = int(tarjeta.get("posicion", 0)) + 1
+            self._pl_bloque_texto(
+                canvas,
+                (
+                    f"Tarjeta {estado} · padre {ruta_padre} · "
+                    f"posición {posicion}"
+                ),
+                str(datos.get("texto") or ""),
+                sangria=16,
+            )
+
+    def _pl_restaurar_corregida(self, clave: str) -> None:
+        entrada = next(
+            (
+                actual
+                for actual in self._pl_corregidas
+                if actual.get("clave") == clave
+            ),
+            None,
+        )
+        if entrada is None:
+            return
+        ausentes = [
+            tarjeta
+            for tarjeta in entrada.get("tarjetas") or []
+            if not tarjeta.get("presente")
+        ]
+        restaurar_corregidas(self._pl_tarjetas, ausentes)
+        self._pl_corregidas = [
+            actual
+            for actual in self._pl_corregidas
+            if actual.get("clave") != clave
+        ]
+        self._pl_revisar()
+
     def _pl_bloque_referencia(
         self, canvas: tk.Canvas, referencia: dict, grupo_actual: int
     ) -> None:
@@ -5050,9 +5602,16 @@ class Verificador(tk.Tk):
         fila = tk.Frame(frame, bg=BG_ROW)
         fila.pack(fill="x", padx=6, pady=(4, 1))
         destino = int(referencia.get("grupo", grupo_actual))
+        desde = self._pl_revisor_sugerencias_desde
+        es_sugerencia_destino = destino >= desde
+        destino_texto = (
+            f"la sugerencia {destino - desde + 1}"
+            if es_sugerencia_destino
+            else f"el grupo {destino + 1}"
+        )
         tk.Label(
             fila,
-            text=f"Tarjeta ya mostrada en el grupo {destino + 1}",
+            text=f"Tarjeta ya mostrada en {destino_texto}",
             bg=BG_ROW,
             fg=MUTED,
             anchor="w",
@@ -5061,7 +5620,11 @@ class Verificador(tk.Tk):
         if destino != grupo_actual:
             tk.Button(
                 fila,
-                text="ver en grupo",
+                text=(
+                    "ver en sugerencia"
+                    if es_sugerencia_destino
+                    else "ver en grupo"
+                ),
                 relief="flat",
                 bd=0,
                 bg=BG_HUE,
@@ -5248,6 +5811,11 @@ class Verificador(tk.Tk):
         self._pl_revisor_bloques = []
         self._pl_revisor_grupo_y = {}
         self._pl_revisor_activo = False
+        self._pl_corregidas = []
+        self._pl_corregidas_abierto = False
+        self._pl_snapshot = []
+        self._pl_recalculo_id = None
+        self._pl_revisor_sugerencias_desde = 0
         for boton in self.__dict__.get("_pl_botones_riel", []):
             try:
                 boton.configure(state="normal")
@@ -5480,7 +6048,7 @@ class Verificador(tk.Tk):
     def _pl_texto(self, tarjeta: dict, editor: tk.Text) -> None:
         tarjeta["texto"] = editor.get("1.0", "end-1c")
         lineas = tarjeta["texto"].count("\n") + 1
-        alto = max(2, lineas if self._pl_revisor_activo else min(9, lineas))
+        alto = max(2, lineas if self.__dict__.get("_pl_revisor_activo", False) else min(9, lineas))
         try:
             if int(editor.cget("height")) != alto:
                 editor.configure(height=alto)
@@ -5488,10 +6056,12 @@ class Verificador(tk.Tk):
         except (tk.TclError, ValueError):
             pass
         self._pl_contar()
+        self._pl_programar_recalculo()
 
     def _pl_categoria(self, tarjeta: dict, valor: str) -> None:
         tarjeta["categoria"] = valor
         self._pl_avisar("")
+        self._pl_programar_recalculo()
 
     def _pl_pertenece(
         self,
@@ -5515,6 +6085,7 @@ class Verificador(tk.Tk):
             asignar_pertenece(self._pl_tarjetas, tarjeta, refs)
             self._pl_avisar(f"cita {tarjeta.get('ident')} → {etiqueta}")
             self.after(10, lambda t=tarjeta: self._pl_mostrar(t))
+            self._pl_programar_recalculo()
             return
         motivo = mover_a_rama(self._pl_tarjetas, tarjeta, destino)
         if motivo:
@@ -5530,6 +6101,7 @@ class Verificador(tk.Tk):
         # El combobox que disparó el evento se destruye al redibujar: se
         # difiere para no romper el manejador de Tk.
         self.after(10, lambda t=tarjeta: self._pl_mostrar(t))
+        self._pl_programar_recalculo()
 
     def _pl_elegir_pertenece(self, tarjeta: dict) -> None:
         """Selector múltiple de nodos para una cita: casillas + general.
@@ -5594,6 +6166,7 @@ class Verificador(tk.Tk):
             asignar_pertenece(self._pl_tarjetas, tarjeta, refs)
             ventana.destroy()
             self._pl_mostrar(tarjeta)
+            self._pl_programar_recalculo()
 
         tk.Button(botones, text="Cancelar", command=ventana.destroy).pack(side="right")
         tk.Button(botones, text="Aceptar", command=aceptar).pack(
@@ -5626,7 +6199,10 @@ class Verificador(tk.Tk):
             return
         self._pl_tarjetas = nuevo
         # Redibuja dejando la tarjeta movida a la vista.
-        self._pl_mostrar(tarjeta)
+        if self.__dict__.get("_pl_revisor_activo", False):
+            self._pl_revisar()
+        else:
+            self._pl_mostrar(tarjeta)
 
     def _pl_borrar(self, tarjeta: dict) -> None:
         ids = self._pl_descendientes(tarjeta.get("ident"))
@@ -5640,7 +6216,10 @@ class Verificador(tk.Tk):
             self._pl_activa = None
         detalle = f" y {borradas - 1} que colgaban" if borradas > 1 else ""
         self._pl_avisar(f"borrada la tarjeta {tarjeta.get('ident')}{detalle}")
-        self._pl_redibujar()
+        if self.__dict__.get("_pl_revisor_activo", False):
+            self._pl_revisar()
+        else:
+            self._pl_redibujar()
 
     def _pl_sincronizar(self) -> None:
         """Todo el texto tipeado vive en las tarjetas antes de redibujar/guardar."""
@@ -5657,7 +6236,7 @@ class Verificador(tk.Tk):
         canvas = self._pl_canvas
         if canvas is None:
             return
-        if self._pl_revisor_activo:
+        if self.__dict__.get("_pl_revisor_activo", False):
             self._pl_redibujar_revisor(enfocar)
             return
         self._pl_sincronizar()
@@ -5769,6 +6348,10 @@ class Verificador(tk.Tk):
         cabecera.pack(fill="x", padx=8, pady=(6, 2))
         tipo = tarjeta.get("tipo")
         titulo = f"{orden} · {tipo}"
+        if revisor:
+            ruta = ruta_de_tarjeta(tarjeta, etiquetas_id or {})
+            if ruta:
+                titulo += f" · {ruta}"
         tipo_libre = _texto_limpio(tarjeta.get("categoria"))
         if tipo in ("unidad", "nodo") and tipo_libre:
             titulo += f" · {tipo_libre}"
@@ -5986,7 +6569,7 @@ class Verificador(tk.Tk):
         self._pl_frames[ident] = {"frame": frame, "item": item, "editor": editor}
 
     def _pl_reubicar(self) -> None:
-        if self._pl_revisor_activo:
+        if self.__dict__.get("_pl_revisor_activo", False):
             self._pl_reubicar_revisor()
             return
         canvas = self._pl_canvas
@@ -6183,6 +6766,9 @@ class Verificador(tk.Tk):
         )
         self._pl_revision = _revision_de(datos)
         self._pl_hallazgos = []
+        self._pl_corregidas = []
+        self._pl_corregidas_abierto = False
+        self._pl_snapshot = []
         if self.__dict__.get("var_pl_revisor_contador") is not None:
             self._pl_actualizar_barra_revisor()
         self._pl_actualizar_titulo_metadatos()
