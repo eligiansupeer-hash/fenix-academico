@@ -2713,6 +2713,11 @@ def _tipo_libre(tarjeta: dict, profundidad: int) -> str:
     explicito = _texto_limpio(tarjeta.get("categoria")).lower()
     if explicito:
         return explicito
+    # La clase de la tarjeta manda sobre la profundidad: un punto creado con P
+    # es un punto aunque cuelgue de un bloque (profundidad 2).
+    clase = str(tarjeta.get("tipo") or "").lower()
+    if clase in ("unidad", "punto", "subpunto"):
+        return clase
     if 0 <= profundidad < len(TIPO_POR_PROFUNDIDAD):
         return TIPO_POR_PROFUNDIDAD[profundidad]
     return TIPO_POR_PROFUNDIDAD[-1]
