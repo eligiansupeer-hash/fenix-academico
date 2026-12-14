@@ -121,11 +121,20 @@ def _es_mayuscula_sostenida(texto: str) -> bool:
     return bool(letras) and all(c.isupper() for c in letras)
 
 
+def _es_encabezado(linea: _Linea) -> bool:
+    """Mayúsculas sostenidas o, si el artefacto trae formato, negrita/tamaño."""
+    return (
+        _es_mayuscula_sostenida(linea.texto)
+        or linea.negrita >= 0.6
+        or linea.tamano >= 13.0
+    )
+
+
 def _palabras_rotulo(texto: str) -> list[str]:
     return [p for p in re.split(r"\s+", texto.strip()) if p]
 
 
-def _rotulo_valido(rotulo: str, *, fuerte: bool) -> bool:
+def _rotulo_valido(rotulo: str) -> bool:
     palabras = _palabras_rotulo(rotulo)
     if not 1 <= len(palabras) <= _MAX_PALABRAS_ROTULO:
         return False
@@ -152,7 +161,7 @@ def _candidato_fuerte(linea: _Linea) -> _Candidato | None:
         return None
     rotulo = re.sub(r"\s+", " ", match.group("rotulo")).strip()
     num = match.group("num")
-    if not _rotulo_valido(rotulo, fuerte=True) or not _numeral_valido(num):
+    if not _rotulo_valido(rotulo) or not _numeral_valido(num):
         return None
     sep = match.group("sep") or ""
     hueco = match.group("hueco") or ""
@@ -192,9 +201,9 @@ def _candidato_debil(linea: _Linea) -> _Candidato | None:
     palabras = _palabras_rotulo(texto)
     if not 1 <= len(palabras) <= _MAX_PALABRAS_ROTULO:
         return None
-    if not _es_mayuscula_sostenida(texto):
+    if not _es_encabezado(linea):
         return None
-    if not _rotulo_valido(texto, fuerte=False):
+    if not _rotulo_valido(texto):
         return None
     tipo = _sin_tildes(palabras[0]).lower()
     return _Candidato(
@@ -222,7 +231,7 @@ def _lineas(paginas: list[dict]) -> list[_Linea]:
         if isinstance(detalladas, list) and detalladas:
             for entrada in detalladas:
                 texto = str(entrada.get("texto") or "").strip()
-                if not texto:
+                if not texto or (texto.isdigit() and len(texto) <= 3):
                     continue
                 salida.append(
                     _Linea(
@@ -283,7 +292,7 @@ def _es_rotulo_de_punto(texto: str) -> bool:
     if len(partes) < 2:
         return False
     resto = partes[1].strip()
-    return len(resto.split()) <= 4 and _es_mayuscula_sostenida(resto)
+    return 2 <= len(resto.split()) <= 4 and _es_mayuscula_sostenida(resto)
 
 
 def _filtrar_debiles(
@@ -434,6 +443,13 @@ def _es_continuacion_titulo(texto: str, restantes: int) -> bool:
         return False
     limpio = texto.strip()
     if not limpio or limpio.endswith((".", ":", ";", "!", "?")):
+        return False
+    if (
+        _PUNTO_DECIMAL.match(limpio)
+        or _PUNTO_ORDINAL.match(limpio)
+        or _PUNTO_LETRA.match(limpio)
+        or _VINETA.match(limpio)
+    ):
         return False
     return _es_mayuscula_sostenida(limpio)
 

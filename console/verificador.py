@@ -1935,6 +1935,65 @@ def titulo_observaciones(abierto: bool) -> str:
     return f"Observaciones para el sistema {flecha}"
 
 
+def titulo_revisor(abierto: bool) -> str:
+    """Encabezado de una línea del bloque revisor de la plantilla."""
+    flecha = "▾" if abierto else "▸"
+    return f"Revisor {flecha}"
+
+
+def contador_revisor(pendientes: int) -> str:
+    """Contador del revisor: cuántos grupos quedan sin marcar «revisado»."""
+    return f"{pendientes} pendiente{'s' if pendientes != 1 else ''}"
+
+
+def clave_revision(hallazgo: dict) -> str:
+    """Clave estable de un hallazgo para recordar que ya se revisó.
+
+    Delega en ``fenix_engine.fiscal`` cuando está disponible y, mientras el
+    módulo no exista, usa la misma forma mínima: código, nivel, contexto, ids
+    ordenados y mensaje.
+    """
+    modulo = cargar_modulo_fiscal()
+    if modulo is not None:
+        try:
+            return modulo.clave_hallazgo(hallazgo)
+        except Exception:  # noqa: BLE001 - una clave nunca rompe la consola
+            pass
+    ids = ",".join(sorted({str(item) for item in hallazgo.get("ids") or []}))
+    return "|".join(
+        (
+            str(hallazgo.get("codigo", "")),
+            str(hallazgo.get("nivel", "")),
+            str(hallazgo.get("contexto", "")),
+            ids,
+            str(hallazgo.get("mensaje", "")),
+        )
+    )
+
+
+def _revision_de(verdad: dict | None) -> set[str]:
+    """Claves de hallazgos ya marcados «revisado» en ``provenance.revision``."""
+    datos = verdad if isinstance(verdad, dict) else {}
+    provenance = datos.get("provenance")
+    if not isinstance(provenance, dict):
+        return set()
+    valores = provenance.get("revision")
+    if not isinstance(valores, list):
+        return set()
+    return {
+        valor for valor in valores if isinstance(valor, str) and valor
+    }
+
+
+def cargar_modulo_fiscal():
+    """Importa ``fenix_engine.fiscal`` si existe; None mientras no esté."""
+    try:
+        from fenix_engine import fiscal as modulo
+    except Exception:  # noqa: BLE001 - módulo ausente o a medio escribir
+        return None
+    return modulo
+
+
 def cargar_modulo_verdad():
     """Importa ``fenix_engine.verdad`` si existe; None mientras no esté.
 
@@ -3392,6 +3451,16 @@ class Verificador(tk.Tk):
         self._pl_cabecera_observaciones: tk.Frame | None = None
         self._boton_observaciones: tk.Button | None = None
         self._pl_observaciones_abierto = False
+        # Revisor previo: agrupa posibles errores humanos sin corregir nada.
+        self.var_pl_revisor_titulo = tk.StringVar(value=titulo_revisor(False))
+        self.var_pl_revisor_contador = tk.StringVar(value=contador_revisor(0))
+        self._pl_revisor_abierto = False
+        self._pl_revisor_marco: tk.Frame | None = None
+        self._pl_revisor_canvas: tk.Canvas | None = None
+        self._pl_revisor_interior: tk.Frame | None = None
+        self._pl_revisor_ventana: int | None = None
+        self._pl_hallazgos: list[dict] = []
+        self._pl_revision: set[str] = set()
         # Abierto/cerrado es preferencia de sesión: nunca va al JSON.
         self._pl_metadatos_abierto = False
 
@@ -4295,6 +4364,72 @@ class Verificador(tk.Tk):
                 secuencia, lambda e, w=self._pl_observaciones: self._rueda_texto(e, w)
             )
 
+        # Revisor previo: una línea colapsable con el botón que corre las
+        # reglas deterministas. Solo agrupa; nunca borra ni corrige.
+        self._pl_cabecera_revisor = tk.Frame(columna, bg=BG)
+        self._pl_cabecera_revisor.pack(fill="x", pady=(2, 0))
+        self._boton_revisor = tk.Button(
+            self._pl_cabecera_revisor,
+            textvariable=self.var_pl_revisor_titulo,
+            relief="flat",
+            bd=0,
+            bg=BG,
+            fg=FG,
+            activebackground=BG_HUE,
+            anchor="w",
+            cursor="hand2",
+            font=("DejaVu Sans", 9, "bold"),
+            command=self._pl_alternar_revisor,
+        )
+        self._boton_revisor.pack(side="left")
+        self._boton_revisar = ttk.Button(
+            self._pl_cabecera_revisor,
+            text="Revisar plantilla",
+            width=16,
+            command=self._pl_revisar,
+        )
+        self._boton_revisar.pack(side="right", padx=(4, 0))
+        tk.Label(
+            self._pl_cabecera_revisor,
+            textvariable=self.var_pl_revisor_contador,
+            bg=BG,
+            fg=MUTED,
+            font=("DejaVu Sans", 8),
+        ).pack(side="right", padx=(4, 0))
+
+        self._pl_revisor_marco = tk.Frame(columna, bg=BG)
+        caja_revisor = tk.Frame(self._pl_revisor_marco, bg=BG)
+        caja_revisor.pack(fill="both", expand=True, padx=(0, 4), pady=(2, 4))
+        self._pl_revisor_canvas = tk.Canvas(
+            caja_revisor, bg=BG, height=176, highlightthickness=0
+        )
+        barra_revisor = ttk.Scrollbar(
+            caja_revisor,
+            orient="vertical",
+            command=self._pl_revisor_canvas.yview,
+        )
+        self._pl_revisor_canvas.configure(yscrollcommand=barra_revisor.set)
+        barra_revisor.pack(side="right", fill="y")
+        self._pl_revisor_canvas.pack(side="left", fill="both", expand=True)
+        self._pl_revisor_interior = tk.Frame(self._pl_revisor_canvas, bg=BG)
+        self._pl_revisor_ventana = self._pl_revisor_canvas.create_window(
+            (0, 0), window=self._pl_revisor_interior, anchor="nw"
+        )
+        self._pl_revisor_interior.bind(
+            "<Configure>",
+            lambda _e: self._pl_revisor_canvas.configure(
+                scrollregion=self._pl_revisor_canvas.bbox("all")
+            ),
+        )
+        self._pl_revisor_canvas.bind(
+            "<Configure>",
+            lambda e: self._pl_revisor_canvas.itemconfigure(
+                self._pl_revisor_ventana, width=max(1, e.width)
+            ),
+        )
+        self._enlazar_rueda_canvas(self._pl_revisor_canvas, self._pl_revisor_canvas)
+        self._pl_pintar_revisor()
+
         self._pl_aviso = tk.Label(
             columna,
             textvariable=self.var_plantilla_estado,
@@ -4429,6 +4564,256 @@ class Verificador(tk.Tk):
         except (AttributeError, tk.TclError):
             return ""
 
+    # --------------------------------------------------------------- revisor
+    def _pl_alternar_revisor(self) -> None:
+        marco = self._pl_revisor_marco
+        if marco is None:
+            return
+        self._pl_revisor_abierto = not self._pl_revisor_abierto
+        if self._pl_revisor_abierto:
+            marco.pack(
+                side="top", fill="x", pady=(2, 4), before=self._pl_cabecera_tarjetas
+            )
+        else:
+            marco.pack_forget()
+        self.var_pl_revisor_titulo.set(titulo_revisor(self._pl_revisor_abierto))
+        self.after(30, self._pl_reubicar)
+
+    def _pl_paginas(self) -> list[dict] | None:
+        """Páginas de ``work/extracted.json`` para comprobar presencia textual."""
+        if not self.proyecto:
+            return None
+        ruta = self._ruta_proyecto() / "work" / "extracted.json"
+        if not ruta.is_file():
+            return None
+        try:
+            extraido = json.loads(ruta.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        modulo = cargar_modulo_fiscal()
+        if modulo is None:
+            return None
+        try:
+            return modulo.paginas_de_extraido(extraido)
+        except Exception:  # noqa: BLE001 - un extraído raro no rompe la consola
+            return None
+
+    def _pl_revisar(self) -> None:
+        """Corre el revisor sobre la plantilla en pantalla, sin tocar el JSON."""
+        modulo = cargar_modulo_fiscal()
+        if modulo is None:
+            self._pl_avisar(
+                "módulo no disponible: falta engine/fenix_engine/fiscal.py; "
+                "el revisor no puede correr todavía.",
+                error=True,
+            )
+            return
+        if not self._pl_tarjetas:
+            self._pl_hallazgos = []
+            self._pl_revision.clear()
+            self._pl_pintar_revisor()
+            self._pl_actualizar_revisor()
+            self._pl_avisar("La plantilla está vacía: no hay nada que revisar.")
+            return
+        self._pl_sincronizar()
+        verdad = self._pl_verdad()
+        if not isinstance(verdad, dict):
+            self._pl_avisar("No se pudo armar la plantilla para revisar.", error=True)
+            return
+        paginas = self._pl_paginas()
+        try:
+            hallazgos = modulo.revisar(verdad, paginas)
+        except Exception as exc:  # noqa: BLE001 - el revisor nunca borra nada
+            self._pl_avisar(f"No se pudo revisar: {exc}", error=True)
+            return
+        self._pl_hallazgos = [
+            hallazgo for hallazgo in hallazgos if isinstance(hallazgo, dict)
+        ]
+        # Lo que ya no existe deja de estar pendiente; lo revisado que sigue
+        # existiendo conserva su marca.
+        actuales = {clave_revision(hallazgo) for hallazgo in self._pl_hallazgos}
+        self._pl_revision &= actuales
+        if not self._pl_revisor_abierto:
+            self._pl_alternar_revisor()
+        self._pl_pintar_revisor()
+        self._pl_actualizar_revisor()
+        if not self._pl_hallazgos:
+            self._pl_avisar("Revisor: sin hallazgos.")
+            return
+        altas = sum(
+            1 for hallazgo in self._pl_hallazgos if hallazgo.get("severidad") == "alta"
+        )
+        pendientes = len(self._pl_hallazgos) - len(self._pl_revision & actuales)
+        nota = "" if paginas is not None else " · sin texto extraído"
+        self._pl_avisar(
+            f"Revisor: {len(self._pl_hallazgos)} grupos · {altas} altas · "
+            f"{pendientes} pendientes{nota}"
+        )
+
+    def _pl_pintar_revisor(self) -> None:
+        interior = self._pl_revisor_interior
+        if interior is None:
+            return
+        for hijo in interior.winfo_children():
+            hijo.destroy()
+        if not self._pl_hallazgos:
+            tk.Label(
+                interior,
+                text=(
+                    "Sin hallazgos. «Revisar plantilla» agrupa posibles errores "
+                    "humanos; nunca corrige ni borra."
+                ),
+                bg=BG,
+                fg=MUTED,
+                anchor="w",
+                justify="left",
+                wraplength=330,
+                font=("DejaVu Sans", 8),
+            ).pack(fill="x", padx=6, pady=6)
+        else:
+            for hallazgo in self._pl_hallazgos:
+                self._pl_fila_revisor(interior, hallazgo)
+        canvas = self._pl_revisor_canvas
+        if canvas is not None:
+            try:
+                canvas.yview_moveto(0)
+                interior.update_idletasks()
+                canvas.configure(scrollregion=canvas.bbox("all"))
+            except tk.TclError:
+                pass
+            self._enlazar_rueda_canvas(canvas, canvas)
+
+    def _pl_fila_revisor(self, padre: tk.Frame, hallazgo: dict) -> None:
+        clave = clave_revision(hallazgo)
+        revisado = clave in self._pl_revision
+        fila = tk.Frame(
+            padre,
+            bg=BG_ROW,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+        )
+        fila.pack(fill="x", pady=(0, 4))
+        cabecera = tk.Frame(fila, bg=BG_ROW)
+        cabecera.pack(fill="x", padx=6, pady=(4, 1))
+        severidad = str(hallazgo.get("severidad") or "").lower()
+        colores = {"alta": "#a34a4a", "media": "#9a6a1f", "baja": MUTED}
+        tk.Label(
+            cabecera,
+            text=severidad.upper() or "—",
+            bg=BG_ROW,
+            fg=colores.get(severidad, MUTED),
+            font=("DejaVu Sans", 7, "bold"),
+        ).pack(side="left")
+        tk.Label(
+            cabecera,
+            text=str(hallazgo.get("contexto") or ""),
+            bg=BG_ROW,
+            fg=MUTED,
+            font=("DejaVu Sans", 7),
+        ).pack(side="left", padx=(6, 0))
+        tk.Button(
+            cabecera,
+            text="✓ revisado" if revisado else "marcar",
+            relief="flat",
+            bd=0,
+            bg=BG_ROW,
+            fg=ACCENT if revisado else MUTED,
+            activebackground=BG_HUE,
+            cursor="hand2",
+            font=("DejaVu Sans", 7),
+            command=lambda c=clave: self._pl_marcar_revisado(c),
+        ).pack(side="right")
+        tk.Button(
+            cabecera,
+            text="ir",
+            relief="flat",
+            bd=0,
+            bg=BG_HUE,
+            fg=FG,
+            activebackground=ACCENT,
+            activeforeground="#ffffff",
+            cursor="hand2",
+            font=("DejaVu Sans", 7),
+            command=lambda h=hallazgo: self._pl_ir(h),
+        ).pack(side="right", padx=(0, 4))
+        tk.Label(
+            fila,
+            text=str(hallazgo.get("mensaje") or ""),
+            bg=BG_ROW,
+            fg=MUTED if revisado else FG,
+            anchor="w",
+            justify="left",
+            wraplength=330,
+            font=("DejaVu Sans", 8),
+        ).pack(fill="x", padx=6)
+        pagina = hallazgo.get("pagina", -1)
+        evidencia = str(hallazgo.get("evidencia") or "")
+        pie: list[str] = []
+        if isinstance(pagina, int) and pagina >= 0:
+            pie.append(f"pág. {pagina + 1}")
+        if evidencia:
+            pie.append(f"«{evidencia}»")
+        if pie:
+            tk.Label(
+                fila,
+                text=" · ".join(pie),
+                bg=BG_ROW,
+                fg=MUTED,
+                anchor="w",
+                justify="left",
+                wraplength=330,
+                font=("DejaVu Sans", 7),
+            ).pack(fill="x", padx=6, pady=(1, 4))
+
+    def _pl_marcar_revisado(self, clave: str) -> None:
+        if clave in self._pl_revision:
+            self._pl_revision.discard(clave)
+        else:
+            self._pl_revision.add(clave)
+        self._pl_pintar_revisor()
+        self._pl_actualizar_revisor()
+
+    def _pl_actualizar_revisor(self) -> None:
+        pendientes = sum(
+            1
+            for hallazgo in self._pl_hallazgos
+            if clave_revision(hallazgo) not in self._pl_revision
+        )
+        self.var_pl_revisor_contador.set(contador_revisor(pendientes))
+        self.var_pl_revisor_titulo.set(titulo_revisor(self._pl_revisor_abierto))
+
+    def _pl_ir(self, hallazgo: dict) -> None:
+        """Lleva a la tarjeta del hallazgo (o a los metadatos, si es un dato)."""
+        if hallazgo.get("nivel") == "metadato":
+            if not self._pl_metadatos_abierto:
+                self._pl_alternar_metadatos()
+            self._pl_avisar("El hallazgo está en los metadatos de la cátedra.")
+            return
+        self._pl_sincronizar()
+        mapa = ids_nodos(self._pl_tarjetas)
+        por_id = {valor: ident for ident, valor in mapa.items()}
+        for identificador in hallazgo.get("ids") or []:
+            ident = por_id.get(str(identificador))
+            if ident is None:
+                continue
+            tarjeta = next(
+                (
+                    actual
+                    for actual in self._pl_tarjetas
+                    if _ident(actual) == ident
+                ),
+                None,
+            )
+            if tarjeta is None:
+                continue
+            self._pl_mostrar(tarjeta)
+            self._pl_avisar(f"Tarjeta {ident} · {identificador}")
+            return
+        self._pl_avisar(
+            "No encontré esa tarjeta: volvé a correr «Revisar plantilla».",
+            error=True,
+        )
+
     def _plantilla_al_mostrar(self) -> None:
         if self._pl_listo:
             self._pl_contar()
@@ -4474,6 +4859,13 @@ class Verificador(tk.Tk):
             self.var_pl_observaciones_titulo.set(
                 titulo_observaciones(self.__dict__.get("_pl_observaciones_abierto", False))
             )
+        # El revisor es de este documento: no se arrastran hallazgos ni marcas.
+        self._pl_hallazgos = []
+        self._pl_revision = set()
+        if self.__dict__.get("var_pl_revisor_contador") is not None:
+            self._pl_actualizar_revisor()
+        if self.__dict__.get("_pl_revisor_interior") is not None:
+            self._pl_pintar_revisor()
         self._pl_actualizar_titulo_metadatos()
         self._pl_avisar("")
         if self._pl_canvas is not None:
@@ -5257,7 +5649,7 @@ class Verificador(tk.Tk):
                 )
             except Exception:  # noqa: BLE001 - verdad_vacia es del otro módulo
                 base = None
-        return construir_verdad(
+        verdad = construir_verdad(
             self._pl_tarjetas,
             metadatos=self._pl_metadatos_texto(),
             formato=self.var_pl_formato.get(),
@@ -5266,6 +5658,16 @@ class Verificador(tk.Tk):
             base=base if isinstance(base, dict) else None,
             observaciones=self._pl_observaciones_texto(),
         )
+        # Las marcas del revisor viajan con la plantilla; el resto del JSON las
+        # ignora (son claves de trabajo humano, no de estructura).
+        provenance = verdad.get("provenance")
+        if not isinstance(provenance, dict):
+            provenance = {"fecha": "", "autor": "", "nota": ""}
+            verdad["provenance"] = provenance
+        provenance["revision"] = sorted(
+            self.__dict__.get("_pl_revision", set())
+        )
+        return verdad
 
     def _pl_guardar(self) -> None:
         self._pl_sincronizar()
@@ -5377,6 +5779,11 @@ class Verificador(tk.Tk):
         self.var_pl_observaciones_titulo.set(
             titulo_observaciones(self.__dict__.get("_pl_observaciones_abierto", False))
         )
+        self._pl_revision = _revision_de(datos)
+        self._pl_hallazgos = []
+        if self.__dict__.get("_pl_revisor_interior") is not None:
+            self._pl_pintar_revisor()
+        self._pl_actualizar_revisor()
         self._pl_actualizar_titulo_metadatos()
         self._pl_redibujar()
         self._pl_avisar(

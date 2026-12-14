@@ -95,6 +95,7 @@ _MARCADOR = re.compile(
 _ESPACIOS = re.compile(r"\s+")
 _NO_ALFANUM = re.compile(r"[^a-z0-9]+")
 _PALABRA = re.compile(r"[a-z0-9]+")
+_DIGITOS = re.compile(r"\d+")
 _ANIO = re.compile(r"\b(19\d{2}|20\d{2})\b")
 _ANIO_DECLARADO = re.compile(
     r"\bano(?:\s+de)?(?:\s+lectivo)?\s*[:\-–—]?\s*(19\d{2}|20\d{2})\b"
@@ -228,9 +229,13 @@ def _registros(verdad: dict) -> tuple[list[dict], list[dict], set[str]]:
         for cita in nodo.get("citas") or []:
             if not isinstance(cita, dict):
                 continue
+            texto = _texto(cita.get("texto"))
+            texto_norm = normalizar(texto)
             citas.append(
                 {
-                    "texto": _texto(cita.get("texto")),
+                    "texto": texto,
+                    "texto_norm": texto_norm,
+                    "texto_compacto": _compacto(texto_norm),
                     "categoria": _texto(cita.get("categoria")),
                     "pertenece_a": _referencias(cita.get("pertenece_a")),
                     "contenedor": contenedor,
@@ -266,11 +271,15 @@ def _registros(verdad: dict) -> tuple[list[dict], list[dict], set[str]]:
         nodo_id = id_de(nodo)
         ids.add(nodo_id)
         hijos = nodo.get("hijos") if isinstance(nodo.get("hijos"), list) else []
+        titulo = _texto(nodo.get("titulo"))
+        titulo_norm = normalizar(titulo)
         registro = {
             "id": nodo_id,
             "tipo": tipo,
             "tipo_norm": normalizar(tipo),
-            "titulo": _texto(nodo.get("titulo")),
+            "titulo": titulo,
+            "titulo_norm": titulo_norm,
+            "titulo_compacto": _compacto(titulo_norm),
             "contexto": contexto,
             "padre": marco["padre"],
             "ancestros": marco["ancestros"],
@@ -297,9 +306,13 @@ def _registros(verdad: dict) -> tuple[list[dict], list[dict], set[str]]:
         for cita in lista:
             if not isinstance(cita, dict):
                 continue
+            texto = _texto(cita.get("texto"))
+            texto_norm = normalizar(texto)
             citas.append(
                 {
-                    "texto": _texto(cita.get("texto")),
+                    "texto": texto,
+                    "texto_norm": texto_norm,
+                    "texto_compacto": _compacto(texto_norm),
                     "categoria": _texto(cita.get("categoria")),
                     "pertenece_a": _referencias(cita.get("pertenece_a")),
                     "contenedor": f"__{clave}__",
@@ -330,8 +343,16 @@ def _referencias(valor: Any) -> list[str]:
 def _similitud(a: str, b: str) -> float:
     if not a or not b:
         return 0.0
+    if a == b:
+        return 1.0
     if abs(len(a) - len(b)) > max(6, int(0.15 * max(len(a), len(b)))):
         return 0.0
+    # Dos textos que solo difieren en los números tienen la misma «forma».
+    # Cuando además miden casi lo mismo, la similitud de caracteres ya es alta:
+    # no hace falta construir un SequenceMatcher para cada par.
+    if len(a) >= 16 and abs(len(a) - len(b)) <= max(1, int(0.04 * len(a))):
+        if _DIGITOS.sub("#", a) == _DIGITOS.sub("#", b):
+            return 1.0
     matcher = SequenceMatcher(None, a, b, autojunk=False)
     if matcher.real_quick_ratio() < 0.92:
         return 0.0
@@ -356,7 +377,10 @@ def _shingles(texto: str, ancho: int = 12) -> set[str]:
 # Tope de candidatos por texto. Un casi duplicado comparte el fragmento más
 # raro, que suele tener una lista corta; el tope solo protege de plantillas
 # patológicas (miles de títulos con las mismas palabras en distinto orden).
-_MAX_CANDIDATOS = 80
+_MAX_CANDIDATOS = 24
+# Enlaces por texto: un grupo denso se conecta en cadena; no hace falta que el
+# primero se una con sus cien vecinos.
+_MAX_ENLACES = 4
 
 
 def _pares_similares(textos: list[str], umbral: float) -> list[tuple[int, int]]:
@@ -393,9 +417,13 @@ def _pares_similares(textos: list[str], umbral: float) -> list[tuple[int, int]]:
             if len(candidatos[indice]) >= _MAX_CANDIDATOS:
                 break
 
-    # Un texto muy corto no llega a tener fragmentos propios: se compara con
-    # sus vecinos de longitud. En la práctica son pocos.
-    cortos = [indice for indice, texto in enumerate(textos) if 0 < len(texto) <= 20]
+    # Un texto más corto que el fragmento no llega a tener fragmentos propios:
+    # se compara con sus vecinos de longitud. En la práctica son pocos.
+    cortos = [
+        indice
+        for indice, texto in enumerate(textos)
+        if 0 < len(texto) <= 12
+    ]
     if len(cortos) <= 200:
         for posicion, indice in enumerate(cortos):
             for otro in cortos[posicion + 1 :]:
@@ -410,11 +438,40 @@ def _pares_similares(textos: list[str], umbral: float) -> list[tuple[int, int]]:
                 for otro in lista[posicion + 1 : _MAX_CANDIDATOS]:
                     candidatos[indice].add(otro)
 
+    # Union-find durante el barrido: cuando un texto ya quedó en la misma
+    # componente que un candidato, no hace falta volver a compararlo. En un
+    # grupo denso (todos parecidos) alcanza con un enlace por texto, no n².
+    padre = list(range(len(textos)))
+
+    def raiz(indice: int) -> int:
+        while padre[indice] != indice:
+            padre[indice] = padre[padre[indice]]
+            indice = padre[indice]
+        return indice
+
     pares: list[tuple[int, int]] = []
     for indice, otros in candidatos.items():
+        conjunto = fragmentos.get(indice) or set()
+        enlaces = 0
         for otro in sorted(otros):
+            if raiz(indice) == raiz(otro):
+                continue
+            # Prefiltro barato: dos textos largos que no comparten una fracción
+            # de sus fragmentos no pueden ser casi duplicados (p. ej. dos
+            # títulos que solo cambian el número).
+            if len(textos[indice]) > 12 and len(textos[otro]) > 12:
+                otro_conjunto = fragmentos.get(otro) or set()
+                minimo = max(
+                    1, int(0.4 * min(len(conjunto), len(otro_conjunto)))
+                )
+                if len(conjunto & otro_conjunto) < minimo:
+                    continue
             if _similitud(textos[indice], textos[otro]) >= umbral:
                 pares.append((indice, otro))
+                padre[raiz(otro)] = raiz(indice)
+                enlaces += 1
+                if enlaces >= _MAX_ENLACES:
+                    break
     return pares
 
 
@@ -573,8 +630,9 @@ def _duplicados(
 ) -> list[dict]:
     """Duplicados exactos por texto normalizado dentro del mismo tipo."""
     grupos: dict[Any, list[dict]] = defaultdict(list)
+    campo = "titulo_norm" if nivel == "nodo" else "texto_norm"
     for registro in registros:
-        texto = normalizar(registro.get("titulo") or registro.get("texto"))
+        texto = registro.get(campo) or ""
         if not texto:
             continue
         grupos[(clave_tipo(registro), texto)].append(registro)
@@ -604,9 +662,8 @@ def _duplicados(
 
 
 def _textos_por_registro(registros: list[dict], campo: str) -> list[str]:
-    return [
-        _compacto(normalizar(registro.get(campo) or "")) for registro in registros
-    ]
+    precalculado = "titulo_compacto" if campo == "titulo" else "texto_compacto"
+    return [registro.get(precalculado) or "" for registro in registros]
 
 
 def _ocurrencias_por_texto(textos: list[str]) -> dict[str, list[int]]:
@@ -776,7 +833,7 @@ def _truncados(nodos: list[dict]) -> list[dict]:
         titulo = nodo["titulo"]
         if not titulo:
             continue
-        palabras = _PALABRA.findall(normalizar(titulo))
+        palabras = _PALABRA.findall(nodo["titulo_norm"])
         termina_conector = bool(palabras) and palabras[-1] in CONECTORES_FINALES
         termina_dos_puntos = titulo.rstrip().endswith(":")
         if not (termina_conector or termina_dos_puntos):
@@ -844,7 +901,7 @@ def _jerarquia(nodos: list[dict]) -> list[dict]:
                 )
             )
         # Mismo título y mismo tipo anidados uno dentro del otro.
-        titulo = normalizar(nodo["titulo"])
+        titulo = nodo["titulo_norm"]
         if not titulo:
             continue
         for ancestro_id in nodo["ancestros"]:
@@ -852,7 +909,7 @@ def _jerarquia(nodos: list[dict]) -> list[dict]:
             if ancestro is None:
                 continue
             if (
-                normalizar(ancestro["titulo"]) == titulo
+                ancestro["titulo_norm"] == titulo
                 and ancestro["tipo_norm"] == nodo["tipo_norm"]
             ):
                 hallazgos.append(

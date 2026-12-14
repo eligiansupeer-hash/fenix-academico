@@ -517,3 +517,19 @@ Consecuencias de implementación:
   guardar (o si la plantilla queda vacía).
 - Un respaldo manual se saca fuera del proyecto y se borra al terminar; nunca
   convive con la verdad.
+
+## 17. La app móvil: la familiaridad como mecánica, no solo como metáfora
+
+El «juego de familia» de la plantilla (padre, hijo, hermano, tío, pertenece a)
+no es solo una forma de editar: es una **mecánica de retención**. Jugar ayuda a
+recordar la estructura. En la app móvil se reutiliza tal cual:
+
+- Al armar o revisar la estructura, las relaciones se muestran como un árbol
+  familiar: bloque/unidad/punto con sus parentescos y pertenencias múltiples.
+- Los mensajes del revisor usan el mismo vocabulario («este punto no tiene
+  padre», «dos citas son gemelas»), para que el usuario entienda sin jerga.
+- La **lógica de asociación** (nodos con tipo libre, profundidad arbitraria,
+  pertenencia múltiple de citas, evidencia por ítem) se comparte entre la
+  consola, la PWA y la app: es el mismo contrato de datos, no una copia.
+- Nada de esto asume que unidad contiene bloque o bloque contiene unidad: la
+  jerarquía la declara el documento y la firma la persona.

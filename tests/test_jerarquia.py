@@ -365,6 +365,35 @@ def test_vinetas_se_descartan_si_hay_puntos_numerados():
     assert [h["titulo"] for h in unidad["hijos"]] == ["1. Punto numerado."]
 
 
+def test_punto_de_una_palabra_en_mayusculas_sigue_siendo_punto():
+    """``1. P`` es un punto, no una continuación del título de la unidad."""
+    resultado = inferir(
+        _paginas(
+            "UNIDAD I. ALFA\n"
+            "1. P\n"
+            "UNIDAD II. BETA\n"
+            "2. Q\n"
+        )
+    )
+    unidad = _con_titulo(resultado["nodos"], "ALFA")
+    assert [h["tipo"] for h in unidad["hijos"]] == ["punto"]
+    assert unidad["hijos"][0]["titulo"] == "1. P"
+
+
+def test_seccion_numerada_en_mayusculas_no_es_punto():
+    resultado = inferir(
+        _paginas(
+            "UNIDAD 1. ALFA\n"
+            "1. Punto de contenido.\n"
+            "3. BIBLIOGRAFÍA ESPECÍFICA\n"
+            "UNIDAD 2. BETA\n"
+            "2. Otro punto.\n"
+        )
+    )
+    titulos = [n["titulo"] for n in _todos(resultado["nodos"]) if n["tipo"] == "punto"]
+    assert not any("BIBLIOGRAFÍA" in titulo for titulo in titulos)
+
+
 # --------------------------------------------------------------------------- #
 # Formato, páginas y cobertura de líneas
 # --------------------------------------------------------------------------- #
@@ -400,6 +429,28 @@ def test_acepta_paginas_con_lineas_detalladas():
     )
     assert [n["tipo"] for n in resultado["nodos"]] == ["unidad", "unidad"]
     assert len([n for n in _todos(resultado["nodos"]) if n["tipo"] == "punto"]) == 2
+
+
+def test_lineas_detalladas_usan_negrita_para_secciones():
+    """Si hay negrita, una sección puede ser título normal (no todo mayúsculas)."""
+    resultado = inferir(
+        [
+            {
+                "pagina": 1,
+                "lineas": [
+                    {"texto": "UNIDAD 1. ALFA", "pagina": 1, "negrita": 1.0, "tamano": 14.0},
+                    {"texto": "Contenidos", "pagina": 1, "negrita": 1.0, "tamano": 12.0},
+                    {"texto": "1. Punto uno", "pagina": 1, "negrita": 0.0, "tamano": 11.0},
+                    {"texto": "UNIDAD 2. BETA", "pagina": 1, "negrita": 1.0, "tamano": 14.0},
+                    {"texto": "Contenidos", "pagina": 1, "negrita": 1.0, "tamano": 12.0},
+                    {"texto": "2. Punto dos", "pagina": 1, "negrita": 0.0, "tamano": 11.0},
+                ],
+            }
+        ]
+    )
+    secciones = [n for n in _todos(resultado["nodos"]) if n["tipo"] == "contenidos"]
+    assert len(secciones) == 2
+    assert all(h["tipo"] == "punto" for s in secciones for h in s["hijos"])
 
 
 def test_las_lineas_se_ubican_una_sola_vez():

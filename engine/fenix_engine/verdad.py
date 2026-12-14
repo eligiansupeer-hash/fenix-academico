@@ -37,9 +37,13 @@ versión 1 (``unidades`` → ``puntos`` → ``subpuntos``) se sigue leyendo:
 :func:`cargar` la convierte **en memoria** a ``nodos`` y :func:`guardar`
 escribe siempre la versión 2.
 
-La comparación (:func:`comparar`) normaliza **los dos lados** por igual,
-recorre el árbol completo (1..N niveles), alinea por secuencia dentro de cada
-contenedor y clasifica cada desvío. Ver :data:`TIPOS_DIF` y :data:`NIVELES`.
+La comparación (:func:`comparar`) trabaja en dos pasadas. Primero aplana los
+dos lados **por tipo efectivo** (``unidad``, ``punto``, ``subpunto``, ``cita``
+y los tipos libres de la plantilla) y alinea cada grupo por texto normalizado:
+un nivel que el parser no modela (un bloque que envuelve unidades) no corre
+todo un escalón ni inventa faltas. Después, de forma informativa, compara el
+padre de cada pareja y avisa ``jerarquia_distinta``. Ver :data:`TIPOS_DIF` y
+:data:`NIVELES`.
 """
 
 from __future__ import annotations
@@ -48,7 +52,7 @@ import json
 import os
 import re
 import unicodedata
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import UTC, datetime
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -98,7 +102,11 @@ TIPOS_DIF = (
     "orden",
     "meta",
     "referencia_inexistente",
+    "nivel_no_modelado",
+    "jerarquia_distinta",
 )
+# Avisos de la segunda pasada: no son faltas ni sobras.
+TIPOS_INFORMATIVOS = ("jerarquia_distinta",)
 # Niveles con nombre fijo; cualquier ``tipo`` libre se suma en ``resumen``.
 NIVELES = ("unidad", "punto", "subpunto", "nodo", "cita", "metadato")
 # Techo de niveles con nombre propio; de ahí para abajo todo es «nodo».
@@ -531,8 +539,40 @@ def normalizar(texto: Any) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Comparación
+# Comparación: dos pasadas (plana por tipo + jerarquía informativa)
 # ---------------------------------------------------------------------------
+
+# Similitud mínima entre textos normalizados para aceptar un par. Por debajo no
+# se empareja: una coincidencia inventada vale menos que una diferencia visible.
+UMBRAL_SIMILITUD = 0.86
+# Una truncación (el parser cortó la cola o perdió el rótulo inicial) cuenta
+# como la misma entrada solo si conserva al menos esta fracción del texto más
+# largo. Un fragmento más corto es una entrada partida, no la misma.
+UMBRAL_TRUNCADO = 0.45
+# Niveles que el parser sí distingue; cualquier otro ``tipo`` es un envoltorio
+# que el parser no modela.
+_NIVELES_PARSER = ("unidad", "punto", "subpunto", "nodo")
+# Raíces de tipo que pueden ser nivel de unidad o envoltorio, según sus hijos.
+_RAICES_CONTENEDOR = (
+    "bolilla",
+    "eje",
+    "guia",
+    "modulo",
+    "capitulo",
+    "seccion",
+    "taller",
+    "bloque",
+    "nucleo",
+    "tema",
+    "parte",
+)
+# Rótulo de nivel al inicio de un título de padre: «UNIDAD 2. …», «Bloque I: …».
+# Numeral obligatorio para no comerse títulos como «Unidad de análisis».
+_ROTULO_PADRE = re.compile(
+    r"^(?:unidad(?:\s+tematic[ao])?|bolilla|eje(?:\s+tematic[ao])?"
+    r"|nucleo|bloque(?:\s+tematico)?|modulo|capitulo|guia|tema|parte|seccion|taller)"
+    r"\s+(?:[ivxlcdm]+|\d+)\s*[.:)\-–—]?\s*"
+)
 
 
 def _titulo(item: Any) -> str:
@@ -586,44 +626,25 @@ def _dif(
     }
 
 
-def _fusion(partes: list[str], junto: str) -> bool:
-    """¿``junto`` contiene a todas las ``partes`` y no es igual a una sola?"""
-    if not junto or len(partes) < 2:
-        return False
-    if junto in partes:
-        return False
-    return all(len(parte) >= 3 and parte in junto for parte in partes)
+def _limpiar_borde(texto: str) -> str:
+    """Quita viñetas y cierre para comparar contención, sin tocar el interior."""
+    return texto.replace("●", "").strip(" .;,·•-–—")
 
 
-def _partido(esperado: str, primero: str, segundo: str) -> bool:
-    """¿``esperado`` contiene a los dos obtenidos, que juntos lo cubren?"""
-    if not esperado or not primero or not segundo:
-        return False
-    if len(primero) < 3 or len(segundo) < 3:
-        return False
-    if primero == esperado or segundo == esperado or primero == segundo:
-        return False
-    resto = esperado
-    for trozo in (primero, segundo):
-        if trozo not in resto:
+def _contiene(contenedor: str, contenido: str) -> bool:
+    return bool(contenido) and _limpiar_borde(contenido) in _limpiar_borde(contenedor)
+
+
+def _cubre(esperado: str, piezas: list[str]) -> bool:
+    """¿Las ``piezas`` cubren ``esperado``? Solo conectores y puntuación restan."""
+    resto = _limpiar_borde(esperado)
+    for pieza in piezas:
+        limpia = _limpiar_borde(pieza)
+        if not limpia or len(limpia) < 3 or limpia not in resto:
             return False
-        resto = resto.replace(trozo, "", 1)
+        resto = resto.replace(limpia, " ", 1)
     resto = _CONECTORES.sub(" ", resto)
     return not re.sub(r"[\W_]+", "", resto)
-
-
-def _etiqueta_simple(prefijo: str):
-    def etiqueta(indice: int, _item: Any) -> str:
-        return f"{prefijo}{indice + 1}"
-
-    return etiqueta
-
-
-def _etiqueta_hija(prefijo: str, contexto: str):
-    def etiqueta(indice: int, _item: Any) -> str:
-        return f"{contexto} · {prefijo}{indice + 1}"
-
-    return etiqueta
 
 
 def _nivel_por_profundidad(profundidad: int) -> str:
@@ -635,8 +656,8 @@ def _nivel_por_profundidad(profundidad: int) -> str:
 def _abreviatura(tipo: Any, profundidad: int) -> str:
     """Letra de contexto: B (bloque), U (unidad), P (punto), S (subpunto)…
 
-    El ``tipo`` del nodo manda; si no hay (nodo del parser) se cae a la letra
-    por profundidad. Es solo presentación: no valida ni restringe nada.
+    El ``tipo`` del nodo manda; si no hay, se cae a la letra por profundidad.
+    Es solo presentación: no valida ni restringe nada.
     """
     plano = normalizar(tipo)
     for prefijo, letra in _ABREVIATURAS:
@@ -653,9 +674,9 @@ def _normalizar_esperados(
     La plantilla copia el título literal del documento (``UNIDAD TEMÁTICA IV:
     …``), mientras que el parser suele guardar ese rótulo en ``etiqueta`` y
     dejar el ``titulo`` sin él. Para no reportar una diferencia falsa se quita
-    el rótulo del esperado **solo** cuando ningún obtenido del mismo
-    contenedor empieza con ese rótulo exacto. Si el parser también lo
-    conserva, se compara tal cual: un rótulo perdido cuando importa no se tapa.
+    el rótulo del esperado **solo** cuando ningún obtenido del mismo grupo
+    empieza con ese rótulo exacto. Si el parser también lo conserva, se compara
+    tal cual: un rótulo perdido cuando importa no se tapa.
     """
     rotulos = {
         coincidencia.group(0).rstrip()
@@ -673,30 +694,318 @@ def _normalizar_esperados(
     return normalizados
 
 
-def _comparar_lista(
-    esperados: list[Any],
-    obtenidos: list[Any],
+# ---------------------------------------------------------------------------
+# Aplanado: plantilla y parser en registros por tipo efectivo
+# ---------------------------------------------------------------------------
+
+
+def _es_raiz_contenedor(tipo: str) -> bool:
+    return any(tipo.startswith(raiz) for raiz in _RAICES_CONTENEDOR)
+
+
+def _tipo_efectivo(
+    nodo: dict, memo: dict[int, str], dentro_de_unidad: bool = False
+) -> str:
+    """Tipo con el que se agrupa un nodo de la plantilla.
+
+    ``unidad``/``punto``/``subpunto`` se respetan. Un tipo contenedor
+    (``bolilla``, ``bloque temático``, ``eje``, ``guía``…) que cuelga puntos es
+    el nivel de unidad; si envuelve unidades (u otros contenedores) es un
+    envoltorio que el parser no modela y conserva su nombre. Un contenedor
+    dentro de una unidad es siempre un envoltorio: sus hijos se comparan por
+    su propio tipo. Cualquier otro tipo libre se trata como ``nodo`` genérico.
+    """
+    ident = id(nodo)
+    if ident in memo:
+        return memo[ident]
+    tipo = _normalizar_tipo(nodo.get("tipo", ""))
+    if tipo in _NIVELES_PARSER:
+        memo[ident] = tipo
+        return tipo
+    hijos = [hijo for hijo in (nodo.get("hijos") or []) if isinstance(hijo, dict)]
+    if tipo and _es_raiz_contenedor(tipo):
+        if dentro_de_unidad:
+            memo[ident] = tipo
+            return tipo
+        tipos_hijos = [
+            _tipo_efectivo(hijo, memo, dentro_de_unidad=False) for hijo in hijos
+        ]
+        if not tipos_hijos or all(
+            efectivo in ("punto", "subpunto", "nodo") for efectivo in tipos_hijos
+        ):
+            memo[ident] = "unidad"
+        else:
+            memo[ident] = tipo
+        return memo[ident]
+    memo[ident] = "nodo"
+    return "nodo"
+
+
+def _registro_cita(
+    cita: Any, *, ruta: str, padre: str, padre_titulo: str
+) -> dict[str, Any]:
+    datos = cita if isinstance(cita, dict) else {}
+    return {
+        "texto": _texto_cita(datos),
+        "categoria": datos.get("categoria") or "",
+        "pagina": _pagina(datos),
+        "ruta": ruta,
+        "padre": padre,
+        "padre_titulo": padre_titulo,
+        "origen": datos,
+    }
+
+
+def _plano_plantilla(plantilla: dict) -> tuple[list[dict], list[dict]]:
+    """Nodos y citas de la plantilla en recorrido DFS, con su ruta legible."""
+    nodos: list[dict] = []
+    citas: list[dict] = []
+    memo: dict[int, str] = {}
+
+    def recorrer(
+        lista: Any,
+        padre: str,
+        padre_titulo: str,
+        profundidad: int,
+        padre_unidad: bool = False,
+    ) -> None:
+        for indice, nodo in enumerate(lista or [], 1):
+            if not isinstance(nodo, dict):
+                continue
+            tipo = _tipo_efectivo(nodo, memo, padre_unidad)
+            letra = _abreviatura(nodo.get("tipo"), profundidad)
+            ruta = f"{padre} · {letra}{indice}" if padre else f"{letra}{indice}"
+            titulo = nodo.get("titulo", "")
+            nodos.append(
+                {
+                    "tipo": tipo,
+                    "texto": titulo,
+                    "ruta": ruta,
+                    "padre": padre,
+                    "padre_titulo": padre_titulo,
+                }
+            )
+            for numero, cita in enumerate(nodo.get("citas") or [], 1):
+                citas.append(
+                    _registro_cita(
+                        cita,
+                        ruta=f"{ruta} · cita {numero}",
+                        padre=ruta,
+                        padre_titulo=titulo,
+                    )
+                )
+            recorrer(
+                nodo.get("hijos") or [],
+                ruta,
+                titulo,
+                profundidad + 1,
+                tipo == "unidad",
+            )
+
+    recorrer(plantilla.get("nodos") or [], "", "", 1)
+    for numero, cita in enumerate(plantilla.get("citas_generales") or [], 1):
+        citas.append(
+            _registro_cita(cita, ruta=f"general · cita {numero}", padre="", padre_titulo="")
+        )
+    return nodos, citas
+
+
+def _hijos_de(nodo: Any) -> list[Any]:
+    """Hijos de un nodo del parser (``puntos``, ``subpuntos`` o ``hijos``)."""
+    if not isinstance(nodo, dict):
+        return []
+    for clave in ("hijos", "puntos", "subpuntos"):
+        valor = nodo.get(clave)
+        if isinstance(valor, list):
+            return valor
+    return []
+
+
+def _plano_parser(parsed: dict) -> tuple[list[dict], list[dict]]:
+    """Nodos y citas del parser con el mismo aspecto que los de la plantilla."""
+    nodos: list[dict] = []
+    citas: list[dict] = []
+    inline: set[tuple[str, tuple[str, str]]] = set()
+    indice: dict[tuple[str, str], dict] = {}
+
+    def recorrer(
+        lista: Any, tipo: str, padre: str, padre_titulo: str, profundidad: int
+    ) -> None:
+        for indice_nodo, nodo in enumerate(lista or [], 1):
+            letra = _abreviatura(tipo, profundidad)
+            ruta = f"{padre} · {letra}{indice_nodo}" if padre else f"{letra}{indice_nodo}"
+            titulo = _titulo(nodo)
+            clave = None
+            if isinstance(nodo, dict):
+                clave = nodo.get("numero") if tipo == "unidad" else nodo.get("codigo")
+            registro = {
+                "tipo": tipo,
+                "texto": titulo,
+                "ruta": ruta,
+                "padre": padre,
+                "padre_titulo": padre_titulo,
+                "pagina": _pagina(nodo),
+            }
+            nodos.append(registro)
+            if clave is not None:
+                indice[(tipo, str(clave))] = registro
+            citas_inline = nodo.get("citas") if isinstance(nodo, dict) else None
+            for numero, cita in enumerate(citas_inline or [], 1):
+                if not isinstance(cita, dict):
+                    continue
+                firma = _firma_cita(cita)
+                if (ruta, firma) in inline:
+                    continue
+                inline.add((ruta, firma))
+                citas.append(
+                    _registro_cita(
+                        cita,
+                        ruta=f"{ruta} · cita {numero}",
+                        padre=ruta,
+                        padre_titulo=titulo,
+                    )
+                )
+            hijos = _hijos_de(nodo)
+            if hijos:
+                siguiente = (
+                    "punto"
+                    if tipo == "unidad"
+                    else ("subpunto" if tipo == "punto" else "nodo")
+                )
+                recorrer(hijos, siguiente, ruta, titulo, profundidad + 1)
+
+    recorrer(parsed.get("unidades") or [], "unidad", "", "", 1)
+
+    # Citas de nivel superior: se cuelgan del nodo que declara su alcance. Si
+    # el nodo también las lleva inline, no se cuentan dos veces.
+    numeros: dict[str, int] = {}
+    for cita in parsed.get("citas") or []:
+        if not isinstance(cita, dict):
+            continue
+        alcance = cita.get("alcance_nodo")
+        alcance = alcance if isinstance(alcance, dict) else {}
+        tipo = alcance.get("tipo") or cita.get("alcance") or ""
+        codigo = alcance.get("codigo")
+        if codigo is None:
+            codigo = cita.get("punto") if tipo == "punto" else None
+        if codigo is None and tipo == "unidad":
+            codigo = cita.get("unidad")
+        padre = indice.get((tipo, str(codigo))) if codigo is not None else None
+        ruta_padre = padre["ruta"] if padre is not None else ""
+        padre_titulo = padre["texto"] if padre is not None else ""
+        firma = _firma_cita(cita)
+        if (ruta_padre, firma) in inline:
+            continue
+        numeros[ruta_padre] = numeros.get(ruta_padre, 0) + 1
+        citas.append(
+            _registro_cita(
+                cita,
+                ruta=(
+                    f"{ruta_padre} · cita {numeros[ruta_padre]}"
+                    if ruta_padre
+                    else f"cita {numeros[ruta_padre]}"
+                ),
+                padre=ruta_padre,
+                padre_titulo=padre_titulo,
+            )
+        )
+    return nodos, citas
+
+
+def _firma_cita(cita: Any) -> tuple[str, str]:
+    """Firma (texto, categoría) normalizada de una cita."""
+    if not isinstance(cita, dict):
+        return ("", "")
+    return (
+        normalizar(_texto_cita(cita)),
+        normalizar(cita.get("categoria") or ""),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Alineamiento de un grupo
+# ---------------------------------------------------------------------------
+
+
+def _emparejar(
+    ne: list[str], no: list[str]
+) -> tuple[list[tuple[int, int]], set[int], set[int]]:
+    """Empareja por texto: exacto, truncación (prefijo o sufijo) y similitud.
+
+    Los candidatos se ordenan por similitud y, si empatan, por orden. Una
+    truncación (el parser cortó el final o perdió el rótulo inicial) solo vale
+    si conserva al menos :data:`UMBRAL_TRUNCADO` del texto más largo; por
+    debajo es una entrada partida, no la misma.
+
+    Devuelve los pares y los índices libres de cada lado.
+    """
+    libres_e = set(range(len(ne)))
+    libres_o = set(range(len(no)))
+    pares: list[tuple[int, int]] = []
+
+    for i in sorted(libres_e):
+        if i not in libres_e:
+            continue
+        for j in sorted(libres_o):
+            if j in libres_o and ne[i] and ne[i] == no[j]:
+                libres_e.discard(i)
+                libres_o.discard(j)
+                pares.append((i, j))
+                break
+
+    candidatos: list[tuple[float, int, int]] = []
+    for i in libres_e:
+        for j in libres_o:
+            a, b = ne[i], no[j]
+            if not a or not b:
+                continue
+            corto, largo = sorted((len(a), len(b)))
+            truncado = (
+                a.startswith(b)
+                or b.startswith(a)
+                or a.endswith(b)
+                or b.endswith(a)
+            )
+            ratio = SequenceMatcher(None, a, b).ratio()
+            if truncado and corto >= UMBRAL_TRUNCADO * largo:
+                candidatos.append((-ratio, i, j))
+            elif ratio >= UMBRAL_SIMILITUD:
+                candidatos.append((-ratio, i, j))
+    for _, i, j in sorted(candidatos):
+        if i in libres_e and j in libres_o:
+            libres_e.discard(i)
+            libres_o.discard(j)
+            pares.append((i, j))
+
+    return pares, libres_e, libres_o
+
+
+def _comparar_grupo(
+    esperados: list[dict],
+    obtenidos: list[dict],
     *,
     nivel: str,
-    texto,
-    pagina,
-    etiqueta,
-    emparejar,
     diffs: list[dict],
-) -> None:
-    """Alinea dos listas por texto normalizado y clasifica cada desvío.
+) -> tuple[int, list[tuple[dict, dict]]]:
+    """Alinea un grupo plano; devuelve coincidencias y parejas 1:1.
 
-    Sin plantilla (lista esperada vacía) no hay nada que comparar: no se
-    inventan diferencias. El alineamiento es por secuencia (``difflib``), no
-    por código: el código del parser puede cambiar entre versiones.
+    Una fusión (dos o más entradas de la plantilla dentro de una del parser) y
+    un partido (una entrada de la plantilla repartida en dos del parser)
+    cuentan como una coincidencia cada uno: explican sus entradas sin inventar
+    faltas.
     """
     if not esperados:
-        return
-    no = [normalizar(texto(item)) for item in obtenidos]
-    ne = _normalizar_esperados(esperados, no, nivel=nivel, texto=texto)
+        return 0, []
+    no = [normalizar(registro["texto"]) for registro in obtenidos]
+    ne = _normalizar_esperados(
+        esperados, no, nivel=nivel, texto=lambda registro: registro["texto"]
+    )
 
-    # Mismo conjunto, otro orden: se informa el desplazamiento y se empareja
-    # por texto para seguir comparando el contenido de cada uno.
+    def pagina_lado(registros: list[dict], indice: int) -> int:
+        return registros[indice].get("pagina", 0)
+
+    # Mismo conjunto en otro orden: se informa el desplazamiento y se sigue
+    # comparando el contenido de cada pareja.
     if len(ne) == len(no) and ne != no and Counter(ne) == Counter(no):
         usados: set[int] = set()
         pares: list[tuple[int, int]] = []
@@ -713,355 +1022,236 @@ def _comparar_lista(
                     _dif(
                         "orden",
                         nivel,
-                        texto(esperados[indice]),
-                        texto(obtenidos[obtenido]),
-                        etiqueta(indice, esperados[indice]),
-                        pagina(obtenidos[obtenido]),
+                        esperados[indice]["texto"],
+                        obtenidos[obtenido]["texto"],
+                        esperados[indice]["ruta"],
+                        pagina_lado(obtenidos, obtenido),
                         f"esperado en la posición {indice + 1}, "
                         f"obtenido en la {obtenido + 1}",
                     )
                 )
         for indice, obtenido in pares:
-            emparejar(
-                esperados[indice],
-                obtenidos[obtenido],
-                etiqueta(indice, esperados[indice]),
-            )
-        return
+            _comparar_par(esperados, obtenidos, indice, obtenido, ne, no, nivel, diffs)
+        return len(pares), [(esperados[i], obtenidos[j]) for i, j in pares]
 
-    matcher = SequenceMatcher(None, ne, no, autojunk=False)
-    omitidos_esperados: set[int] = set()
-    omitidos_obtenidos: set[int] = set()
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag == "equal":
-            for desplazamiento in range(i2 - i1):
-                indice = i1 + desplazamiento
-                obtenido = j1 + desplazamiento
-                if indice in omitidos_esperados or obtenido in omitidos_obtenidos:
-                    continue
-                emparejar(
-                    esperados[indice],
-                    obtenidos[obtenido],
-                    etiqueta(indice, esperados[indice]),
-                )
-        elif tag == "delete":
-            for indice in range(i1, i2):
-                if indice in omitidos_esperados:
-                    continue
-                diffs.append(
-                    _dif(
-                        "falta",
-                        nivel,
-                        texto(esperados[indice]),
-                        "",
-                        etiqueta(indice, esperados[indice]),
-                        pagina(esperados[indice]),
-                        "no aparece en el parser",
-                    )
-                )
-        elif tag == "insert":
-            for obtenido in range(j1, j2):
-                if obtenido in omitidos_obtenidos:
-                    continue
-                diffs.append(
-                    _dif(
-                        "sobra",
-                        nivel,
-                        "",
-                        texto(obtenidos[obtenido]),
-                        etiqueta(obtenido, obtenidos[obtenido]),
-                        pagina(obtenidos[obtenido]),
-                        "no está en la plantilla",
-                    )
-                )
-        else:  # replace
-            _resolver_replace(
-                esperados,
-                obtenidos,
-                ne,
-                no,
-                i1,
-                i2,
-                j1,
-                j2,
-                nivel=nivel,
-                texto=texto,
-                pagina=pagina,
-                etiqueta=etiqueta,
-                emparejar=emparejar,
-                diffs=diffs,
-                omitidos_esperados=omitidos_esperados,
-                omitidos_obtenidos=omitidos_obtenidos,
-            )
+    pares, libres_e, libres_o = _emparejar(ne, no)
 
-
-def _resolver_replace(
-    esperados: list[Any],
-    obtenidos: list[Any],
-    ne: list[str],
-    no: list[str],
-    i1: int,
-    i2: int,
-    j1: int,
-    j2: int,
-    *,
-    nivel: str,
-    texto,
-    pagina,
-    etiqueta,
-    emparejar,
-    diffs: list[dict],
-    omitidos_esperados: set[int],
-    omitidos_obtenidos: set[int],
-) -> None:
-    indices_e = list(range(i1, i2))
-    indices_o = list(range(j1, j2))
-
-    # Dos entradas de la plantilla que el parser juntó en una.
-    if len(indices_e) == 2 and len(indices_o) == 1:
-        primero, segundo, unico = indices_e[0], indices_e[1], indices_o[0]
-        if _fusion([ne[primero], ne[segundo]], no[unico]):
-            diffs.append(
-                _dif(
-                    "fusion",
-                    nivel,
-                    f"{texto(esperados[primero])} + {texto(esperados[segundo])}",
-                    texto(obtenidos[unico]),
-                    etiqueta(primero, esperados[primero]),
-                    pagina(obtenidos[unico]),
-                    "dos entradas de la plantilla aparecen fusionadas en una",
-                )
+    # Un grupo con un solo ítem de cada lado es el mismo lugar con otro texto
+    # (título cambiado): se informa «texto», no un falta + sobra.
+    if len(esperados) == 1 and len(obtenidos) == 1 and libres_e and libres_o:
+        diffs.append(
+            _dif(
+                "texto",
+                nivel,
+                esperados[0]["texto"],
+                obtenidos[0]["texto"],
+                esperados[0]["ruta"],
+                pagina_lado(obtenidos, 0),
+                "el texto cambia en el mismo lugar",
             )
-            omitidos_esperados.add(segundo)
-            return
-
-    # Una entrada de la plantilla que el parser partió en dos.
-    if len(indices_e) == 1 and len(indices_o) == 2:
-        unico, primero, segundo = indices_e[0], indices_o[0], indices_o[1]
-        if _partido(ne[unico], no[primero], no[segundo]):
-            diffs.append(
-                _dif(
-                    "partido",
-                    nivel,
-                    texto(esperados[unico]),
-                    f"{texto(obtenidos[primero])} | {texto(obtenidos[segundo])}",
-                    etiqueta(unico, esperados[unico]),
-                    pagina(obtenidos[primero]),
-                    "una entrada de la plantilla aparece partida en dos",
-                )
-            )
-            omitidos_obtenidos.add(segundo)
-            return
-
-    # Uno contra uno: puede ser fusión con la entrada siguiente, partido con
-    # la obtenida siguiente, o simplemente texto distinto.
-    if len(indices_e) == 1 and len(indices_o) == 1:
-        indice, obtenido = indices_e[0], indices_o[0]
-        siguiente_e = indice + 1
-        siguiente_o = obtenido + 1
-        if (
-            siguiente_e < len(esperados)
-            and siguiente_e not in omitidos_esperados
-            and _fusion([ne[indice], ne[siguiente_e]], no[obtenido])
-        ):
-            diffs.append(
-                _dif(
-                    "fusion",
-                    nivel,
-                    f"{texto(esperados[indice])} + {texto(esperados[siguiente_e])}",
-                    texto(obtenidos[obtenido]),
-                    etiqueta(indice, esperados[indice]),
-                    pagina(obtenidos[obtenido]),
-                    "dos entradas de la plantilla aparecen fusionadas en una",
-                )
-            )
-            omitidos_esperados.add(siguiente_e)
-            return
-        if (
-            siguiente_o < len(obtenidos)
-            and siguiente_o not in omitidos_obtenidos
-            and _partido(ne[indice], no[obtenido], no[siguiente_o])
-        ):
-            diffs.append(
-                _dif(
-                    "partido",
-                    nivel,
-                    texto(esperados[indice]),
-                    f"{texto(obtenidos[obtenido])} | {texto(obtenidos[siguiente_o])}",
-                    etiqueta(indice, esperados[indice]),
-                    pagina(obtenidos[obtenido]),
-                    "una entrada de la plantilla aparece partida en dos",
-                )
-            )
-            omitidos_obtenidos.add(siguiente_o)
-            return
-        _comparar_par(
-            esperados[indice],
-            obtenidos[obtenido],
-            indice,
-            obtenido,
-            ne,
-            no,
-            nivel=nivel,
-            texto=texto,
-            pagina=pagina,
-            etiqueta=etiqueta,
-            emparejar=emparejar,
-            diffs=diffs,
         )
-        return
+        return 0, []
 
-    # Bloques desiguales de varios elementos: emparejar en orden y declarar
-    # los que sobran de cada lado.
-    for desplazamiento in range(min(len(indices_e), len(indices_o))):
-        indice = indices_e[desplazamiento]
-        obtenido = indices_o[desplazamiento]
-        _comparar_par(
-            esperados[indice],
-            obtenidos[obtenido],
-            indice,
-            obtenido,
-            ne,
-            no,
-            nivel=nivel,
-            texto=texto,
-            pagina=pagina,
-            etiqueta=etiqueta,
-            emparejar=emparejar,
-            diffs=diffs,
+    # Fusión: la entrada del parser contiene a la pareja y además a otra(s) de
+    # la plantilla. Se reemplaza la pareja por una sola coincidencia y se
+    # explican todas las entradas juntas (el resto no se reporta como falta).
+    pareja_de = {indice: obtenido for indice, obtenido in pares}
+    consumidos: set[int] = set()
+    fusiones = 0
+    for obtenido in range(len(no)):
+        if obtenido in consumidos:
+            continue
+        junto = no[obtenido]
+        dentro = [
+            indice
+            for indice in range(len(ne))
+            if len(ne[indice]) > 3 and _contiene(junto, ne[indice])
+        ]
+        if len(dentro) < 2:
+            continue
+        if not all(
+            indice in libres_e or pareja_de.get(indice) == obtenido
+            for indice in dentro
+        ):
+            continue
+        diffs.append(
+            _dif(
+                "fusion",
+                nivel,
+                " + ".join(esperados[indice]["texto"] for indice in dentro),
+                obtenidos[obtenido]["texto"],
+                esperados[dentro[0]]["ruta"],
+                pagina_lado(obtenidos, obtenido),
+                f"{len(dentro)} entradas de la plantilla aparecen fusionadas en una",
+            )
         )
-    for indice in indices_e[len(indices_o) :]:
+        for indice in dentro:
+            if pareja_de.get(indice) == obtenido:
+                pares.remove((indice, obtenido))
+            libres_e.discard(indice)
+        libres_o.discard(obtenido)
+        consumidos.add(obtenido)
+        fusiones += 1
+
+    for indice, obtenido in pares:
+        _comparar_par(esperados, obtenidos, indice, obtenido, ne, no, nivel, diffs)
+    parejas = [(esperados[i], obtenidos[j]) for i, j in pares]
+
+    # Partido: una entrada de la plantilla queda cubierta por dos del parser.
+    partidos = 0
+    for indice in sorted(libres_e):
+        dentro = [
+            obtenido
+            for obtenido in sorted(libres_o)
+            if len(no[obtenido]) > 3 and _contiene(ne[indice], no[obtenido])
+        ]
+        if len(dentro) != 2 or not _cubre(
+            ne[indice], [no[obtenido] for obtenido in dentro]
+        ):
+            continue
+        diffs.append(
+            _dif(
+                "partido",
+                nivel,
+                esperados[indice]["texto"],
+                " | ".join(obtenidos[obtenido]["texto"] for obtenido in dentro),
+                esperados[indice]["ruta"],
+                pagina_lado(obtenidos, dentro[0]),
+                "una entrada de la plantilla aparece partida en dos",
+            )
+        )
+        parejas.append((esperados[indice], obtenidos[dentro[0]]))
+        libres_e.discard(indice)
+        for obtenido in dentro:
+            libres_o.discard(obtenido)
+        partidos += 1
+
+    for indice in sorted(libres_e):
         diffs.append(
             _dif(
                 "falta",
                 nivel,
-                texto(esperados[indice]),
+                esperados[indice]["texto"],
                 "",
-                etiqueta(indice, esperados[indice]),
-                pagina(esperados[indice]),
+                esperados[indice]["ruta"],
+                pagina_lado(esperados, indice),
                 "no aparece en el parser",
             )
         )
-    for obtenido in indices_o[len(indices_e) :]:
+    for obtenido in sorted(libres_o):
         diffs.append(
             _dif(
                 "sobra",
                 nivel,
                 "",
-                texto(obtenidos[obtenido]),
-                etiqueta(obtenido, obtenidos[obtenido]),
-                pagina(obtenidos[obtenido]),
+                obtenidos[obtenido]["texto"],
+                obtenidos[obtenido]["ruta"],
+                pagina_lado(obtenidos, obtenido),
                 "no está en la plantilla",
             )
         )
+    return len(pares) + fusiones + partidos, parejas
 
 
 def _comparar_par(
-    esperado: Any,
-    obtenido: Any,
+    esperados: list[dict],
+    obtenidos: list[dict],
     indice: int,
-    indice_obtenido: int,
+    obtenido: int,
     ne: list[str],
     no: list[str],
-    *,
     nivel: str,
-    texto,
-    pagina,
-    etiqueta,
-    emparejar,
     diffs: list[dict],
 ) -> None:
-    canonico_e = ne[indice]
-    canonico_o = no[indice_obtenido]
-    if canonico_e != canonico_o:
-        if canonico_e and canonico_o and (
-            canonico_o.startswith(canonico_e) or canonico_e.startswith(canonico_o)
-        ):
-            detalle = "truncado" if len(canonico_o) < len(canonico_e) else "sobra cola"
+    """Reporta ``texto`` si los dos lados no son idénticos, y la categoría."""
+    if ne[indice] != no[obtenido] and _limpiar_borde(ne[indice]) != _limpiar_borde(
+        no[obtenido]
+    ):
+        truncado = (
+            ne[indice]
+            and no[obtenido]
+            and (
+                ne[indice].startswith(no[obtenido])
+                or no[obtenido].startswith(ne[indice])
+                or ne[indice].endswith(no[obtenido])
+                or no[obtenido].endswith(ne[indice])
+            )
+        )
+        if truncado:
+            detalle = "truncado" if len(no[obtenido]) < len(ne[indice]) else "sobra cola"
         else:
             detalle = ""
         diffs.append(
             _dif(
                 "texto",
                 nivel,
-                texto(esperado),
-                texto(obtenido),
-                etiqueta(indice, esperado),
-                pagina(obtenido),
+                esperados[indice]["texto"],
+                obtenidos[obtenido]["texto"],
+                esperados[indice]["ruta"],
+                obtenidos[obtenido].get("pagina", 0),
                 detalle,
             )
         )
-    emparejar(esperado, obtenido, etiqueta(indice, esperado))
+    if nivel != "cita":
+        return
+    categoria_e = normalizar(esperados[indice].get("categoria", ""))
+    categoria_o = normalizar(obtenidos[obtenido].get("categoria", ""))
+    if categoria_e != categoria_o:
+        diffs.append(
+            _dif(
+                "texto",
+                "cita",
+                esperados[indice]["texto"],
+                obtenidos[obtenido]["texto"],
+                esperados[indice]["ruta"],
+                obtenidos[obtenido].get("pagina", 0),
+                f"categoría esperada {categoria_e or '(vacía)'}, "
+                f"obtenida {categoria_o or '(vacía)'}",
+            )
+        )
 
 
-def _indice_citas(parsed: dict) -> dict[str, Any]:
-    """Citas del parser agrupadas por contenedor (unidad/punto/subpunto/general)."""
-    indice: dict[str, Any] = {
-        "general": [],
-        "unidad": defaultdict(list),
-        "punto": defaultdict(list),
-        "subpunto": defaultdict(list),
-    }
-    for cita in parsed.get("citas") or []:
-        if not isinstance(cita, dict):
+# ---------------------------------------------------------------------------
+# Jerarquía (segunda pasada, informativa)
+# ---------------------------------------------------------------------------
+
+
+def _padre_canonico(titulo: str) -> str:
+    """Título de padre comparable: sin acentos ni rótulo de nivel."""
+    return _ROTULO_PADRE.sub("", normalizar(titulo)).strip()
+
+
+def _comparar_jerarquia(
+    parejas: list[tuple[dict, dict]], *, nivel: str, diffs: list[dict]
+) -> None:
+    """Avisa cuando el mismo título cuelga de padres con distinto título.
+
+    No genera faltas ni sobras: el nodo ya se emparejó por texto. Solo deja
+    visible que la jerarquía del parser ubica ese título en otro lugar.
+    """
+    for esperado, obtenido in parejas:
+        padre_e = esperado.get("padre_titulo") or ""
+        padre_o = obtenido.get("padre_titulo") or ""
+        if not padre_e or not padre_o:
             continue
-        item = {
-            "texto": _texto_cita(cita),
-            "categoria": cita.get("categoria") or "",
-            "pagina": _pagina(cita),
-        }
-        nodo = cita.get("alcance_nodo")
-        if not isinstance(nodo, dict):
-            nodo = {}
-        tipo = nodo.get("tipo") or cita.get("alcance") or ""
-        codigo = nodo.get("codigo")
-        if codigo is None:
-            codigo = cita.get("punto") if tipo == "punto" else None
-        if codigo is None and tipo == "unidad":
-            codigo = cita.get("unidad")
-        if tipo in ("punto", "subpunto", "unidad") and codigo is not None:
-            indice[tipo][str(codigo)].append(item)
-        else:
-            indice["general"].append(item)
-    return indice
-
-
-def _citas_de(obtenido: Any, indice: dict[str, Any], tipo: str) -> list[dict]:
-    """Citas inline del contenedor más las que el parser colgó por alcance."""
-    inline = []
-    if isinstance(obtenido, dict):
-        for cita in obtenido.get("citas") or []:
-            if isinstance(cita, dict):
-                inline.append(
-                    {
-                        "texto": _texto_cita(cita),
-                        "categoria": cita.get("categoria") or "",
-                        "pagina": _pagina(cita),
-                    }
-                )
-    externas: list[dict] = []
-    if isinstance(obtenido, dict):
-        if tipo == "unidad":
-            clave = obtenido.get("numero")
-            if clave is not None:
-                externas = list(indice["unidad"].get(str(clave)) or [])
-        elif tipo == "punto":
-            clave = obtenido.get("codigo")
-            if clave is not None:
-                externas = list(indice["punto"].get(str(clave)) or [])
-        elif tipo == "subpunto":
-            clave = obtenido.get("codigo")
-            if clave is not None:
-                externas = list(indice["subpunto"].get(str(clave)) or [])
-    vistos = set()
-    unidas: list[dict] = []
-    for cita in [*inline, *externas]:
-        firma = (normalizar(cita.get("texto")), normalizar(cita.get("categoria")))
-        if firma in vistos:
+        if _padre_canonico(padre_e) == _padre_canonico(padre_o):
             continue
-        vistos.add(firma)
-        unidas.append(cita)
-    return unidas
+        diffs.append(
+            _dif(
+                "jerarquia_distinta",
+                nivel,
+                padre_e,
+                padre_o,
+                esperado["ruta"],
+                0,
+                "el mismo título cuelga de otro padre",
+            )
+        )
+
+
+# ---------------------------------------------------------------------------
+# Referencias ``pertenece_a`` y metadatos
+# ---------------------------------------------------------------------------
 
 
 def _referencias(cita: Any) -> list[str]:
@@ -1081,16 +1271,6 @@ def _referencias(cita: Any) -> list[str]:
         if referencia and referencia not in refs:
             refs.append(referencia)
     return refs
-
-
-def _firma_cita(cita: Any) -> tuple[str, str]:
-    """Firma (texto, categoría) normalizada de una cita."""
-    if not isinstance(cita, dict):
-        return ("", "")
-    return (
-        normalizar(_texto_cita(cita)),
-        normalizar(cita.get("categoria") or ""),
-    )
 
 
 def _ids_nodos(plantilla: dict) -> set[str]:
@@ -1176,164 +1356,6 @@ def _revisar_referencias(plantilla: dict, ids: set[str], diffs: list[dict]) -> N
     revisar(plantilla.get("citas_generales") or [], "general")
 
 
-def _comparar_citas(
-    esperadas: list[Any],
-    obtenidas: list[Any],
-    contexto: str,
-    diffs: list[dict],
-    *,
-    referenciadas: set[tuple[str, str]] | None = None,
-    presentes: set[tuple[str, str]] | None = None,
-    vistas: set[tuple[str, str]] | None = None,
-) -> None:
-    """Compara citas de un contenedor.
-
-    Una cita con ``pertenece_a`` puede estar declarada una sola vez y valer
-    para varios nodos: si el parser la trae en cualquiera de ellos cuenta como
-    presente. ``vistas`` evita comparar dos veces la misma cita cuando la
-    plantilla la repite, y ``referenciadas`` evita reportarla como sobrante en
-    otro nodo del que también forma parte.
-    """
-    if not esperadas:
-        return
-    referenciadas = referenciadas or set()
-    presentes = presentes or set()
-    vistas = vistas if vistas is not None else set()
-    filtradas: list[Any] = []
-    for cita in esperadas:
-        if isinstance(cita, dict) and _referencias(cita):
-            firma = _firma_cita(cita)
-            if firma in presentes:
-                continue
-            if firma in vistas:
-                continue
-            vistas.add(firma)
-        filtradas.append(cita)
-    if not filtradas:
-        return
-    if referenciadas:
-        obtenidas = [
-            cita
-            for cita in obtenidas
-            if not (isinstance(cita, dict) and _firma_cita(cita) in referenciadas)
-        ]
-
-    def emparejar(esperada, obtenida, etiqueta):
-        categoria_e = normalizar(esperada.get("categoria") if isinstance(esperada, dict) else "")
-        categoria_o = normalizar(obtenida.get("categoria") if isinstance(obtenida, dict) else "")
-        if categoria_e != categoria_o:
-            diffs.append(
-                _dif(
-                    "texto",
-                    "cita",
-                    _texto_cita(esperada),
-                    _texto_cita(obtenida),
-                    etiqueta,
-                    _pagina(obtenida),
-                    f"categoría esperada {categoria_e or '(vacía)'}, "
-                    f"obtenida {categoria_o or '(vacía)'}",
-                )
-            )
-
-    _comparar_lista(
-        filtradas,
-        obtenidas,
-        nivel="cita",
-        texto=_texto_cita,
-        pagina=_pagina,
-        etiqueta=_etiqueta_hija("cita ", contexto),
-        emparejar=emparejar,
-        diffs=diffs,
-    )
-
-
-def _hijos_de(nodo: Any) -> list[Any]:
-    """Hijos de un nodo, sea de la plantilla (``hijos``) o del parser.
-
-    El parser anida en ``puntos`` (unidad) y ``subpuntos`` (punto); la
-    plantilla usa ``hijos`` a cualquier profundidad. Se respeta el orden de
-    preferencia para no mezclar niveles.
-    """
-    if not isinstance(nodo, dict):
-        return []
-    for clave in ("hijos", "puntos", "subpuntos"):
-        valor = nodo.get(clave)
-        if isinstance(valor, list):
-            return valor
-    return []
-
-
-def _citas_nodo(obtenido: Any, indice_citas: dict[str, Any], profundidad: int) -> list[dict]:
-    """Citas del nodo del parser según el nivel: 1 unidad, 2 punto, 3 subpunto."""
-    if profundidad <= len(_NIVELES_NOMBRADOS):
-        tipo = _NIVELES_NOMBRADOS[profundidad - 1]
-    else:
-        tipo = ""
-    return _citas_de(obtenido, indice_citas, tipo)
-
-
-def _comparar_nodos(
-    esperados: list[Any],
-    obtenidos: list[Any],
-    *,
-    profundidad: int,
-    contexto: str,
-    indice_citas: dict[str, Any],
-    diffs: list[dict],
-    referenciadas: set[tuple[str, str]] | None = None,
-    presentes: set[tuple[str, str]] | None = None,
-    vistas: set[tuple[str, str]] | None = None,
-) -> None:
-    """Compara un nivel del árbol y baja a los hijos de cada par alineado.
-
-    Funciona igual con 1, 3 o N niveles: la plantilla aporta ``hijos`` y el
-    parser ``puntos``/``subpuntos``. Cada desvío lleva ``contexto`` con la
-    cadena de abreviaturas (``B1 · U2 · P3``).
-    """
-    nivel = _nivel_por_profundidad(profundidad)
-
-    def etiqueta(indice: int, item: Any) -> str:
-        tipo = item.get("tipo") if isinstance(item, dict) else ""
-        letra = _abreviatura(tipo, profundidad)
-        actual = f"{letra}{indice + 1}"
-        return f"{contexto} · {actual}" if contexto else actual
-
-    def emparejar(esperado: Any, obtenido: Any, ctx: str) -> None:
-        esperado = esperado if isinstance(esperado, dict) else {}
-        obtenido = obtenido if isinstance(obtenido, dict) else {}
-        _comparar_citas(
-            esperado.get("citas") or [],
-            _citas_nodo(obtenido, indice_citas, profundidad),
-            ctx,
-            diffs,
-            referenciadas=referenciadas,
-            presentes=presentes,
-            vistas=vistas,
-        )
-        _comparar_nodos(
-            esperado.get("hijos") or [],
-            _hijos_de(obtenido),
-            profundidad=profundidad + 1,
-            contexto=ctx,
-            indice_citas=indice_citas,
-            diffs=diffs,
-            referenciadas=referenciadas,
-            presentes=presentes,
-            vistas=vistas,
-        )
-
-    _comparar_lista(
-        esperados,
-        obtenidos,
-        nivel=nivel,
-        texto=_titulo,
-        pagina=_pagina,
-        etiqueta=etiqueta,
-        emparejar=emparejar,
-        diffs=diffs,
-    )
-
-
 def _plano(valor: Any) -> str:
     """Aplana un valor del parser (lista de equipo, número) a texto comparable."""
     if valor is None:
@@ -1392,59 +1414,181 @@ def _comparar_metadatos(v: dict, parsed: dict, diffs: list[dict]) -> None:
         )
 
 
-def comparar(v: dict, parsed: dict) -> list[dict]:
+# ---------------------------------------------------------------------------
+# Comparación completa
+# ---------------------------------------------------------------------------
+
+
+def _agrupar(
+    plantilla: dict, parsed: dict
+) -> tuple[dict[str, list[dict]], dict[str, list[dict]]]:
+    """Registros por tipo efectivo a cada lado, en orden de aparición."""
+    nodos_e, citas_e = _plano_plantilla(plantilla)
+    nodos_o, citas_o = _plano_parser(parsed)
+    esperados: dict[str, list[dict]] = {}
+    obtenidos: dict[str, list[dict]] = {}
+    for registro in nodos_e:
+        esperados.setdefault(registro["tipo"], []).append(registro)
+    for registro in nodos_o:
+        obtenidos.setdefault(registro["tipo"], []).append(registro)
+    if citas_e:
+        esperados["cita"] = citas_e
+        obtenidos["cita"] = citas_o
+    return esperados, obtenidos
+
+
+def _filtrar_citas(
+    esperados: list[dict],
+    obtenidos: list[dict],
+    plantilla: dict,
+    parsed: dict,
+) -> tuple[list[dict], list[dict]]:
+    """Aplica ``pertenece_a``: no duplica ni reporta de más una cita referida."""
+    referenciadas = {
+        _firma_cita(cita) for cita in _todas_las_citas(plantilla) if _referencias(cita)
+    }
+    presentes: set[tuple[str, str]] = set()
+    _firmas_citas(parsed, presentes)
+    vistas: dict[tuple[str, str], str] = {}
+    filtradas: list[dict] = []
+    for registro in esperados:
+        referencias = tuple(_referencias(registro.get("origen")))
+        if referencias:
+            firma = _firma_cita(registro.get("origen") or {})
+            if firma in presentes:
+                continue
+            # La misma cita declarada en dos nodos distintos se compara una
+            # sola vez; repetida dentro del mismo nodo es del documento.
+            if vistas.get((firma, referencias)) not in (None, registro["padre"]):
+                continue
+            vistas.setdefault((firma, referencias), registro["padre"])
+        filtradas.append(registro)
+    if referenciadas:
+        obtenidos = [
+            registro
+            for registro in obtenidos
+            if _firma_cita(registro.get("origen") or {}) not in referenciadas
+        ]
+    return filtradas, obtenidos
+
+
+def comparar_detallado(v: dict, parsed: dict) -> dict[str, Any]:
+    """Compara la plantilla con el parser en dos pasadas y devuelve el detalle.
+
+    Primera pasada **plana por tipo efectivo**: todos los nodos ``unidad`` de
+    la plantilla contra todas las unidades del parser, todos los ``punto``
+    contra todos los puntos, etc., y todas las citas contra todas las citas.
+    Así un nivel que el parser no modela (un bloque que envuelve unidades) no
+    corre todo un escalón ni inventa faltas: sus hijos se comparan por su
+    propio tipo y el envoltorio se informa una sola vez como
+    ``nivel_no_modelado``.
+
+    Segunda pasada **de jerarquía**, informativa: para cada pareja ya
+    emparejada se compara el título del padre y se avisa ``jerarquia_distinta``
+    si el mismo título cuelga de otro padre. Esos avisos no suman faltas ni
+    sobras.
+
+    Devuelve ``diferencias`` (la lista plana de siempre), ``tabla`` (una fila
+    por tipo con plantilla/parser/coinciden/faltan/sobran) y ``coincidencias``.
+    Una fusión o un partido cuentan como **una** coincidencia; por eso
+    ``faltan = plantilla - coinciden`` incluye las entradas que la fusión
+    absorbió (no son faltas: están explicadas por el desvío ``fusion``).
+    """
+    diffs: list[dict] = []
+    if not isinstance(v, dict):
+        return {
+            "diferencias": diffs,
+            "tabla": [],
+            "coincidencias": {},
+            "resumen": resumen(diffs),
+        }
+    plantilla = _canonico(v)
+    parsed = parsed if isinstance(parsed, dict) else {}
+    _comparar_metadatos(plantilla, parsed, diffs)
+
+    esperados, obtenidos = _agrupar(plantilla, parsed)
+    if "cita" in esperados:
+        esperados["cita"], obtenidos["cita"] = _filtrar_citas(
+            esperados["cita"], obtenidos.get("cita", []), plantilla, parsed
+        )
+
+    tabla: list[dict[str, Any]] = []
+    coincidencias: dict[str, int] = {}
+    for tipo, registros in esperados.items():
+        lado_obtenido = obtenidos.get(tipo, [])
+        if tipo not in _NIVELES_PARSER and tipo != "cita" and not lado_obtenido:
+            diffs.append(
+                _dif(
+                    "nivel_no_modelado",
+                    tipo,
+                    f"{tipo} ({len(registros)})",
+                    "",
+                    registros[0]["ruta"],
+                    0,
+                    "el parser no modela este nivel; sus hijos se comparan por tipo",
+                )
+            )
+            tabla.append(
+                {
+                    "tipo": tipo,
+                    "plantilla": len(registros),
+                    "parser": 0,
+                    "coinciden": 0,
+                    "faltan": 0,
+                    "sobran": 0,
+                    "modelado": False,
+                }
+            )
+            continue
+        coinciden, parejas = _comparar_grupo(
+            registros, lado_obtenido, nivel=tipo, diffs=diffs
+        )
+        coincidencias[tipo] = coinciden
+        _comparar_jerarquia(parejas, nivel=tipo, diffs=diffs)
+        tabla.append(
+            {
+                "tipo": tipo,
+                "plantilla": len(registros),
+                "parser": len(lado_obtenido),
+                "coinciden": coinciden,
+                "faltan": len(registros) - coinciden,
+                "sobran": len(lado_obtenido) - coinciden,
+                "modelado": True,
+            }
+        )
+
+    _revisar_referencias(plantilla, _ids_nodos(plantilla), diffs)
+    totales = resumen(diffs, coincidencias=coincidencias, tabla=tabla)
+    return {
+        "diferencias": diffs,
+        "tabla": tabla,
+        "coincidencias": coincidencias,
+        "resumen": totales,
+    }
+
+
+def comparar(v: dict, parsed: dict, *, informativos: bool = False) -> list[dict]:
     """Diferencias entre la plantilla humana ``v`` y un ``parsed.json``.
 
-    Recorre la plantilla completa (``nodos`` → ``hijos`` → citas, en cualquier
-    profundidad) y alinea contra el parser por texto normalizado. Solo se
-    compara lo que la plantilla declara: una lista o un campo vacío no genera
-    diferencias. ``observaciones`` no es estructura y nunca produce un desvío
-    (ver :func:`comparar_observaciones`).
+    Corre las dos pasadas de :func:`comparar_detallado` (plana por tipo
+    efectivo y jerarquía informativa) y devuelve la lista plana de
+    diferencias. Recorre toda la plantilla (``nodos`` → ``hijos`` → citas, en
+    cualquier profundidad) y alinea contra el parser por texto normalizado.
+    Solo se compara lo que la plantilla declara: una lista o un campo vacío no
+    genera diferencias. ``observaciones`` no es estructura y nunca produce un
+    desvío (ver :func:`comparar_observaciones`).
 
     ``parsed`` se acepta en la forma del motor: ``unidades`` con ``puntos`` y
     ``subpuntos``, más ``citas`` de nivel superior con ``alcance_nodo`` (o
     citas inline si el parser las incrusta). No modifica ninguna de las dos
     entradas.
     """
-    diffs: list[dict] = []
-    if not isinstance(v, dict):
-        return diffs
-    plantilla = _canonico(v)
-    parsed = parsed if isinstance(parsed, dict) else {}
-    _comparar_metadatos(plantilla, parsed, diffs)
-    indice_citas = _indice_citas(parsed)
-    # Citas con varias pertenencias: cuentan como presentes si el parser las
-    # trae en cualquiera de sus nodos y no se comparan dos veces.
-    referenciadas = {
-        _firma_cita(cita)
-        for cita in _todas_las_citas(plantilla)
-        if _referencias(cita)
-    }
-    presentes: set[tuple[str, str]] = set()
-    _firmas_citas(parsed, presentes)
-    vistas: set[tuple[str, str]] = set()
-    _comparar_nodos(
-        plantilla.get("nodos") or [],
-        parsed.get("unidades") or [],
-        profundidad=1,
-        contexto="",
-        indice_citas=indice_citas,
-        diffs=diffs,
-        referenciadas=referenciadas,
-        presentes=presentes,
-        vistas=vistas,
-    )
-    _comparar_citas(
-        plantilla.get("citas_generales") or [],
-        indice_citas["general"],
-        "general",
-        diffs,
-        referenciadas=referenciadas,
-        presentes=presentes,
-        vistas=vistas,
-    )
-    _revisar_referencias(plantilla, _ids_nodos(plantilla), diffs)
-    return diffs
+    detalle = comparar_detallado(v, parsed)["diferencias"]
+    if informativos:
+        return detalle
+    # Las notas de jerarquía/nivel no modelado son informativas: no cuentan
+    # como diferencia mientras el parser no modele esa capa.
+    return [d for d in detalle if d.get("tipo") not in TIPOS_INFORMATIVOS]
 
 
 def comparar_observaciones(v: dict, parsed: dict) -> str:
@@ -1468,19 +1612,43 @@ def comparar_observaciones(v: dict, parsed: dict) -> str:
     return f"observaciones de la plantilla (no comparadas como estructura): {recorte}"
 
 
-def resumen(difs: list[dict]) -> dict[str, Any]:
+def resumen(
+    difs: list[dict],
+    *,
+    coincidencias: dict[str, int] | None = None,
+    tabla: list[dict] | None = None,
+) -> dict[str, Any]:
     """Totales por tipo y por nivel, con las claves estándar siempre presentes.
 
     Los ``tipo`` libres de la plantilla se suman a ``por_nivel`` aunque no
     estén en :data:`NIVELES`: el resumen no impone un vocabulario cerrado.
+    ``coincidencias`` viene de :func:`comparar_detallado` y se informa aparte:
+    el resumen distingue lo que coincidió (por tipo) de lo que no.
     """
     por_tipo = dict.fromkeys(TIPOS_DIF, 0)
     por_nivel = dict.fromkeys(NIVELES, 0)
+    informativas = dict.fromkeys(TIPOS_INFORMATIVOS, 0)
     for dif in difs:
         tipo = dif.get("tipo")
         nivel = dif.get("nivel")
         if tipo in por_tipo:
             por_tipo[tipo] += 1
+        if tipo in informativas:
+            informativas[tipo] += 1
         if isinstance(nivel, str) and nivel:
             por_nivel[nivel] = por_nivel.get(nivel, 0) + 1
-    return {"total": len(difs), "por_tipo": por_tipo, "por_nivel": por_nivel}
+    resultado = {
+        "total": len(difs),
+        "por_tipo": por_tipo,
+        "por_nivel": por_nivel,
+        "informativas": informativas,
+        "diferencias": {
+            tipo: cuenta
+            for tipo, cuenta in por_tipo.items()
+            if cuenta and tipo not in TIPOS_INFORMATIVOS
+        },
+        "coincidencias": dict(coincidencias or {}),
+    }
+    if tabla is not None:
+        resultado["tabla"] = tabla
+    return resultado

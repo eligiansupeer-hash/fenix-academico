@@ -13,6 +13,7 @@ from fenix_engine.verdad import (
     ESQUEMA_VERSION,
     cargar,
     comparar,
+    comparar_detallado,
     comparar_observaciones,
     guardar,
     normalizar,
@@ -411,33 +412,37 @@ def test_comparar_en_niveles_profundos_usa_contexto_por_tipo():
                         _nodo(
                             "punto",
                             "Punto 1",
-                            hijos=[_nodo("punto", "Sub 1", hijos=[_nodo("inciso", "Literal a")])],
+                            hijos=[
+                                _nodo(
+                                    "subpunto",
+                                    "Sub 1",
+                                    hijos=[_nodo("inciso", "Literal a")],
+                                )
+                            ],
                         )
                     ],
                 )
             ],
         )
     ]
-    # Copia exacta con cuatro niveles anidados en el parser (puntos/subpuntos).
+    # El parser no modela el bloque: la unidad, el punto y el subpunto se
+    # comparan por su tipo. El «inciso» libre se compara como nodo genérico.
     parsed = {
         "metadatos": {},
         "citas": [],
         "unidades": [
             {
                 "numero": 1,
-                "titulo": "Bloque I",
+                "titulo": "Unidad 1",
                 "puntos": [
                     {
                         "codigo": "1.1",
-                        "titulo": "Unidad 1",
+                        "titulo": "Punto 1",
                         "subpuntos": [
                             {
                                 "codigo": "1.1.1",
-                                "titulo": "Punto 1",
-                                "subpuntos": [
-                                    {"codigo": "1.1.1.1", "titulo": "Sub 1",
-                                     "subpuntos": [{"titulo": "Literal a"}]}
-                                ],
+                                "titulo": "Sub 1",
+                                "subpuntos": [{"codigo": "1.1.1.1", "titulo": "Literal z"}],
                             }
                         ],
                     }
@@ -445,16 +450,22 @@ def test_comparar_en_niveles_profundos_usa_contexto_por_tipo():
             }
         ],
     }
-    assert comparar(plantilla, parsed) == []
-
-    parsed["unidades"][0]["puntos"][0]["subpuntos"][0]["subpuntos"][0]["subpuntos"][
-        0
-    ]["titulo"] = "Literal z"
     diffs = comparar(plantilla, parsed)
-    assert len(diffs) == 1
-    assert diffs[0]["tipo"] == "texto"
-    assert diffs[0]["nivel"] == "nodo"
-    assert diffs[0]["contexto"] == "B1 · U1 · P1 · P1 · N1"
+    textos = [dif for dif in diffs if dif["tipo"] == "texto"]
+    assert len(textos) == 1
+    assert textos[0]["nivel"] == "nodo"
+    assert textos[0]["contexto"] == "B1 · U1 · P1 · S1 · N1"
+    assert textos[0]["esperado"] == "Literal a"
+    assert textos[0]["obtenido"] == "Literal z"
+    # El bloque se informa una sola vez y no genera faltas.
+    bloques = [dif for dif in diffs if dif["tipo"] == "nivel_no_modelado"]
+    assert len(bloques) == 1
+    assert bloques[0]["nivel"] == "bloque temático"
+    assert [dif for dif in diffs if dif["tipo"] in ("falta", "sobra")] == []
+
+    parsed["unidades"][0]["puntos"][0]["subpuntos"][0]["subpuntos"][0]["titulo"] = "Literal a"
+    diffs = comparar(plantilla, parsed)
+    assert [dif for dif in diffs if dif["tipo"] != "nivel_no_modelado"] == []
 
 
 def test_comparar_fusion_de_dos_citas_en_una():
@@ -483,8 +494,14 @@ def test_comparar_fusion_de_dos_citas_en_una():
 def test_comparar_partido_de_un_punto_en_dos():
     plantilla = _verdad()
     plantilla["nodos"] = [
-        _nodo("unidad", "Unidad I", hijos=[_nodo("punto", "Derecho de familia y sucesiones")])
+        _nodo(
+            "unidad",
+            "Unidad I",
+            hijos=[_nodo("punto", "El derecho de familia y las sucesiones")],
+        )
     ]
+    # Dos fragmentos que juntos cubren el punto: ninguno es una truncación
+    # aceptable por sí solo, así que se informa «partido» y no falta/sobra.
     parsed = {
         "unidades": [
             {
@@ -492,7 +509,7 @@ def test_comparar_partido_de_un_punto_en_dos():
                 "titulo": "Unidad I",
                 "puntos": [
                     {"codigo": "1.1", "titulo": "Derecho de familia"},
-                    {"codigo": "1.2", "titulo": "Sucesiones"},
+                    {"codigo": "1.2", "titulo": "Las sucesiones"},
                 ],
             }
         ],
@@ -977,3 +994,277 @@ def test_cita_con_referencia_inexistente_se_reporta():
     assert diffs[0]["esperado"] == "Obra del programa"
     assert "n99" in diffs[0]["detalle"]
     assert resumen(diffs)["por_tipo"]["referencia_inexistente"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Dos pasadas: tabla por tipo y jerarquía informativa
+# ---------------------------------------------------------------------------
+
+
+def _fila(tabla: list[dict], tipo: str) -> dict:
+    return next(fila for fila in tabla if fila["tipo"] == tipo)
+
+
+def test_bloque_que_envuelve_unidades_no_marca_faltas():
+    plantilla = _verdad()
+    plantilla["nodos"] = [
+        _nodo(
+            "bloque temático",
+            "Bloque I",
+            hijos=[_nodo("unidad", "Unidad I"), _nodo("unidad", "Unidad II")],
+        )
+    ]
+    parsed = {
+        "metadatos": {},
+        "citas": [],
+        "unidades": [
+            {"numero": 1, "titulo": "Unidad I", "puntos": []},
+            {"numero": 2, "titulo": "Unidad II", "puntos": []},
+        ],
+    }
+    detalle = comparar_detallado(plantilla, parsed)
+    fila = _fila(detalle["tabla"], "unidad")
+    assert (fila["plantilla"], fila["parser"]) == (2, 2)
+    assert (fila["coinciden"], fila["faltan"], fila["sobran"]) == (2, 0, 0)
+    assert detalle["coincidencias"]["unidad"] == 2
+
+    bloque = _fila(detalle["tabla"], "bloque temático")
+    assert bloque["modelado"] is False
+    assert bloque["faltan"] == 0
+    assert not [
+        dif
+        for dif in detalle["diferencias"]
+        if dif["tipo"] == "falta" and dif["nivel"] == "unidad"
+    ]
+    assert len(
+        [dif for dif in detalle["diferencias"] if dif["tipo"] == "nivel_no_modelado"]
+    ) == 1
+
+
+def test_unidad_que_contiene_bloques_compara_sus_hijos_por_tipo():
+    plantilla = _verdad()
+    plantilla["nodos"] = [
+        _nodo(
+            "unidad",
+            "Unidad I",
+            hijos=[
+                _nodo(
+                    "bloque temático",
+                    "Bloque A",
+                    hijos=[_nodo("punto", "Punto 1")],
+                )
+            ],
+        )
+    ]
+    parsed = {
+        "metadatos": {},
+        "citas": [],
+        "unidades": [
+            {
+                "numero": 1,
+                "titulo": "Unidad I",
+                "puntos": [{"codigo": "1.1", "titulo": "Punto 1"}],
+            }
+        ],
+    }
+    detalle = comparar_detallado(plantilla, parsed)
+    for tipo, total in (("unidad", 1), ("punto", 1)):
+        fila = _fila(detalle["tabla"], tipo)
+        assert (fila["plantilla"], fila["coinciden"], fila["faltan"]) == (total, total, 0)
+    assert _fila(detalle["tabla"], "bloque temático")["modelado"] is False
+    assert [dif for dif in detalle["diferencias"] if dif["tipo"] in ("falta", "sobra")] == []
+
+
+def test_objetivos_del_parser_sobran_como_puntos():
+    plantilla = _verdad()
+    plantilla["nodos"] = [
+        _nodo(
+            "unidad",
+            "Unidad I",
+            hijos=[_nodo("punto", "Tema A"), _nodo("punto", "Tema B")],
+        )
+    ]
+    parsed = {
+        "metadatos": {},
+        "citas": [],
+        "unidades": [
+            {
+                "numero": 1,
+                "titulo": "Unidad I",
+                "puntos": [
+                    {"codigo": "1.1", "titulo": "Objetivo 1"},
+                    {"codigo": "1.2", "titulo": "Objetivo 2"},
+                    {"codigo": "1.3", "titulo": "Objetivo 3"},
+                    {"codigo": "1.4", "titulo": "Tema A"},
+                    {"codigo": "1.5", "titulo": "Tema B"},
+                ],
+            }
+        ],
+    }
+    detalle = comparar_detallado(plantilla, parsed)
+    fila = _fila(detalle["tabla"], "punto")
+    assert (fila["plantilla"], fila["parser"]) == (2, 5)
+    assert (fila["coinciden"], fila["faltan"], fila["sobran"]) == (2, 0, 3)
+    sobras = [dif for dif in detalle["diferencias"] if dif["tipo"] == "sobra"]
+    assert {dif["obtenido"] for dif in sobras} == {"Objetivo 1", "Objetivo 2", "Objetivo 3"}
+
+
+def test_empate_de_similitud_desempata_por_orden():
+    plantilla = _verdad()
+    plantilla["nodos"] = [_nodo("unidad", "abcdefghij klm")]
+    parsed = {
+        "metadatos": {},
+        "citas": [],
+        "unidades": [
+            {"numero": 1, "titulo": "abcdefghij kln", "puntos": []},
+            {"numero": 2, "titulo": "abcdefghij klo", "puntos": []},
+        ],
+    }
+    detalle = comparar_detallado(plantilla, parsed)
+    assert detalle["coincidencias"]["unidad"] == 1
+    sobras = [dif for dif in detalle["diferencias"] if dif["tipo"] == "sobra"]
+    assert [dif["obtenido"] for dif in sobras] == ["abcdefghij klo"]
+
+
+def test_tabla_cuenta_la_fusion_como_una_coincidencia():
+    plantilla = _verdad()
+    plantilla["citas_generales"] = [
+        _cita("Derecho civil", "general"),
+        _cita("Parte general", "general"),
+    ]
+    parsed = {
+        "metadatos": {},
+        "unidades": [],
+        "citas": [
+            {
+                "cruda": "Derecho civil. Parte general",
+                "categoria": "general",
+                "alcance_nodo": {"tipo": "general", "codigo": None},
+            }
+        ],
+    }
+    detalle = comparar_detallado(plantilla, parsed)
+    fila = _fila(detalle["tabla"], "cita")
+    assert (fila["plantilla"], fila["parser"]) == (2, 1)
+    assert (fila["coinciden"], fila["faltan"], fila["sobran"]) == (1, 1, 0)
+    assert [dif["tipo"] for dif in detalle["diferencias"]] == ["fusion"]
+
+
+def test_resumen_distingue_coincidencias_de_diferencias():
+    plantilla = _verdad()
+    plantilla["nodos"] = [
+        _nodo(
+            "bloque temático",
+            "Bloque I",
+            hijos=[_nodo("unidad", "Unidad I", hijos=[_nodo("punto", "Tema A")])],
+        )
+    ]
+    parsed = {
+        "metadatos": {},
+        "citas": [],
+        "unidades": [
+            {
+                "numero": 1,
+                "titulo": "Unidad I",
+                "puntos": [{"codigo": "1.1", "titulo": "Tema A"}],
+            }
+        ],
+    }
+    detalle = comparar_detallado(plantilla, parsed)
+    totales = detalle["resumen"]
+    assert totales["coincidencias"] == {"unidad": 1, "punto": 1}
+    assert totales["diferencias"] == {"nivel_no_modelado": 1}
+    assert totales["informativas"]["jerarquia_distinta"] == 0
+
+
+FILOSOFIA = (
+    Path.home()
+    / ".fenix-academico"
+    / "proyectos"
+    / "01-filosofia-social-2026-programa"
+)
+
+
+@pytest.mark.skipif(
+    not (FILOSOFIA / "verdad" / "verdad.json").is_file()
+    or not (FILOSOFIA / "work" / "parsed.json").is_file(),
+    reason="sin el caso Filosofía en esta máquina",
+)
+def test_caso_real_filosofia_por_tipo_y_sin_falsas_faltas():
+    plantilla = cargar(FILOSOFIA / "verdad" / "verdad.json")
+    parsed = json.loads((FILOSOFIA / "work" / "parsed.json").read_text(encoding="utf-8"))
+    detalle = comparar_detallado(plantilla, parsed)
+    filas = {fila["tipo"]: fila for fila in detalle["tabla"]}
+
+    assert (filas["unidad"]["plantilla"], filas["unidad"]["parser"]) == (4, 4)
+    assert (filas["unidad"]["coinciden"], filas["unidad"]["faltan"]) == (3, 1)
+    assert (filas["punto"]["plantilla"], filas["punto"]["parser"]) == (16, 26)
+    assert (filas["punto"]["coinciden"], filas["punto"]["faltan"]) == (15, 1)
+    assert filas["punto"]["sobran"] == 11
+    assert (filas["cita"]["plantilla"], filas["cita"]["parser"]) == (48, 38)
+    assert (filas["cita"]["coinciden"], filas["cita"]["faltan"]) == (35, 13)
+    assert filas["cita"]["sobran"] == 3
+
+    # El bloque no modelado se informa una sola vez y no produce faltas.
+    assert filas["bloque temático"]["modelado"] is False
+    assert filas["bloque temático"]["plantilla"] == 2
+    assert len(
+        [dif for dif in detalle["diferencias"] if dif["tipo"] == "nivel_no_modelado"]
+    ) == 1
+    assert not [
+        dif
+        for dif in detalle["diferencias"]
+        if dif["tipo"] == "falta" and dif["nivel"] in ("bloque temático",)
+    ]
+    assert detalle["resumen"]["coincidencias"] == {
+        "unidad": 3,
+        "punto": 15,
+        "cita": 35,
+    }
+
+
+def test_cli_comparar_imprime_primero_la_tabla_por_tipo(tmp_path: Path):
+    home = tmp_path / "home"
+    trabajo = home / "proyectos" / "demo" / "work"
+    trabajo.mkdir(parents=True)
+    (trabajo / "parsed.json").write_text(
+        json.dumps(
+            {
+                "metadatos": {},
+                "citas": [],
+                "unidades": [
+                    {
+                        "numero": 1,
+                        "titulo": "Unidad I",
+                        "puntos": [{"codigo": "1.1", "titulo": "Tema A"}],
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    plantilla = _verdad()
+    plantilla["nodos"] = [
+        _nodo(
+            "bloque temático",
+            "Bloque I",
+            hijos=[_nodo("unidad", "Unidad I", hijos=[_nodo("punto", "Tema A")])],
+        )
+    ]
+    guardar(plantilla, home / "proyectos" / "demo" / "verdad" / "verdad.json")
+
+    proceso = _ejecutar_cli(home, "comparar", "demo")
+    assert proceso.returncode == 1, proceso.stderr
+    salida = proceso.stdout
+    assert salida.index("por tipo:") < salida.index("TIPO  ")
+    for columna in ("PLANTILLA", "PARSER", "COINCIDEN", "FALTAN", "SOBRAN"):
+        assert columna in salida
+    assert "bloque temático *" in salida
+    assert "nivel que el parser no modela" in salida
+    assert "nivel_no_modelado" in salida
+
+    proceso = _ejecutar_cli(home, "comparar", "demo", "--json")
+    datos = json.loads(proceso.stdout)
+    assert datos["tabla"][1]["tipo"] == "unidad"
+    assert datos["coincidencias"] == {"unidad": 1, "punto": 1}

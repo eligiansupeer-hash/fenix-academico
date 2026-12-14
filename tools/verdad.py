@@ -31,10 +31,9 @@ sys.path.insert(0, str(REPO / "engine"))
 from fenix_engine.paths import raiz, slug  # noqa: E402
 from fenix_engine.verdad import (  # noqa: E402
     cargar,
-    comparar,
+    comparar_detallado,
     comparar_observaciones,
     guardar,
-    resumen,
     validar,
     verdad_vacia,
 )
@@ -71,6 +70,46 @@ def _tabla(difs: list[dict]) -> str:
             celda.ljust(anchos[col]) for col, celda in enumerate(fila)
         ).rstrip()
         lineas.append(linea)
+        if posicion == 0:
+            lineas.append("  ".join("-" * ancho for ancho in anchos))
+    return "\n".join(lineas)
+
+
+def _tabla_por_tipo(filas: list[dict]) -> str:
+    """Tabla de cobertura por tipo: plantilla/parser/coinciden/faltan/sobran."""
+    cabecera = ("TIPO", "PLANTILLA", "PARSER", "COINCIDEN", "FALTAN", "SOBRAN")
+    cuerpo = [cabecera]
+    for fila in filas:
+        tipo = str(fila.get("tipo", ""))
+        if not fila.get("modelado", True):
+            tipo += " *"
+        cuerpo.append(
+            (
+                tipo,
+                str(fila.get("plantilla", 0)),
+                str(fila.get("parser", 0)),
+                str(fila.get("coinciden", 0)),
+                str(fila.get("faltan", 0)),
+                str(fila.get("sobran", 0)),
+            )
+        )
+    if filas:
+        cuerpo.append(
+            (
+                "TOTAL",
+                str(sum(fila.get("plantilla", 0) for fila in filas)),
+                str(sum(fila.get("parser", 0) for fila in filas)),
+                str(sum(fila.get("coinciden", 0) for fila in filas)),
+                str(sum(fila.get("faltan", 0) for fila in filas)),
+                str(sum(fila.get("sobran", 0) for fila in filas)),
+            )
+        )
+    anchos = [max(len(fila[col]) for fila in cuerpo) for col in range(len(cabecera))]
+    lineas = []
+    for posicion, fila in enumerate(cuerpo):
+        lineas.append(
+            "  ".join(celda.ljust(anchos[col]) for col, celda in enumerate(fila)).rstrip()
+        )
         if posicion == 0:
             lineas.append("  ".join("-" * ancho for ancho in anchos))
     return "\n".join(lineas)
@@ -184,12 +223,18 @@ def _cmd_comparar(args: argparse.Namespace) -> int:
         print(f"[error] parsed.json inválido: {error}")
         return 2
 
-    diffs = comparar(plantilla, parsed)
-    totales = resumen(diffs)
+    detalle = comparar_detallado(plantilla, parsed)
+    diffs = detalle["diferencias"]
+    totales = detalle["resumen"]
     nota = comparar_observaciones(plantilla, parsed)
 
     if args.json:
-        salida = {"diferencias": diffs, "resumen": totales}
+        salida = {
+            "tabla": detalle["tabla"],
+            "coincidencias": detalle["coincidencias"],
+            "diferencias": diffs,
+            "resumen": totales,
+        }
         if nota:
             salida["observaciones"] = nota
         print(json.dumps(salida, ensure_ascii=False, indent=2))
@@ -204,14 +249,33 @@ def _cmd_comparar(args: argparse.Namespace) -> int:
         print()
         print(f"[observaciones] {nota}")
     print()
+    print("por tipo:")
+    print(_tabla_por_tipo(detalle["tabla"]))
+    if any(not fila.get("modelado", True) for fila in detalle["tabla"]):
+        print("  * nivel que el parser no modela: no genera faltas")
+    print()
     if not diffs:
         print("sin diferencias: el parser reproduce la plantilla")
         return 0
-    print(_tabla(diffs))
+
+    informativas = [dif for dif in diffs if dif.get("tipo") == "jerarquia_distinta"]
+    estructurales = [dif for dif in diffs if dif.get("tipo") != "jerarquia_distinta"]
+    if estructurales:
+        print(_tabla(estructurales))
+    else:
+        print("sin diferencias estructurales")
+    if informativas:
+        print()
+        print("jerarquía (informativa, no cuenta como falta ni sobra):")
+        print(_tabla(informativas))
+    avisos = sum(totales["informativas"].values())
     tipos = ", ".join(f"{tipo}={n}" for tipo, n in totales["por_tipo"].items() if n)
     niveles = ", ".join(f"{nivel}={n}" for nivel, n in totales["por_nivel"].items() if n)
     print()
-    print(f"{totales['total']} diferencia(s)  |  {tipos}  |  {niveles}")
+    print(
+        f"{totales['total'] - avisos} diferencia(s)  |  {tipos}  |  {niveles}"
+        + (f"  |  avisos de jerarquía={avisos}" if avisos else "")
+    )
     return 1
 
 
