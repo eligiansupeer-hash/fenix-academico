@@ -1293,7 +1293,10 @@ def test_arbol_plantilla_cita_sin_punto_va_a_general():
         nueva_tarjeta("subpunto", 3, "suelto"),
     ]
     arbol = armar_arbol(tarjetas)
-    assert [c["texto"] for c in arbol["citas_generales"]] == ["Obra general"]
+    # La cita posterior a una unidad pertenece a la unidad (bibliografía de
+    # unidad); no se cae a bibliografía general.
+    assert arbol["citas_generales"] == []
+    assert [c["texto"] for c in arbol["nodos"][0]["citas"]] == ["Obra general"]
     # Un subpunto sin punto no se inventa contenedor: queda sin ubicar.
     assert [t["ident"] for t in arbol["sin_ubicar"]] == [3]
 
@@ -1792,3 +1795,24 @@ def test_resumen_metadatos_cae_a_otro_campo_si_faltan_los_tres():
     assert resumen_metadatos({"institucion": "UNSJ", "anio": "2026"}) == "UNSJ · 2026"
     assert resumen_metadatos({}) == ""
     assert resumen_metadatos(None) == ""
+
+
+def test_dos_puntos_tras_unidad_creada_como_nodo_quedan_dentro():
+    """Flujo real: N(bloque) → dentro(unidad) → P, P.
+
+    La unidad se creó con «dentro», así que su clase es ``nodo`` y su tipo
+    efectivo vive en ``categoria``. Los puntos agregados con P no deben caer
+    a la raíz ni quedar sin ubicar.
+    """
+    tarjetas = [
+        nueva_tarjeta("nodo", 1, "BLOQUE I", "bloque temático"),
+        nueva_tarjeta("nodo", 2, "Unidad 1", "unidad", padre=1),
+        nueva_tarjeta("punto", 3, "Primer punto"),
+        nueva_tarjeta("punto", 4, "Segundo punto"),
+    ]
+    arbol = armar_arbol(tarjetas)
+    bloque = arbol["nodos"][0]
+    unidad = bloque["hijos"][0]
+    assert [p["tarjeta"]["ident"] for p in unidad["hijos"]] == [3, 4]
+    assert arbol["sin_ubicar"] == []
+    assert profundidad_tarjetas(arbol)[4] == 2

@@ -1925,6 +1925,25 @@ def nueva_tarjeta(
     return tarjeta
 
 
+def tipo_efectivo(tarjeta: dict) -> str:
+    """Tipo real del nodo: el libre de ``categoria`` si la tarjeta es ``nodo``.
+
+    Una tarjeta creada con «dentro» es de clase ``nodo`` y lleva su tipo en
+    ``categoria`` («bloque», «unidad», …). Para decidir dónde cae un punto hay
+    que mirar ese tipo, no la clase de la tarjeta.
+    """
+    if tarjeta.get("tipo") == "nodo":
+        return str(tarjeta.get("categoria") or "").strip().lower()
+    return str(tarjeta.get("tipo") or "").strip().lower()
+
+
+def _ultimo_por_tipo(tarjetas: list[dict], buscados: tuple[str, ...]) -> int | None:
+    for tarjeta in reversed(tarjetas):
+        if tipo_efectivo(tarjeta) in buscados:
+            return _ident(tarjeta)
+    return None
+
+
 def destino_tarjeta(tarjetas: list[dict], tipo: str) -> str | None:
     """Dónde cae una tarjeta nueva según lo ya insertado.
 
@@ -1935,9 +1954,9 @@ def destino_tarjeta(tarjetas: list[dict], tipo: str) -> str | None:
     if tipo in ("unidad", "nodo"):
         return "raiz"
     if tipo == "punto":
-        return "unidad" if any(t.get("tipo") == "unidad" for t in tarjetas) else None
+        return "unidad" if _ultimo_por_tipo(tarjetas, ("unidad",)) is not None else None
     if tipo == "subpunto":
-        return "punto" if any(t.get("tipo") == "punto" for t in tarjetas) else None
+        return "punto" if _ultimo_por_tipo(tarjetas, ("punto",)) is not None else None
     if tipo == "cita":
         for tarjeta in reversed(tarjetas):
             if tarjeta.get("tipo") in ("subpunto", "punto", "nodo"):
@@ -2003,16 +2022,23 @@ def armar_arbol(tarjetas: list[dict]) -> dict:
             profundidades[ident] = profundidades.get(_ident(padre), 0) + 1
 
         nodos_por_ident[ident] = nodo
-        if tipo == "unidad" or (tipo == "nodo" and padre is None):
+        efectivo = tipo_efectivo(tarjeta)
+        if efectivo == "unidad":
             ultimo_unidad = nodo
             ultimo_punto = None
-            ultimo_interno = None
-        elif tipo == "punto":
+            ultimo_interno = nodo
+        elif efectivo == "punto":
             ultimo_punto = nodo
             ultimo_interno = nodo
-        elif tipo == "subpunto":
+        elif efectivo == "subpunto":
             ultimo_interno = nodo
-        else:  # nodo libre anidado
+        elif padre is None and tipo == "nodo":
+            # Contenedor raíz (bloque, guía, eje): abre sección nueva y los
+            # puntos siguientes no deben colgar de la unidad anterior.
+            ultimo_unidad = None
+            ultimo_punto = None
+            ultimo_interno = nodo
+        else:
             ultimo_interno = nodo
     return arbol
 
@@ -3796,7 +3822,12 @@ class Verificador(tk.Tk):
             categoria = self.var_pl_formato.get() or TIPOS_UNIDAD[0]
         elif tipo == "cita":
             categoria = CATEGORIAS_CITA[0]
-        tarjeta = nueva_tarjeta(tipo, self._pl_ident, "", categoria)
+        padre = None
+        if tipo == "punto":
+            padre = _ultimo_por_tipo(self._pl_tarjetas, ("unidad",))
+        elif tipo == "subpunto":
+            padre = _ultimo_por_tipo(self._pl_tarjetas, ("punto",))
+        tarjeta = nueva_tarjeta(tipo, self._pl_ident, "", categoria, padre=padre)
         self._pl_tarjetas.append(tarjeta)
         self._pl_avisar(f"+ {tipo} · {destino}" if destino != "raiz" else f"+ {tipo}")
         self._pl_redibujar()
