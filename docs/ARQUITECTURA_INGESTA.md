@@ -372,10 +372,14 @@ Se compensa así:
 
 ## 13. Metadatos declarados por el cliente (app y PWA)
 
-Al enviar material, el cliente completa un formulario de metadatos: institución,
-facultad, carrera, cátedra, año, cohorte (obligatorios) y régimen, carga horaria
-y equipo (opcionales). Sirve para que un programa sin carátula no quede
-incompleto, sin inventar evidencia.
+Al enviar material, el cliente ve un formulario de metadatos: institución,
+facultad, carrera, cátedra, año, cohorte, régimen, carga horaria y equipo.
+**Ningún campo es obligatorio.** El formulario ayuda al sistema, no bloquea el
+envío: se puede mandar el documento sin completar nada y el programa entra
+igual, marcado con los metadatos que falten.
+
+Lo que el cliente declare se usa solo cuando el documento no lo trae, y se
+guarda con `origen: cliente`; nunca reemplaza evidencia del documento.
 
 - **Origen por campo**: `documento` o `cliente`. Se guarda en
   `metadatos_origen`.
@@ -388,3 +392,128 @@ incompleto, sin inventar evidencia.
   declarado; nunca se rechaza por eso.
 - Un solo formulario para móvil y PWA: el contrato de envío es el mismo
   (`fenix.documento/1`).
+
+### 11.6 OCR: programas sí, bibliografía también
+
+Los programas de cátedra casi siempre tienen capa de texto; el material
+bibliográfico (libros, artículos) muchas veces es escaneo. El motor tiene que
+cubrir los dos casos, pero no del mismo modo:
+
+- **Programas**: si una página no tiene texto, se marca y se avisa. No se hace
+  OCR preventivo: agregaría ruido a documentos que ya se leen bien.
+- **Bibliografía escaneada**: OCR con `tesseract` (`spa+eng`, 300 dpi), solo en
+  las páginas sin capa de texto.
+- **El texto OCR se marca**: `origen: "ocr"` por página, con la confianza media
+  y la lista de palabras de baja confianza. Nunca se mezcla en silencio con
+  texto digital.
+- **El gate es distinto**: un programa con OCR no puede llegar a `ok` sin
+  revisión; un documento bibliográfico con OCR es material de lectura, no
+  fuente de verdad, y se registra como tal.
+- Tesseract ya está instalado con `spa` y `eng`.
+
+## 14. Tres modos de procesamiento (y tarifa por modo)
+
+No todos los programas son automatizables. El sistema lo reconoce y ofrece
+tres caminos explícitos:
+
+1. **Automático**: el parser llega a 0 diferencias contra la plantilla (o el
+   gate cierra sin revisión). Costo bajo.
+2. **Asistido**: el documento no se puede parsear con confianza (p. ej. un
+   programa de idioma por guías con ejes declarativos/procedimentales). La
+   usuaria —o el servicio, con más horas— completa la plantilla una vez; desde
+   ahí, **todas** las versiones se comparan automáticamente. Costo mayor, una
+   sola vez.
+3. **No es programa**: material bibliográfico, planes de estudio, documentos
+   sintéticos. Se deriva a la etapa que corresponda.
+
+La plantilla es la misma en los tres casos. Lo que cambia es **quién paga el
+tiempo**: el parser o la persona. Y el modo queda registrado en la verdad
+(`provenance.modo`) para que la tarifa y la expectativa sean explícitas.
+
+## 15. PWA y app: parser liviano, aprobación y correcciones que aprenden
+
+No se puede garantizar 100% de acierto. Por eso el cliente no espera al
+servidor para saber qué entendió el sistema: corre un **parser liviano** local
+(no el sistema completo) y muestra el resultado con colores, para que el usuario
+apruebe o marque cambios.
+
+### 15.1 Qué hace el cliente
+
+- Extrae el documento y corre un subconjunto del parser (contenedores, puntos,
+  citas) sobre el artefacto `fenix.documento/1`.
+- Muestra el árbol con un semáforo por ítem: verde (confianza alta), ámbar
+  (dudoso), rojo (no reconocido).
+- Botones **Aprobar** o **Marcar cambio** por ítem.
+
+### 15.2 Qué pasa con los cambios marcados
+
+Nada se descarta y nada se cree a ciegas:
+
+1. Cada cambio se guarda como **propuesta** con su evidencia (texto, página,
+   valor actual, valor propuesto, quién y cuándo).
+2. **Validación determinista primero**: si el texto propuesto existe en el
+   documento (normalizado) o el movimiento respeta el orden, se aplica al
+   resultado de ese usuario. Eso cubre la mayoría (títulos, erratas, cortes).
+3. **Revisión con IA** para lo que no se puede verificar así (mover un punto de
+   unidad, fusionar, partir): un modelo clasifica la propuesta como
+   *consistente / inconsistente / ambigua* con la cita del documento. No decide
+   el resultado: decide si la propuesta entra a la cola de aprendizaje.
+4. Las propuestas aceptadas alimentan la **calibración y la inducción de
+   perfiles** (datos etiquetados), nunca la plantilla de verdad de otro
+   documento ni el parser en caliente.
+
+### 15.3 Reglas
+
+- El sistema completo vive en el backend, cifrado y fuera del alcance del
+  cliente; la PWA solo tiene el parser liviano y el contrato de datos.
+- Una corrección de usuario **no es verdad**: es evidencia débil con procedencia.
+- Si la IA y la validación determinista discrepan, gana la determinista; si
+  ambas dudan, la propuesta queda en cuarentena y no entrena nada.
+- El usuario siempre recibe un resultado: con sus cambios aplicados si son
+  verificables, o con la explicación de qué no se pudo aplicar y por qué.
+
+### 15.4 Solicitar revisión (una sola vez, después humano)
+
+Si el cliente recibe un resultado que hay que corregir, tiene un botón
+**Solicitar revisión**:
+
+1. Marca los ítems con error y propone el cambio, ítem por ítem, con la
+   evidencia del documento.
+2. Se envía todo junto al backend.
+3. Si las propuestas pasan la validación (determinista + IA donde corresponda),
+   el documento **se reprocesa una vez** con esas correcciones y el cliente
+   recibe el resultado nuevo.
+4. Si quedan discrepancias —o el sistema no puede aplicarlas— el caso pasa a
+   **`revision_humana`** y entra en la cola del SOVEREIGN. No hay segundo
+   reproceso automático.
+
+Reglas:
+- **Un reproceso automático por envío.** Un nuevo pedido sobre el mismo
+  documento entra directo a revisión humana: así no se entra en un bucle de
+  "probá otra vez".
+- Cada corrección aplicada se registra con procedencia y alimenta la
+  calibración/inducción igual que en §15.2; las que resuelve la humana quedan
+  como adjudicación (verdad) y también se registran.
+- El estado del documento es visible para el usuario y para el operador:
+  `entregado`, `reprocesado`, `revision_humana`, `resuelto`.
+- Ningún caso se pierde: si el cliente cierra la app, el pedido queda en cola.
+
+### 16. Un solo archivo de verdad por documento
+
+Regla dura: en `<proyecto>/verdad/` hay **un único** `verdad.json`. Sin copias,
+sin versiones paralelas, sin `.bak` automáticos. Razones:
+
+1. **Valor de verdad**: dos archivos con datos parecidos o distintos del mismo
+   programa degradan la credibilidad; ya no se sabe cuál manda.
+2. **Contexto**: la sesión se autocompacta al llenarse; con una sola plantilla,
+   el agente que la lea no tiene que adivinar cuál es la buena.
+3. **Disco**: no se acumula basura ni estados obsoletos.
+4. **Pruebas**: una plantilla por programa permite que los subagentes prueben
+   sin riesgo de medir contra una copia vieja.
+
+Consecuencias de implementación:
+- `guardar` escribe el destino de forma atómica y **no deja temporales**.
+- El autoguardado usa un único `borrador.json`, que se sobrescribe y se borra al
+  guardar (o si la plantilla queda vacía).
+- Un respaldo manual se saca fuera del proyecto y se borra al terminar; nunca
+  convive con la verdad.

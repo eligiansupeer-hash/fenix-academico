@@ -884,3 +884,15 @@ def test_caso_real_02_derecho_no_explota():
     assert faltas_cita == []
     # Los metadatos declarados coinciden.
     assert [dif for dif in diffs if dif["tipo"] == "meta"] == []
+
+
+def test_guardar_deja_un_unico_archivo_sin_temporales(tmp_path):
+    """Una plantilla por documento: guardar no deja .tmp ni copias."""
+    from fenix_engine.verdad import guardar, verdad_vacia
+
+    destino = tmp_path / "verdad.json"
+    guardar(verdad_vacia("doc.pdf", "doc"), destino)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["verdad.json"]
+    # Guardar dos veces tampoco acumula nada.
+    guardar(verdad_vacia("doc.pdf", "doc"), destino)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["verdad.json"]
