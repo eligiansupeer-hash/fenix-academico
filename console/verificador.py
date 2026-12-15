@@ -2154,6 +2154,44 @@ def cargar_modulo_fiscal():
     return modulo
 
 
+def debe_disparar_aprendizaje(
+    anterior: str | None, nuevo: str | None
+) -> bool:
+    """Solo si el proyecto del documento abandonado cambia de verdad."""
+    return bool(anterior) and bool(nuevo) and anterior != nuevo
+
+
+def comando_aprendizaje(proyecto: str) -> list[str]:
+    """Comando desacoplado que genera el expediente del proyecto."""
+    return [
+        sys.executable,
+        str(REPO / "tools" / "aprendizaje.py"),
+        proyecto,
+    ]
+
+
+def _proyecto_tiene_plantilla(proyecto: str) -> bool:
+    base = fenix_home() / fenix_slug(proyecto) / "verdad"
+    return (base / "verdad.json").is_file() or (base / "borrador.json").is_file()
+
+
+def lanzar_aprendizaje(proyecto: str) -> bool:
+    """Lanza ``tools/aprendizaje.py`` en segundo plano; nunca rompe la UI."""
+    if not proyecto or not _proyecto_tiene_plantilla(proyecto):
+        return False
+    try:
+        subprocess.Popen(
+            comando_aprendizaje(proyecto),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            cwd=str(REPO),
+        )
+    except OSError:
+        return False
+    return True
+
+
 def cargar_modulo_verdad():
     """Importa ``fenix_engine.verdad`` si existe; None mientras no esté.
 
@@ -3691,6 +3729,10 @@ class Verificador(tk.Tk):
             self.documentos = []
         self.indice_documento = 0
         self.documento = self.documentos[0] if self.documentos else None
+        # Último documento realmente activo: distingue cambio de arranque.
+        self._indice_activo: int | None = None
+        self._documento_activo: Path | None = None
+        self._proyecto_activo: str | None = None
         self.proyecto_override = proyecto
         self._parser_src = parser_src.expanduser() if parser_src else None
         self.proyecto = fenix_slug(proyecto or (documento.stem if documento else "proyecto"))
@@ -7623,16 +7665,39 @@ class Verificador(tk.Tk):
     def _ir_a_indice(self, indice: int) -> None:
         if not self.documentos:
             return
+        nuevo_indice = max(0, min(indice, len(self.documentos) - 1))
+        nuevo_documento = self.documentos[nuevo_indice]
+        nuevo_proyecto = (
+            fenix_slug(self.proyecto_override)
+            if not self.modo_lote
+            and self.proyecto_override
+            and nuevo_indice == 0
+            else fenix_slug(nuevo_documento.stem)
+        )
+        activo = self.__dict__.get("_indice_activo")
+        anterior_documento = self.__dict__.get("_documento_activo")
+        anterior_proyecto = self.__dict__.get("_proyecto_activo")
+        cambio = activo is not None and (
+            activo != nuevo_indice
+            or anterior_documento != nuevo_documento
+            or anterior_proyecto != nuevo_proyecto
+        )
         # Antes de cambiar de documento: no perder lo escrito en Plantilla.
         if self.modo_actual == "Plantilla":
             self._pl_autoguardar()
         self._cancelar_avance()
-        self.indice_documento = max(0, min(indice, len(self.documentos) - 1))
-        self.documento = self.documentos[self.indice_documento]
-        if not self.modo_lote and self.proyecto_override and self.indice_documento == 0:
-            self.proyecto = fenix_slug(self.proyecto_override)
-        else:
-            self.proyecto = fenix_slug(self.documento.stem)
+        if cambio and (
+            anterior_documento != nuevo_documento
+            or debe_disparar_aprendizaje(anterior_proyecto, nuevo_proyecto)
+        ):
+            # Se dispara por el proyecto que se deja, nunca por guardar.
+            lanzar_aprendizaje(str(anterior_proyecto or ""))
+        self.indice_documento = nuevo_indice
+        self.documento = nuevo_documento
+        self.proyecto = nuevo_proyecto
+        self._indice_activo = nuevo_indice
+        self._documento_activo = nuevo_documento
+        self._proyecto_activo = nuevo_proyecto
         if self.modo_lote:
             # La lista de pendientes se recalcula: un JSON viejo (de un parseo
             # anterior) no cuenta como revisado y el ordinal quedaría mal.

@@ -2769,3 +2769,54 @@ def test_campos_metadatos_incluyen_anio_cursada_despues_de_anio():
     claves = [clave for clave, _etiqueta in verificador.CAMPOS_METADATOS]
     assert claves.index("anio_cursada") == claves.index("anio") + 1
     assert dict(verificador.CAMPOS_METADATOS)["anio_cursada"] == "año de cursada"
+
+
+# ------------------------------------------------ disparador de aprendizaje
+def test_debe_disparar_aprendizaje_solo_si_cambia_el_proyecto():
+    assert verificador.debe_disparar_aprendizaje("p1", "p2") is True
+    assert verificador.debe_disparar_aprendizaje("p1", "p1") is False
+    assert verificador.debe_disparar_aprendizaje(None, "p1") is False
+    assert verificador.debe_disparar_aprendizaje("p1", None) is False
+
+
+def test_comando_y_lanzar_aprendizaje(tmp_path, monkeypatch):
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path))
+    comando = verificador.comando_aprendizaje("proyecto-x")
+    assert comando == [
+        sys.executable,
+        str(Path(__file__).resolve().parents[1] / "tools" / "aprendizaje.py"),
+        "proyecto-x",
+    ]
+    llamadas: list[tuple] = []
+
+    def popen_falso(*args, **kwargs):
+        llamadas.append((args, kwargs))
+
+    monkeypatch.setattr(verificador.subprocess, "Popen", popen_falso)
+    assert verificador.lanzar_aprendizaje("sin-plantilla") is False
+    assert llamadas == []
+
+    verdad = tmp_path / "proyectos" / "proyecto-x" / "verdad"
+    verdad.mkdir(parents=True)
+    (verdad / "verdad.json").write_text("{}", encoding="utf-8")
+    assert verificador.lanzar_aprendizaje("proyecto-x") is True
+    assert len(llamadas) == 1
+    assert llamadas[0][0][0] == comando
+    assert llamadas[0][1]["start_new_session"] is True
+
+
+def test_guardar_y_autoguardar_no_disparan_aprendizaje(tmp_path, monkeypatch):
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    modulo = _ModuloVerdadFalso()
+    monkeypatch.setattr(verificador, "cargar_modulo_verdad", lambda: modulo)
+    disparos: list[str] = []
+    monkeypatch.setattr(
+        verificador,
+        "lanzar_aprendizaje",
+        lambda proyecto: disparos.append(proyecto) or True,
+    )
+    app = _app_plantilla([nueva_tarjeta("unidad", 1, "Unidad I", "unidad")])
+    app._pl_guardar()
+    app.documento = tmp_path / "demo.pdf"
+    app._pl_autoguardar()
+    assert disparos == []
