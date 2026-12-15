@@ -91,7 +91,7 @@ def test_aprender_guarda_perfil_y_neurona(tmp_path: Path):
         plan,
         auditoria_alta,
         PAGINAS,
-        {"esquema": 2},
+        None,
         directorio=directorio,
         neuronas_path=neuronas,
     )
@@ -111,11 +111,31 @@ def test_aprender_guarda_perfil_y_neurona(tmp_path: Path):
         {"contenedor": "parte", "punto": "ordinal"},
         auditoria_alta,
         paginas2,
-        {"esquema": 2},
+        None,
         directorio=directorio,
         neuronas_path=neuronas,
     )
     assert r2["aprendio"] is True
+
+
+def test_aprender_rechaza_evaluacion_in_sample_con_verdad(tmp_path: Path):
+    directorio = tmp_path / "perfiles"
+    neuronas = tmp_path / "neuronas.json"
+    rasgos = features.extraer(PAGINAS)
+    r = perfiles.aprender(
+        "demo",
+        rasgos,
+        {"contenedor": "unidad", "punto": "decimal"},
+        {"puntaje": 0.99, "plantilla": 0.99},
+        PAGINAS,
+        {"esquema": 2},
+        directorio=directorio,
+        neuronas_path=neuronas,
+    )
+    assert r["aprendio"] is False
+    assert r["motivo"] == "sin_holdout"
+    assert not directorio.exists()
+    assert not neuronas.exists()
 
 
 def test_pool_rota_si_un_proveedor_no_da_200(monkeypatch, tmp_path: Path):
@@ -177,3 +197,74 @@ def test_ia_propone_y_cachea_sin_validar(monkeypatch, tmp_path: Path):
     assert plan["_proveedor"] == "gemini"
     assert ia.plan_valido(plan)
     assert list(tmp_path.glob("plan_*.json"))
+
+
+def test_cooldown_salta_proveedor_caido_en_siguiente_llamada(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(proveedores, "CACHE", tmp_path)
+    monkeypatch.setattr(proveedores, "SECRETS", tmp_path / "no_existe.json")
+    secretos = {
+        "groq": {"api_key": "k" * 20},
+        "gemini": {"api_key": "g" * 20},
+    }
+    monkeypatch.setattr(proveedores, "_secretos", lambda: secretos)
+    monkeypatch.setattr(proveedores, "_preferencia", lambda: ["groq", "gemini"])
+    llamadas: list[str] = []
+
+    class Respuesta:
+        def __init__(self, status: int, cuerpo: dict):
+            self.status = status
+            self._cuerpo = json.dumps(cuerpo).encode()
+
+        def read(self):
+            return self._cuerpo
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        llamadas.append(req.full_url)
+        if "groq" in req.full_url:
+            raise urllib.error.HTTPError(req.full_url, 429, "rate", {}, None)
+        return Respuesta(200, {"choices": [{"message": {"content": "ok"}}]})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    assert proveedores.chat([{"role": "user", "content": "hola"}], timeout=1)
+    assert sum("groq" in url for url in llamadas) == 1
+    assert proveedores.chat([{"role": "user", "content": "hola"}], timeout=1)
+    assert sum("groq" in url for url in llamadas) == 1
+    assert proveedores._en_cooldown("groq") is True
+
+
+def test_probar_proveedores_reporta_http_real(monkeypatch):
+    def fake_chat(mensajes, **kwargs):
+        return {
+            "proveedor": "groq",
+            "modelo": "modelo",
+            "ok": False,
+            "http": 429,
+            "motivo": "http_429",
+            "texto": "",
+        }
+
+    monkeypatch.setattr(proveedores, "chat", fake_chat)
+    monkeypatch.setattr(proveedores, "_secretos", lambda: {})
+    monkeypatch.setattr(
+        proveedores,
+        "_definiciones",
+        lambda _secretos: [
+            {
+                "nombre": "groq",
+                "base_url": "https://api.groq.com/openai/v1",
+                "modelo": "modelo",
+                "claves": ["k" * 20],
+                "max_claves": 1,
+            }
+        ],
+    )
+    filas = proveedores.probar_proveedores()
+    assert filas[0]["http"] == 429
+    assert filas[0]["ok"] is False
+    assert filas[0]["motivo"] == "http_429"

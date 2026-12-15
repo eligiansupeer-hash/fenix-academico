@@ -33,3 +33,7 @@
 - Veredicto: no mejora todas las clases humanas y el peor caso cae más de 0.05. No se escribe `profiles/pesos.json`.
 - `profiles/bosque.json` no se calibra aún: no hay script ni muestra suficiente; ambos siguen `calibrado:false`.
 - `ruido.sesgo` es -3.0 (documentado, no se cambia).
+
+## E-006 — F10/F11 parcial
+- Circuit breaker en `proveedores.py`: proveedor fallido entra en cooldown 30 s y se salta; `probar_proveedores` informa HTTP real/motivo.
+- `lab/neuro/perfiles.debe_aprender` devuelve False si hay verdad del mismo documento (`motivo=sin_holdout`), evitando promoción in-sample; tests actualizados y nuevo test de rechazo.

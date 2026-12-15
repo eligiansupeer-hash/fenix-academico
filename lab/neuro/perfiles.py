@@ -68,8 +68,15 @@ def buscar_perfil(
 
 
 def debe_aprender(auditoria: dict, verdad: dict | None) -> bool:
-    if verdad is not None and auditoria.get("plantilla") is not None:
-        return float(auditoria["plantilla"]) >= UMBRAL_EXITO_PLANTILLA
+    """Regla anti-leakage: con verdad del mismo documento no se aprende.
+
+    Si ``verdad`` está presente, el puntaje/plantilla se midió sobre el mismo
+    documento que se usaría para aprender: es in-sample. Para promover un
+    perfil hace falta una validación fuera de muestra (holdout por documento o
+    familia), que todavía no se pasa en este laboratorio.
+    """
+    if verdad is not None:
+        return False
     return float(auditoria.get("puntaje") or 0.0) >= UMBRAL_EXITO_SIN_PLANTILLA
 
 
@@ -85,7 +92,8 @@ def aprender(
 ) -> dict:
     """Persiste perfil si corresponde y agrega neuronas de vocabulario nuevo."""
     if not debe_aprender(auditoria, verdad):
-        return {"aprendio": False, "motivo": "puntaje_insuficiente"}
+        motivo = "sin_holdout" if verdad is not None else "puntaje_insuficiente"
+        return {"aprendio": False, "motivo": motivo}
     huella = firma(rasgos)
     perfil_cercano, tipo = buscar_perfil(rasgos, directorio)
     plan_guardar = {

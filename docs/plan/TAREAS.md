@@ -53,3 +53,5 @@ Comando de reproducción: `python tools/aceptacion.py --aceptacion --detalle`.
 - [x] F6: corpus de evidencia y expertos LODO/LOFO (experimentales; no reemplazan parser).
 - [ ] F7: medir calibración de señales/bosque sin escribir sin mejora LODO.
 - [ ] F8–F13: según roadmap consolidado.
+- [x] F10 parcial: cooldown de proveedores y HTTP real en probe.
+- [x] F11 parcial: bloqueo de aprendizaje in-sample con verdad presente.

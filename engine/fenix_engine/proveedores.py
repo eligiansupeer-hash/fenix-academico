@@ -21,6 +21,7 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 CACHE = BASE / "cache"
 SECRETS = Path.home() / ".fenix" / "secrets" / "api_keys.json"
+COOLDOWN_SEGUNDOS = 30
 
 
 def _secretos() -> dict:
@@ -149,6 +150,44 @@ def _guardar_preferencia(proveedor: str) -> None:
     )
 
 
+def _leer_cooldown() -> dict:
+    ruta = CACHE / "cooldown_proveedores.json"
+    try:
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        return datos if isinstance(datos, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _en_cooldown(nombre: str) -> bool:
+    hasta = _leer_cooldown().get(nombre)
+    try:
+        return float(hasta or 0) > time.time()
+    except (TypeError, ValueError):
+        return False
+
+
+def _marcar_cooldown(nombre: str) -> None:
+    CACHE.mkdir(parents=True, exist_ok=True)
+    datos = _leer_cooldown()
+    datos[nombre] = time.time() + COOLDOWN_SEGUNDOS
+    (CACHE / "cooldown_proveedores.json").write_text(
+        json.dumps(datos, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _limpiar_cooldown(nombre: str) -> None:
+    datos = _leer_cooldown()
+    if nombre in datos:
+        datos.pop(nombre, None)
+        CACHE.mkdir(parents=True, exist_ok=True)
+        (CACHE / "cooldown_proveedores.json").write_text(
+            json.dumps(datos, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+
+
 def chat(
     mensajes: list[dict],
     *,
@@ -156,8 +195,15 @@ def chat(
     solo_proveedor: str | None = None,
     max_proveedores: int = 8,
     max_tokens: int = 500,
+    incluir_error: bool = False,
 ) -> dict | None:
-    """Pide una respuesta de chat; devuelve ``{proveedor, modelo, texto}`` o None."""
+    """Pide una respuesta de chat; devuelve ``{proveedor, modelo, texto}`` o None.
+
+    Circuit breaker: un proveedor que falla entra en cooldown y se salta en las
+    llamadas siguientes de la sesión (archivo en CACHE, probado con monkeypatch).
+    Con ``incluir_error=True`` devuelve también ``{ok: False, http, motivo}``
+    para que ``probar_proveedores`` muestre el HTTP real en vez de un centinela.
+    """
     secretos = _secretos()
     definiciones = _definiciones(secretos)
     preferidos = _preferencia()
@@ -168,8 +214,17 @@ def chat(
         )
     )
     probados = 0
+    ultimo_error = None
     for definicion in definiciones:
         if solo_proveedor and definicion["nombre"] != solo_proveedor:
+            continue
+        if _en_cooldown(definicion["nombre"]):
+            ultimo_error = {
+                "proveedor": definicion["nombre"],
+                "ok": False,
+                "http": None,
+                "motivo": "cooldown",
+            }
             continue
         if probados >= max_proveedores:
             break
@@ -210,6 +265,7 @@ def chat(
                     or ""
                 )
                 if codigo == 200 and texto.strip():
+                    _limpiar_cooldown(definicion["nombre"])
                     _guardar_preferencia(definicion["nombre"])
                     _telemetria(
                         {
@@ -226,6 +282,14 @@ def chat(
                         "modelo": modelo,
                         "texto": texto,
                     }
+                _marcar_cooldown(definicion["nombre"])
+                ultimo_error = {
+                    "proveedor": definicion["nombre"],
+                    "modelo": modelo,
+                    "ok": False,
+                    "http": codigo,
+                    "motivo": "respuesta_vacia",
+                }
                 _telemetria(
                     {
                         "proveedor": definicion["nombre"],
@@ -237,6 +301,14 @@ def chat(
                     }
                 )
             except urllib.error.HTTPError as exc:
+                _marcar_cooldown(definicion["nombre"])
+                ultimo_error = {
+                    "proveedor": definicion["nombre"],
+                    "modelo": modelo,
+                    "ok": False,
+                    "http": exc.code,
+                    "motivo": f"http_{exc.code}",
+                }
                 _telemetria(
                     {
                         "proveedor": definicion["nombre"],
@@ -247,16 +319,26 @@ def chat(
                     }
                 )
             except Exception as exc:  # noqa: BLE001
+                _marcar_cooldown(definicion["nombre"])
+                ultimo_error = {
+                    "proveedor": definicion["nombre"],
+                    "modelo": modelo,
+                    "ok": False,
+                    "http": None,
+                    "motivo": type(exc).__name__,
+                }
                 _telemetria(
                     {
                         "proveedor": definicion["nombre"],
                         "modelo": modelo,
                         "clave": indice,
-                        "http": 0,
+                        "http": None,
                         "ok": False,
                         "motivo": type(exc).__name__,
                     }
                 )
+    if incluir_error and ultimo_error is not None:
+        return {**ultimo_error, "texto": ""}
     return None
 
 
@@ -273,15 +355,19 @@ def probar_proveedores(max_proveedores: int = 12) -> list[dict]:
             solo_proveedor=definicion["nombre"],
             max_proveedores=1,
             max_tokens=8,
+            incluir_error=True,
         )
-        resultados.append(
-            {
-                "proveedor": definicion["nombre"],
-                "modelo": definicion.get("modelo"),
-                "http": 200 if respuesta else 0,
-                "ok": bool(respuesta),
-                "texto": (respuesta or {}).get("texto", "")[:40],
-                "ms": round((time.time() - inicio) * 1000),
-            }
-        )
+        ok = bool(respuesta and respuesta.get("texto"))
+        http = 200 if ok else (respuesta or {}).get("http")
+        fila = {
+            "proveedor": definicion["nombre"],
+            "modelo": definicion.get("modelo"),
+            "http": http,
+            "ok": ok,
+            "texto": (respuesta or {}).get("texto", "")[:40],
+            "ms": round((time.time() - inicio) * 1000),
+        }
+        if not ok and respuesta and respuesta.get("motivo"):
+            fila["motivo"] = respuesta["motivo"]
+        resultados.append(fila)
     return resultados
