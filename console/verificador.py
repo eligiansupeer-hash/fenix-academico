@@ -2261,6 +2261,68 @@ def titulo_observaciones(abierto: bool) -> str:
     return f"Observaciones para el sistema {flecha}"
 
 
+ANTI_TIPOS = (
+    "unidad",
+    "punto",
+    "subpunto",
+    "cita",
+    "contenido",
+    "estructura",
+    "otro",
+)
+
+
+def normalizar_orden_corpus(valores: object) -> list[str]:
+    """Limpiar la lista ordenada de títulos/subtítulos del corpus.
+
+    Conserva el orden y elimina espacios en los extremos; las filas vacías no
+    se guardan (son casillas de trabajo de la UI).
+    """
+    if not isinstance(valores, (list, tuple)):
+        return []
+    salida: list[str] = []
+    for valor in valores:
+        if valor is None:
+            continue
+        texto = str(valor).strip()
+        if texto:
+            salida.append(texto)
+    return salida
+
+
+def normalizar_anti_ejemplos(ejemplos: object) -> list[dict]:
+    """Normalizar ejemplos negativos ``{tipo, texto}``.
+
+    Acepta también strings sueltos por compatibilidad con datos escritos a
+    mano (se guardan con ``tipo: otro``). El texto vacío no se guarda.
+    """
+    if not isinstance(ejemplos, (list, tuple)):
+        return []
+    salida: list[dict] = []
+    for ejemplo in ejemplos:
+        if isinstance(ejemplo, str):
+            tipo = "otro"
+            texto = ejemplo.strip()
+        elif isinstance(ejemplo, dict):
+            tipo = str(ejemplo.get("tipo") or "otro").strip() or "otro"
+            texto = str(ejemplo.get("texto") or "").strip()
+        else:
+            continue
+        if texto:
+            salida.append({"tipo": tipo, "texto": texto})
+    return salida
+
+
+def titulo_orden_corpus(abierto: bool, cantidad: int) -> str:
+    flecha = "▾" if abierto else "▸"
+    return f"Formato del corpus · orden de títulos {flecha} ({cantidad})"
+
+
+def titulo_anti_ejemplos(abierto: bool, cantidad: int) -> str:
+    flecha = "▾" if abierto else "▸"
+    return f"Anti-ejemplos · lo que NO es {flecha} ({cantidad})"
+
+
 def clave_revision(hallazgo: dict) -> str:
     """Clave estable de un hallazgo para recordar que ya se revisó.
 
@@ -3653,6 +3715,8 @@ def construir_verdad(
     proyecto: str = "",
     base: dict | None = None,
     observaciones: str = "",
+    orden_corpus: list[str] | None = None,
+    anti_ejemplos: list[dict] | None = None,
 ) -> dict:
     """Plantilla en el esquema v2 de ``engine/fenix_engine/verdad.py``.
 
@@ -3680,6 +3744,12 @@ def construir_verdad(
         formato = formato.get("unidad")
     verdad["formato"] = _texto_limpio(formato) or "unidad"
     verdad["observaciones"] = _texto_limpio(observaciones)
+    verdad["orden_corpus"] = normalizar_orden_corpus(
+        orden_corpus if orden_corpus is not None else verdad.get("orden_corpus")
+    )
+    verdad["anti_ejemplos"] = normalizar_anti_ejemplos(
+        anti_ejemplos if anti_ejemplos is not None else verdad.get("anti_ejemplos")
+    )
     verdad["nodos"] = [_nodo_json(nodo, 0) for nodo in arbol["nodos"]]
     verdad["citas_generales"] = [
         _cita_json(cita)
@@ -4249,6 +4319,26 @@ class Verificador(tk.Tk):
         self._pl_cabecera_observaciones: tk.Frame | None = None
         self._boton_observaciones: tk.Button | None = None
         self._pl_observaciones_abierto = False
+        # Formulario de formato del corpus (títulos/subtítulos ordenados) y
+        # anti-ejemplos (lo que NO debe tomarse como unidad/punto/cita/etc.).
+        self.var_pl_orden_corpus_titulo = tk.StringVar(
+            value=titulo_orden_corpus(False, 0)
+        )
+        self.var_pl_anti_titulo = tk.StringVar(
+            value=titulo_anti_ejemplos(False, 0)
+        )
+        self._pl_orden_corpus_abierto = False
+        self._pl_anti_abierto = False
+        self._pl_marco_orden_corpus: tk.Frame | None = None
+        self._pl_marco_anti: tk.Frame | None = None
+        self._pl_orden_corpus_interior: tk.Frame | None = None
+        self._pl_orden_corpus_canvas: tk.Canvas | None = None
+        self._pl_orden_corpus_ventana: int | None = None
+        self._pl_orden_corpus_entradas: list[dict] = []
+        self._pl_anti_interior: tk.Frame | None = None
+        self._pl_anti_canvas: tk.Canvas | None = None
+        self._pl_anti_ventana: int | None = None
+        self._pl_anti_entradas: list[dict] = []
         # Revisor previo: reemplaza la lista de tarjetas por grupos reales.
         self.var_pl_revisor_contador = tk.StringVar(
             value=texto_contador_revisor(0, 0)
@@ -5178,6 +5268,8 @@ class Verificador(tk.Tk):
             self._pl_observaciones.bind(
                 secuencia, lambda e, w=self._pl_observaciones: self._rueda_texto(e, w)
             )
+        self._pl_construir_orden_corpus(columna)
+        self._pl_construir_anti(columna)
 
         # Revisor previo: submodo de la misma columna. No cambia el tamaño de
         # la consola ni del visor: reemplaza la lista de tarjetas por grupos.
@@ -5366,6 +5458,463 @@ class Verificador(tk.Tk):
             return widget.get("1.0", "end-1c")
         except (AttributeError, tk.TclError):
             return ""
+
+    # ------------------------------- formato del corpus y anti-ejemplos
+    def _pl_construir_orden_corpus(self, columna: tk.Frame) -> None:
+        """Bloque colapsable con filas ordenadas de títulos/subtítulos."""
+        self._pl_cabecera_orden_corpus = tk.Frame(columna, bg=BG)
+        self._pl_cabecera_orden_corpus.pack(fill="x")
+        self._boton_orden_corpus = tk.Button(
+            self._pl_cabecera_orden_corpus,
+            textvariable=self.var_pl_orden_corpus_titulo,
+            relief="flat",
+            bd=0,
+            bg=BG,
+            fg=FG,
+            activebackground=BG_HUE,
+            anchor="w",
+            cursor="hand2",
+            font=("DejaVu Sans", 9, "bold"),
+            command=self._pl_alternar_orden_corpus,
+        )
+        self._boton_orden_corpus.pack(fill="x")
+        marco = tk.Frame(columna, bg=BG)
+        self._pl_marco_orden_corpus = marco
+        barra = tk.Frame(marco, bg=BG)
+        barra.pack(fill="x", pady=(2, 2))
+        ttk.Button(
+            barra,
+            text="+ título",
+            width=8,
+            command=self._pl_orden_corpus_agregar,
+        ).pack(side="left")
+        tk.Label(
+            barra,
+            text="una fila por título/subtítulo, en el orden del documento",
+            bg=BG,
+            fg=MUTED,
+            font=("DejaVu Sans", 7),
+        ).pack(side="left", padx=(6, 0))
+        caja = tk.Frame(marco, bg=BG)
+        caja.pack(fill="x")
+        canvas = tk.Canvas(
+            caja, bg=BG, height=124, highlightthickness=0
+        )
+        barra_scroll = ttk.Scrollbar(
+            caja, orient="vertical", command=canvas.yview
+        )
+        canvas.configure(yscrollcommand=barra_scroll.set)
+        barra_scroll.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        interior = tk.Frame(canvas, bg=BG)
+        ventana = canvas.create_window((0, 0), window=interior, anchor="nw")
+        interior.bind(
+            "<Configure>",
+            lambda _e, c=canvas: c.configure(scrollregion=c.bbox("all")),
+        )
+        canvas.bind(
+            "<Configure>",
+            lambda e, c=canvas, w=ventana: c.itemconfigure(
+                w, width=max(1, e.width)
+            ),
+        )
+        for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            canvas.bind(
+                secuencia,
+                lambda e, c=canvas: self._rueda_canvas(e, c),
+            )
+        self._pl_orden_corpus_canvas = canvas
+        self._pl_orden_corpus_interior = interior
+        self._pl_orden_corpus_ventana = ventana
+        self._pl_orden_corpus_entradas = []
+
+    def _pl_construir_anti(self, columna: tk.Frame) -> None:
+        """Bloque colapsable de ejemplos negativos (lo que NO es un tipo)."""
+        self._pl_cabecera_anti = tk.Frame(columna, bg=BG)
+        self._pl_cabecera_anti.pack(fill="x")
+        self._boton_anti = tk.Button(
+            self._pl_cabecera_anti,
+            textvariable=self.var_pl_anti_titulo,
+            relief="flat",
+            bd=0,
+            bg=BG,
+            fg=FG,
+            activebackground=BG_HUE,
+            anchor="w",
+            cursor="hand2",
+            font=("DejaVu Sans", 9, "bold"),
+            command=self._pl_alternar_anti,
+        )
+        self._boton_anti.pack(fill="x")
+        marco = tk.Frame(columna, bg=BG)
+        self._pl_marco_anti = marco
+        barra = tk.Frame(marco, bg=BG)
+        barra.pack(fill="x", pady=(2, 2))
+        ttk.Button(
+            barra,
+            text="+ anti",
+            width=8,
+            command=self._pl_anti_agregar,
+        ).pack(side="left")
+        tk.Label(
+            barra,
+            text="ejemplo negativo: texto que NO es del tipo indicado",
+            bg=BG,
+            fg=MUTED,
+            font=("DejaVu Sans", 7),
+        ).pack(side="left", padx=(6, 0))
+        caja = tk.Frame(marco, bg=BG)
+        caja.pack(fill="x")
+        canvas = tk.Canvas(
+            caja, bg=BG, height=144, highlightthickness=0
+        )
+        barra_scroll = ttk.Scrollbar(
+            caja, orient="vertical", command=canvas.yview
+        )
+        canvas.configure(yscrollcommand=barra_scroll.set)
+        barra_scroll.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        interior = tk.Frame(canvas, bg=BG)
+        ventana = canvas.create_window((0, 0), window=interior, anchor="nw")
+        interior.bind(
+            "<Configure>",
+            lambda _e, c=canvas: c.configure(scrollregion=c.bbox("all")),
+        )
+        canvas.bind(
+            "<Configure>",
+            lambda e, c=canvas, w=ventana: c.itemconfigure(
+                w, width=max(1, e.width)
+            ),
+        )
+        for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            canvas.bind(
+                secuencia,
+                lambda e, c=canvas: self._rueda_canvas(e, c),
+            )
+        self._pl_anti_canvas = canvas
+        self._pl_anti_interior = interior
+        self._pl_anti_ventana = ventana
+        self._pl_anti_entradas = []
+
+    def _pl_alternar_orden_corpus(self) -> None:
+        marco = self.__dict__.get("_pl_marco_orden_corpus")
+        if marco is None:
+            return
+        self._pl_orden_corpus_abierto = not self._pl_orden_corpus_abierto
+        if self._pl_orden_corpus_abierto:
+            if not self._pl_orden_corpus_entradas:
+                self._pl_orden_corpus_agregar()
+            marco.pack(
+                side="top",
+                fill="x",
+                pady=(2, 4),
+                before=self._pl_cabecera_tarjetas,
+            )
+        else:
+            marco.pack_forget()
+        self._pl_actualizar_titulos_corpus()
+        self.after(30, self._pl_reubicar)
+
+    def _pl_alternar_anti(self) -> None:
+        marco = self.__dict__.get("_pl_marco_anti")
+        if marco is None:
+            return
+        self._pl_anti_abierto = not self._pl_anti_abierto
+        if self._pl_anti_abierto:
+            if not self._pl_anti_entradas:
+                self._pl_anti_agregar()
+            marco.pack(
+                side="top",
+                fill="x",
+                pady=(2, 4),
+                before=self._pl_cabecera_tarjetas,
+            )
+        else:
+            marco.pack_forget()
+        self._pl_actualizar_titulos_corpus()
+        self.after(30, self._pl_reubicar)
+
+    def _pl_actualizar_titulos_corpus(self) -> None:
+        variable = self.__dict__.get("var_pl_orden_corpus_titulo")
+        if variable is not None:
+            cantidad = len(self._pl_orden_corpus_valores())
+            variable.set(
+                titulo_orden_corpus(
+                    self.__dict__.get("_pl_orden_corpus_abierto", False),
+                    cantidad,
+                )
+            )
+        variable = self.__dict__.get("var_pl_anti_titulo")
+        if variable is not None:
+            cantidad = len(self._pl_anti_valores())
+            variable.set(
+                titulo_anti_ejemplos(
+                    self.__dict__.get("_pl_anti_abierto", False),
+                    cantidad,
+                )
+            )
+
+    def _pl_orden_corpus_reempacar(self) -> None:
+        for entrada in self._pl_orden_corpus_entradas:
+            try:
+                entrada["frame"].pack_forget()
+            except tk.TclError:
+                pass
+        for numero, entrada in enumerate(self._pl_orden_corpus_entradas, 1):
+            try:
+                entrada["numero"].configure(text=f"{numero}.")
+                entrada["frame"].pack(fill="x", pady=(0, 2))
+            except tk.TclError:
+                pass
+
+    def _pl_orden_corpus_agregar(
+        self, valor: str = "", indice: int | None = None, enfocar: bool = True
+    ) -> dict | None:
+        interior = self.__dict__.get("_pl_orden_corpus_interior")
+        if interior is None:
+            return None
+        fila = tk.Frame(interior, bg=BG)
+        numero = tk.Label(
+            fila,
+            text="",
+            width=3,
+            anchor="e",
+            bg=BG,
+            fg=MUTED,
+            font=("DejaVu Sans", 8),
+        )
+        numero.pack(side="left")
+        var = tk.StringVar(value=str(valor or ""))
+        entry = tk.Entry(
+            fila,
+            textvariable=var,
+            font=("DejaVu Sans", 9),
+            bg="#ffffff",
+            fg=FG,
+            relief="solid",
+            bd=1,
+        )
+        entry.pack(side="left", fill="x", expand=True, padx=(4, 4))
+        entrada = {
+            "frame": fila,
+            "numero": numero,
+            "var": var,
+            "entry": entry,
+        }
+        for texto, delta in (("↑", -1), ("↓", 1)):
+            tk.Button(
+                fila,
+                text=texto,
+                width=2,
+                relief="flat",
+                bd=0,
+                bg=BG_HUE,
+                fg=FG,
+                command=lambda e=entrada, d=delta: self._pl_orden_corpus_mover(e, d),
+            ).pack(side="right", padx=(2, 0))
+        tk.Button(
+            fila,
+            text="×",
+            width=2,
+            relief="flat",
+            bd=0,
+            bg=BG_HUE,
+            fg=FG,
+            command=lambda e=entrada: self._pl_orden_corpus_quitar(e),
+        ).pack(side="right", padx=(2, 0))
+        entry.bind(
+            "<KeyRelease>",
+            lambda _e: self._pl_actualizar_titulos_corpus(),
+        )
+        entry.bind(
+            "<Return>",
+            lambda _e, e=entrada: self._pl_orden_corpus_enter(e),
+        )
+        if indice is None or indice < 0 or indice > len(self._pl_orden_corpus_entradas):
+            self._pl_orden_corpus_entradas.append(entrada)
+        else:
+            self._pl_orden_corpus_entradas.insert(indice, entrada)
+        self._pl_orden_corpus_reempacar()
+        self._pl_actualizar_titulos_corpus()
+        if enfocar:
+            entry.focus_set()
+        return entrada
+
+    def _pl_orden_corpus_enter(self, entrada: dict) -> None:
+        try:
+            indice = self._pl_orden_corpus_entradas.index(entrada)
+        except ValueError:
+            indice = len(self._pl_orden_corpus_entradas) - 1
+        self._pl_orden_corpus_agregar("", indice=indice + 1)
+
+    def _pl_orden_corpus_mover(self, entrada: dict, delta: int) -> None:
+        try:
+            indice = self._pl_orden_corpus_entradas.index(entrada)
+        except ValueError:
+            return
+        destino = indice + delta
+        if not 0 <= destino < len(self._pl_orden_corpus_entradas):
+            return
+        otra = self._pl_orden_corpus_entradas[destino]
+        valor_actual = entrada["var"].get()
+        entrada["var"].set(otra["var"].get())
+        otra["var"].set(valor_actual)
+        self._pl_actualizar_titulos_corpus()
+
+    def _pl_orden_corpus_quitar(self, entrada: dict) -> None:
+        try:
+            self._pl_orden_corpus_entradas.remove(entrada)
+        except ValueError:
+            return
+        try:
+            entrada["frame"].destroy()
+        except tk.TclError:
+            pass
+        self._pl_orden_corpus_reempacar()
+        self._pl_actualizar_titulos_corpus()
+
+    def _pl_orden_corpus_valores(self) -> list[str]:
+        filas = self.__dict__.get("_pl_orden_corpus_entradas") or []
+        return normalizar_orden_corpus(
+            [entrada["var"].get() for entrada in filas]
+        )
+
+    def _pl_orden_corpus_cargar(self, valores: object) -> None:
+        filas = self.__dict__.get("_pl_orden_corpus_entradas")
+        if filas is None:
+            return
+        for entrada in list(filas):
+            try:
+                entrada["frame"].destroy()
+            except tk.TclError:
+                pass
+        self._pl_orden_corpus_entradas = []
+        for valor in normalizar_orden_corpus(valores):
+            self._pl_orden_corpus_agregar(valor, enfocar=False)
+        self._pl_actualizar_titulos_corpus()
+
+    def _pl_anti_reempacar(self) -> None:
+        for entrada in self._pl_anti_entradas:
+            try:
+                entrada["frame"].pack_forget()
+            except tk.TclError:
+                pass
+        for entrada in self._pl_anti_entradas:
+            try:
+                entrada["frame"].pack(fill="x", pady=(0, 3))
+            except tk.TclError:
+                pass
+
+    def _pl_anti_agregar(
+        self, tipo: str = "cita", texto: str = "", enfocar: bool = True
+    ) -> dict | None:
+        interior = self.__dict__.get("_pl_anti_interior")
+        if interior is None:
+            return None
+        fila = tk.Frame(interior, bg=BG)
+        var_tipo = tk.StringVar(value=(tipo or "cita").strip() or "otro")
+        combo = ttk.Combobox(
+            fila,
+            textvariable=var_tipo,
+            values=ANTI_TIPOS,
+            state="normal",
+            width=12,
+        )
+        combo.pack(side="left", anchor="n")
+        caja_texto = tk.Text(
+            fila,
+            height=2,
+            wrap="word",
+            font=("DejaVu Sans", 9),
+            bg="#ffffff",
+            fg=FG,
+            relief="solid",
+            bd=1,
+            padx=4,
+            pady=2,
+            undo=True,
+            highlightthickness=0,
+        )
+        if texto:
+            caja_texto.insert("1.0", texto)
+        caja_texto.pack(side="left", fill="x", expand=True, padx=(4, 4))
+        entrada = {
+            "frame": fila,
+            "tipo": var_tipo,
+            "combo": combo,
+            "texto": caja_texto,
+        }
+        tk.Button(
+            fila,
+            text="×",
+            width=2,
+            relief="flat",
+            bd=0,
+            bg=BG_HUE,
+            fg=FG,
+            command=lambda e=entrada: self._pl_anti_quitar(e),
+        ).pack(side="right", anchor="n")
+        caja_texto.bind(
+            "<KeyRelease>",
+            lambda _e: self._pl_actualizar_titulos_corpus(),
+        )
+        combo.bind(
+            "<<ComboboxSelected>>",
+            lambda _e: self._pl_actualizar_titulos_corpus(),
+        )
+        for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            caja_texto.bind(
+                secuencia, lambda e, w=caja_texto: self._rueda_texto(e, w)
+            )
+        self._pl_anti_entradas.append(entrada)
+        self._pl_anti_reempacar()
+        self._pl_actualizar_titulos_corpus()
+        if enfocar:
+            caja_texto.focus_set()
+        return entrada
+
+    def _pl_anti_quitar(self, entrada: dict) -> None:
+        try:
+            self._pl_anti_entradas.remove(entrada)
+        except ValueError:
+            return
+        try:
+            entrada["frame"].destroy()
+        except tk.TclError:
+            pass
+        self._pl_anti_reempacar()
+        self._pl_actualizar_titulos_corpus()
+
+    def _pl_anti_valores(self) -> list[dict]:
+        filas = self.__dict__.get("_pl_anti_entradas") or []
+        ejemplos: list[dict] = []
+        for entrada in filas:
+            try:
+                texto = entrada["texto"].get("1.0", "end-1c")
+                tipo = entrada["tipo"].get()
+            except (AttributeError, tk.TclError):
+                continue
+            ejemplos.append({"tipo": tipo, "texto": texto})
+        return normalizar_anti_ejemplos(ejemplos)
+
+    def _pl_anti_cargar(self, ejemplos: object) -> None:
+        filas = self.__dict__.get("_pl_anti_entradas")
+        if filas is None:
+            return
+        for entrada in list(filas):
+            try:
+                entrada["frame"].destroy()
+            except tk.TclError:
+                pass
+        self._pl_anti_entradas = []
+        for ejemplo in normalizar_anti_ejemplos(ejemplos):
+            self._pl_anti_agregar(
+                ejemplo.get("tipo", "otro"),
+                ejemplo.get("texto", ""),
+                enfocar=False,
+            )
+        self._pl_actualizar_titulos_corpus()
+
 
     # --------------------------------------------------------------- revisor
     def _pl_activar_revisor(self) -> None:
@@ -6263,6 +6812,9 @@ class Verificador(tk.Tk):
             self.var_pl_observaciones_titulo.set(
                 titulo_observaciones(self.__dict__.get("_pl_observaciones_abierto", False))
             )
+        self._pl_orden_corpus_cargar([])
+        self._pl_anti_cargar([])
+        self._pl_actualizar_titulos_corpus()
         # El revisor es de este documento: no se arrastran hallazgos ni marcas.
         self._pl_hallazgos = []
         self._pl_revision = set()
@@ -7333,6 +7885,8 @@ class Verificador(tk.Tk):
             proyecto=self.proyecto,
             base=base if isinstance(base, dict) else None,
             observaciones=self._pl_observaciones_texto(),
+            orden_corpus=self._pl_orden_corpus_valores(),
+            anti_ejemplos=self._pl_anti_valores(),
         )
         # Las marcas del revisor viajan con la plantilla; el resto del JSON las
         # ignora (son claves de trabajo humano, no de estructura).
@@ -7453,6 +8007,9 @@ class Verificador(tk.Tk):
         self.var_pl_observaciones_titulo.set(
             titulo_observaciones(self.__dict__.get("_pl_observaciones_abierto", False))
         )
+        self._pl_orden_corpus_cargar(datos.get("orden_corpus") or [])
+        self._pl_anti_cargar(datos.get("anti_ejemplos") or [])
+        self._pl_actualizar_titulos_corpus()
         self._pl_revision = _revision_de(datos)
         self._pl_hallazgos = []
         self._pl_corregidas = []

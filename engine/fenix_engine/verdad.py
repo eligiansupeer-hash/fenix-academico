@@ -198,6 +198,9 @@ def verdad_vacia(documento: str, proyecto: str = "") -> dict[str, Any]:
         "formato": "unidad",
         "nodos": [],
         "citas_generales": [],
+        # Aditivos para enseñar formato/estructura al sistema sin romper v2.
+        "orden_corpus": [],
+        "anti_ejemplos": [],
         "provenance": {
             "fecha": datetime.now(UTC).isoformat(timespec="seconds"),
             "autor": "SOVEREIGN",
@@ -481,6 +484,27 @@ def validar(v: dict) -> list[str]:
 
     _validar_arbol(datos.get("nodos", []), errores)
     _validar_citas(datos.get("citas_generales", []), "citas_generales", errores)
+
+    orden_corpus = datos.get("orden_corpus", [])
+    if not isinstance(orden_corpus, list):
+        errores.append("orden_corpus: debe ser una lista de textos")
+    else:
+        for indice, linea in enumerate(orden_corpus):
+            if not isinstance(linea, str):
+                errores.append(f"orden_corpus[{indice}]: debe ser texto")
+    anti_ejemplos = datos.get("anti_ejemplos", [])
+    if not isinstance(anti_ejemplos, list):
+        errores.append("anti_ejemplos: debe ser una lista")
+    else:
+        for indice, ejemplo in enumerate(anti_ejemplos):
+            if not isinstance(ejemplo, dict):
+                errores.append(
+                    f"anti_ejemplos[{indice}]: debe ser un objeto con tipo y texto"
+                )
+                continue
+            for campo in ("tipo", "texto"):
+                if not isinstance(ejemplo.get(campo, ""), str):
+                    errores.append(f"anti_ejemplos[{indice}].{campo}: debe ser texto")
 
     provenance = datos.get("provenance", {})
     if not isinstance(provenance, dict):

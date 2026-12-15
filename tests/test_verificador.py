@@ -73,8 +73,10 @@ from verificador import (  # noqa: E402
     mover_tarjeta,
     nombre_titulo_coinciden,
     nomenclatura_clave,
+    normalizar_anti_ejemplos,
     normalizar_busqueda,
     normalizar_consulta,
+    normalizar_orden_corpus,
     normalizar_panel,
     normalizar_pertenece_a,
     nueva_tarjeta,
@@ -3053,3 +3055,66 @@ def test_mostrar_tarjeta_nueva_cae_a_redibujar_si_falta_un_frame(tmp_path, monke
     tarjetas.append(nueva)
     app._pl_mostrar(nueva)
     assert llamadas == [nueva]
+
+
+# ------------------------- formato del corpus y anti-ejemplos (plantilla)
+def test_normalizar_orden_corpus_y_anti_ejemplos():
+    assert normalizar_orden_corpus(["  Portada ", "", "  ", "Unidad I"]) == [
+        "Portada",
+        "Unidad I",
+    ]
+    assert normalizar_orden_corpus("no-lista") == []
+    assert normalizar_anti_ejemplos(
+        [
+            {"tipo": "cita", "texto": "  Esto es una nota narrativa  "},
+            {"tipo": "", "texto": "sin tipo"},
+            {"tipo": "unidad", "texto": "   "},
+            "texto suelto",
+        ]
+    ) == [
+        {"tipo": "cita", "texto": "Esto es una nota narrativa"},
+        {"tipo": "otro", "texto": "sin tipo"},
+        {"tipo": "otro", "texto": "texto suelto"},
+    ]
+
+
+def test_construir_y_recargar_verdad_con_corpus_y_anti(tmp_path, monkeypatch):
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    from fenix_engine import verdad as modulo_verdad
+
+    verdad = construir_verdad(
+        _tarjetas_ejemplo(),
+        documento="programa.pdf",
+        proyecto="demo",
+        base=modulo_verdad.verdad_vacia("programa.pdf", "demo"),
+        orden_corpus=["Portada", "Fundamentación", "Unidad I", "Bibliografía"],
+        anti_ejemplos=[
+            {"tipo": "unidad", "texto": "Explicación narrativa que no es unidad"},
+            {"tipo": "cita", "texto": "Dos citas pegadas que parecen una sola"},
+        ],
+    )
+    assert modulo_verdad.validar(verdad) == []
+    assert verdad["orden_corpus"] == [
+        "Portada",
+        "Fundamentación",
+        "Unidad I",
+        "Bibliografía",
+    ]
+    assert verdad["anti_ejemplos"][0]["tipo"] == "unidad"
+    ruta = tmp_path / "verdad.json"
+    modulo_verdad.guardar(verdad, ruta)
+    vuelta = modulo_verdad.cargar(ruta)
+    assert vuelta["orden_corpus"] == verdad["orden_corpus"]
+    assert vuelta["anti_ejemplos"] == verdad["anti_ejemplos"]
+
+
+def test_validar_rechaza_corpus_o_anti_mal_tipados(tmp_path, monkeypatch):
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    from fenix_engine import verdad as modulo_verdad
+
+    verdad = modulo_verdad.verdad_vacia("programa.pdf", "demo")
+    verdad["orden_corpus"] = ["ok", 3]
+    verdad["anti_ejemplos"] = [{"tipo": "cita", "texto": 7}]
+    errores = modulo_verdad.validar(verdad)
+    assert any("orden_corpus[1]" in e for e in errores)
+    assert any("anti_ejemplos[0].texto" in e for e in errores)
