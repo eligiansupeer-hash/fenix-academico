@@ -21,3 +21,18 @@ python tools/neuro_lab.py --probar-api
 ```
 
 No modifica `engine/fenix_engine/parse.py`, las plantillas humanas ni los tests. Los perfiles/caché generados están en `.gitignore`.
+
+## Resultado de la primera corrida (aislada)
+
+- 33 proyectos procesados; en las 9 plantillas el candidato ganador fue el parser actual en 8 y
+  `actual_sin_membrete_y_marcadores` en Auditoría; el parser neuronal simple quedó como candidato
+  alternativo y en documentos desconocidos se usa cuando el auditor lo puntúa mejor.
+- Aprendizaje: se generaron perfiles por huella y `neuronas_aprendidas.json` (palabras de
+  encabezados fuera del vocabulario semilla) cuando el puntaje superó el umbral; los archivos
+  runtime están ignorados por git.
+- Pool de APIs probado con una petición mínima: respondieron HTTP 200 **Gemini** y **Inferway**;
+  Numes devolvió 200 con contenido vacío/429 según cuenta, Groq/OpenRouter 404 por modelo,
+  Crowllm 503, Experiential 429, NVIDIA/SambaNova 410, Omniroute sin servicio. El pool rota solo
+  y no rompe si todos fallan. La IA solo propone un plan candidato; nunca valida.
+- No se tocó `parse.py`, ni plantillas humanas, ni tests existentes. Los fallos de calibración del
+  parser siguen existiendo hasta que se integren las mejoras medidas.
