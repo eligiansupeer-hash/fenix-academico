@@ -3115,24 +3115,42 @@ def test_normalizar_orden_corpus_y_anti_ejemplos():
         [
             "  Portada ",
             "",
-            {"texto": "Unidad I", "pertenencia": "unidad", "pagina": "3"},
+            {
+                "texto": "Unidad I",
+                "pertenencia": "unidad",
+                "pagina": "3",
+                "nota": "  empieza en la pág. 3  ",
+            },
             {"texto": "Introducción", "pertenencia": "subtítulo", "pagina": ""},
         ]
     ) == [
         {"texto": "Portada", "pertenencia": "", "pagina": ""},
-        {"texto": "Unidad I", "pertenencia": "unidad", "pagina": 3},
+        {
+            "texto": "Unidad I",
+            "pertenencia": "unidad",
+            "pagina": 3,
+            "nota": "empieza en la pág. 3",
+        },
         {"texto": "Introducción", "pertenencia": "subtítulo", "pagina": ""},
     ]
     assert normalizar_orden_corpus("no-lista") == []
     assert normalizar_anti_ejemplos(
         [
-            {"tipo": "cita", "texto": "  Esto es una nota narrativa  "},
+            {
+                "tipo": "cita",
+                "texto": "  Esto es una nota narrativa  ",
+                "nota": "  lo aclara el docente  ",
+            },
             {"tipo": "", "texto": "sin tipo"},
             {"tipo": "unidad", "texto": "   "},
             "texto suelto",
         ]
     ) == [
-        {"tipo": "cita", "texto": "Esto es una nota narrativa"},
+        {
+            "tipo": "cita",
+            "texto": "Esto es una nota narrativa",
+            "nota": "lo aclara el docente",
+        },
         {"tipo": "otro", "texto": "sin tipo"},
         {"tipo": "otro", "texto": "texto suelto"},
     ]
@@ -3148,20 +3166,35 @@ def test_construir_y_recargar_verdad_con_corpus_y_anti(tmp_path, monkeypatch):
         proyecto="demo",
         base=modulo_verdad.verdad_vacia("programa.pdf", "demo"),
         orden_corpus=[
-            {"texto": "Portada", "pertenencia": "portada", "pagina": 1},
+            {
+                "texto": "Portada",
+                "pertenencia": "portada",
+                "pagina": 1,
+                "nota": "observación adjunta",
+            },
             {"texto": "Unidad I", "pertenencia": "unidad", "pagina": "4"},
         ],
         anti_ejemplos=[
-            {"tipo": "unidad", "texto": "Explicación narrativa que no es unidad"},
+            {
+                "tipo": "unidad",
+                "texto": "Explicación narrativa que no es unidad",
+                "nota": "aclaración humana",
+            },
             {"tipo": "cita", "texto": "Dos citas pegadas que parecen una sola"},
         ],
     )
     assert modulo_verdad.validar(verdad) == []
     assert verdad["orden_corpus"] == [
-        {"texto": "Portada", "pertenencia": "portada", "pagina": 1},
+        {
+            "texto": "Portada",
+            "pertenencia": "portada",
+            "pagina": 1,
+            "nota": "observación adjunta",
+        },
         {"texto": "Unidad I", "pertenencia": "unidad", "pagina": 4},
     ]
     assert verdad["anti_ejemplos"][0]["tipo"] == "unidad"
+    assert verdad["anti_ejemplos"][0]["nota"] == "aclaración humana"
     ruta = tmp_path / "verdad.json"
     modulo_verdad.guardar(verdad, ruta)
     vuelta = modulo_verdad.cargar(ruta)
@@ -3174,8 +3207,14 @@ def test_validar_rechaza_corpus_o_anti_mal_tipados(tmp_path, monkeypatch):
     from fenix_engine import verdad as modulo_verdad
 
     verdad = modulo_verdad.verdad_vacia("programa.pdf", "demo")
-    verdad["orden_corpus"] = ["ok", 3]
-    verdad["anti_ejemplos"] = [{"tipo": "cita", "texto": 7}]
+    verdad["orden_corpus"] = [
+        "ok",
+        3,
+        {"texto": "U", "pertenencia": "unidad", "pagina": 1, "nota": 5},
+    ]
+    verdad["anti_ejemplos"] = [{"tipo": "cita", "texto": 7, "nota": []}]
     errores = modulo_verdad.validar(verdad)
     assert any("orden_corpus[1]" in e for e in errores)
+    assert any("orden_corpus[2].nota" in e for e in errores)
     assert any("anti_ejemplos[0].texto" in e for e in errores)
+    assert any("anti_ejemplos[0].nota" in e for e in errores)

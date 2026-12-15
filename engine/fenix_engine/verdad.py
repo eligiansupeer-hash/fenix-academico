@@ -498,7 +498,7 @@ def validar(v: dict) -> list[str]:
                     "{texto, pertenencia, pagina}"
                 )
                 continue
-            for campo in ("texto", "pertenencia"):
+            for campo in ("texto", "pertenencia", "nota"):
                 if campo in linea and not isinstance(linea.get(campo), str):
                     errores.append(
                         f"orden_corpus[{indice}].{campo}: debe ser texto"
@@ -509,8 +509,6 @@ def validar(v: dict) -> list[str]:
                 errores.append(
                     f"orden_corpus[{indice}].pagina: debe ser número o texto"
                 )
-            if not isinstance(linea.get("texto", ""), str):
-                errores.append(f"orden_corpus[{indice}].texto: debe ser texto")
     anti_ejemplos = datos.get("anti_ejemplos", [])
     if not isinstance(anti_ejemplos, list):
         errores.append("anti_ejemplos: debe ser una lista")
@@ -521,7 +519,7 @@ def validar(v: dict) -> list[str]:
                     f"anti_ejemplos[{indice}]: debe ser un objeto con tipo y texto"
                 )
                 continue
-            for campo in ("tipo", "texto"):
+            for campo in ("tipo", "texto", "nota"):
                 if not isinstance(ejemplo.get(campo, ""), str):
                     errores.append(f"anti_ejemplos[{indice}].{campo}: debe ser texto")
 

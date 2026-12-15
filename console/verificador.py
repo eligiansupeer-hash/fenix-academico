@@ -2344,20 +2344,23 @@ def normalizar_orden_corpus(valores: object) -> list[dict]:
             texto = valor.strip()
             pertenencia = ""
             pagina: int | str = ""
+            nota = ""
         elif isinstance(valor, dict):
             texto = str(valor.get("texto") or "").strip()
             pertenencia = str(valor.get("pertenencia") or "").strip()
             pagina = _pagina_corpus(valor.get("pagina"))
+            nota = str(valor.get("nota") or "").strip()
         else:
             continue
         if texto:
-            salida.append(
-                {
-                    "texto": texto,
-                    "pertenencia": pertenencia,
-                    "pagina": pagina,
-                }
-            )
+            item = {
+                "texto": texto,
+                "pertenencia": pertenencia,
+                "pagina": pagina,
+            }
+            if nota:
+                item["nota"] = nota
+            salida.append(item)
     return salida
 
 
@@ -2371,16 +2374,21 @@ def normalizar_anti_ejemplos(ejemplos: object) -> list[dict]:
         return []
     salida: list[dict] = []
     for ejemplo in ejemplos:
+        nota = ""
         if isinstance(ejemplo, str):
             tipo = "otro"
             texto = ejemplo.strip()
         elif isinstance(ejemplo, dict):
             tipo = str(ejemplo.get("tipo") or "otro").strip() or "otro"
             texto = str(ejemplo.get("texto") or "").strip()
+            nota = str(ejemplo.get("nota") or "").strip()
         else:
             continue
         if texto:
-            salida.append({"tipo": tipo, "texto": texto})
+            item = {"tipo": tipo, "texto": texto}
+            if nota:
+                item["nota"] = nota
+            salida.append(item)
     return salida
 
 
@@ -5743,13 +5751,16 @@ class Verificador(tk.Tk):
         texto: str = "",
         pertenencia: str = "",
         pagina: object = "",
+        nota: str = "",
         indice: int | None = None,
         enfocar: bool = True,
     ) -> dict | None:
         interior = self.__dict__.get("_pl_orden_corpus_interior")
         if interior is None:
             return None
-        fila = tk.Frame(interior, bg=BG)
+        contenedor = tk.Frame(interior, bg=BG)
+        fila = tk.Frame(contenedor, bg=BG)
+        fila.pack(fill="x")
         numero = tk.Label(
             fila,
             text="",
@@ -5771,38 +5782,22 @@ class Verificador(tk.Tk):
             bd=1,
         )
         entry.pack(side="left", fill="x", expand=True, padx=(4, 4))
-        entrada = {
-            "frame": fila,
-            "numero": numero,
-            "var": var,
-            "entry": entry,
-        }
-        for texto_boton, delta in (("↑", -1), ("↓", 1)):
-            tk.Button(
-                fila,
-                text=texto_boton,
-                width=2,
-                relief="flat",
-                bd=0,
-                bg=BG_HUE,
-                fg=FG,
-                command=lambda e=entrada, d=delta: self._pl_orden_corpus_mover(e, d),
-            ).pack(side="right", padx=(2, 0))
-        tk.Button(
-            fila,
-            text="×",
-            width=2,
-            relief="flat",
-            bd=0,
-            bg=BG_HUE,
-            fg=FG,
-            command=lambda e=entrada: self._pl_orden_corpus_quitar(e),
-        ).pack(side="right", padx=(2, 0))
+        derecha = tk.Frame(fila, bg=BG)
+        derecha.pack(side="right")
+        var_pertenencia = tk.StringVar(value=str(pertenencia or ""))
+        combo = ttk.Combobox(
+            derecha,
+            textvariable=var_pertenencia,
+            values=PERTENENCIAS_CORPUS,
+            state="normal",
+            width=11,
+        )
+        combo.pack(side="left", padx=(0, 2))
         var_pagina = tk.StringVar(
             value="" if pagina is None else str(pagina)
         )
         entrada_pagina = tk.Entry(
-            fila,
+            derecha,
             textvariable=var_pagina,
             width=4,
             justify="center",
@@ -5812,23 +5807,85 @@ class Verificador(tk.Tk):
             relief="solid",
             bd=1,
         )
-        entrada_pagina.pack(side="right", padx=(2, 2))
-        var_pertenencia = tk.StringVar(value=str(pertenencia or ""))
-        combo = ttk.Combobox(
-            fila,
-            textvariable=var_pertenencia,
-            values=PERTENENCIAS_CORPUS,
-            state="normal",
-            width=12,
+        entrada_pagina.pack(side="left", padx=(0, 2))
+        boton_nota = tk.Button(
+            derecha,
+            text="nota ✓" if str(nota or "").strip() else "+ nota",
+            relief="flat",
+            bd=0,
+            bg=BG_HUE,
+            fg=MUTED,
+            activebackground=ACCENT,
+            activeforeground="#ffffff",
+            cursor="hand2",
+            font=("DejaVu Sans", 7),
         )
-        combo.pack(side="right", padx=(2, 2))
-        entrada.update(
-            {
-                "pertenencia": var_pertenencia,
-                "combo": combo,
-                "pagina": var_pagina,
-                "entry_pagina": entrada_pagina,
-            }
+        boton_nota.pack(side="left", padx=(0, 2))
+        entrada = {
+            "frame": contenedor,
+            "fila": fila,
+            "numero": numero,
+            "var": var,
+            "entry": entry,
+            "pertenencia": var_pertenencia,
+            "combo": combo,
+            "pagina": var_pagina,
+            "entry_pagina": entrada_pagina,
+            "boton_nota": boton_nota,
+            "nota_visible": bool(str(nota or "").strip()),
+        }
+        for texto_boton, delta in (("↑", -1), ("↓", 1)):
+            tk.Button(
+                derecha,
+                text=texto_boton,
+                width=2,
+                relief="flat",
+                bd=0,
+                bg=BG_HUE,
+                fg=FG,
+                command=lambda e=entrada, d=delta: self._pl_orden_corpus_mover(e, d),
+            ).pack(side="left", padx=(0, 2))
+        tk.Button(
+            derecha,
+            text="×",
+            width=2,
+            relief="flat",
+            bd=0,
+            bg=BG_HUE,
+            fg=FG,
+            command=lambda e=entrada: self._pl_orden_corpus_quitar(e),
+        ).pack(side="left")
+        marco_nota = tk.Frame(contenedor, bg=BG)
+        tk.Label(
+            marco_nota,
+            text="nota:",
+            bg=BG,
+            fg=MUTED,
+            font=("DejaVu Sans", 7),
+        ).pack(side="left", padx=(0, 3))
+        nota_texto = tk.Text(
+            marco_nota,
+            height=2,
+            wrap="word",
+            font=("DejaVu Sans", 9),
+            bg="#ffffff",
+            fg=FG,
+            relief="solid",
+            bd=1,
+            padx=4,
+            pady=2,
+            undo=True,
+            highlightthickness=0,
+        )
+        if str(nota or ""):
+            nota_texto.insert("1.0", str(nota))
+        nota_texto.pack(side="left", fill="x", expand=True)
+        entrada["marco_nota"] = marco_nota
+        entrada["nota_texto"] = nota_texto
+        if entrada["nota_visible"]:
+            marco_nota.pack(fill="x", padx=(24, 4), pady=(2, 3))
+        boton_nota.configure(
+            command=lambda e=entrada: self._pl_orden_corpus_alternar_nota(e)
         )
         entry.bind(
             "<KeyRelease>",
@@ -5842,6 +5899,14 @@ class Verificador(tk.Tk):
             "<<ComboboxSelected>>",
             lambda _e: self._pl_actualizar_titulos_corpus(),
         )
+        nota_texto.bind(
+            "<KeyRelease>",
+            lambda _e, e=entrada: self._pl_orden_corpus_nota_cambio(e),
+        )
+        for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            nota_texto.bind(
+                secuencia, lambda e, w=nota_texto: self._rueda_texto(e, w)
+            )
         entry.bind(
             "<Return>",
             lambda _e, e=entrada: self._pl_orden_corpus_enter(e),
@@ -5856,12 +5921,49 @@ class Verificador(tk.Tk):
             entry.focus_set()
         return entrada
 
+    def _pl_orden_corpus_texto_nota(self, entrada: dict) -> str:
+        widget = entrada.get("nota_texto")
+        if widget is None:
+            return ""
+        try:
+            return widget.get("1.0", "end-1c")
+        except tk.TclError:
+            return ""
+
+    def _pl_orden_corpus_nota_cambio(self, entrada: dict) -> None:
+        texto = self._pl_orden_corpus_texto_nota(entrada).strip()
+        boton = entrada.get("boton_nota")
+        if boton is not None:
+            try:
+                boton.configure(text="nota ✓" if texto else "+ nota")
+            except tk.TclError:
+                pass
+
+    def _pl_orden_corpus_alternar_nota(self, entrada: dict) -> None:
+        marco = entrada.get("marco_nota")
+        if marco is None:
+            return
+        if entrada.get("nota_visible"):
+            try:
+                marco.pack_forget()
+            except tk.TclError:
+                pass
+            entrada["nota_visible"] = False
+        else:
+            try:
+                marco.pack(fill="x", padx=(24, 4), pady=(2, 3))
+                entrada["nota_texto"].focus_set()
+            except tk.TclError:
+                pass
+            entrada["nota_visible"] = True
+        self._pl_orden_corpus_nota_cambio(entrada)
+
     def _pl_orden_corpus_enter(self, entrada: dict) -> None:
         try:
             indice = self._pl_orden_corpus_entradas.index(entrada)
         except ValueError:
             indice = len(self._pl_orden_corpus_entradas) - 1
-        self._pl_orden_corpus_agregar("", "", "", indice=indice + 1)
+        self._pl_orden_corpus_agregar(indice=indice + 1)
 
     def _pl_orden_corpus_mover(self, entrada: dict, delta: int) -> None:
         try:
@@ -5876,6 +5978,27 @@ class Verificador(tk.Tk):
             valor_actual = entrada[campo].get()
             entrada[campo].set(otra[campo].get())
             otra[campo].set(valor_actual)
+        nota_actual = self._pl_orden_corpus_texto_nota(entrada)
+        nota_otra = self._pl_orden_corpus_texto_nota(otra)
+        entrada["nota_texto"].delete("1.0", "end")
+        entrada["nota_texto"].insert("1.0", nota_otra)
+        otra["nota_texto"].delete("1.0", "end")
+        otra["nota_texto"].insert("1.0", nota_actual)
+        for fila in (entrada, otra):
+            tiene = bool(self._pl_orden_corpus_texto_nota(fila).strip())
+            marco = fila.get("marco_nota")
+            visible = bool(fila.get("nota_visible"))
+            if marco is not None:
+                try:
+                    if tiene and not visible:
+                        marco.pack(fill="x", padx=(24, 4), pady=(2, 3))
+                        fila["nota_visible"] = True
+                    elif not tiene and visible:
+                        marco.pack_forget()
+                        fila["nota_visible"] = False
+                except tk.TclError:
+                    pass
+            self._pl_orden_corpus_nota_cambio(fila)
         self._pl_actualizar_titulos_corpus()
 
     def _pl_orden_corpus_quitar(self, entrada: dict) -> None:
@@ -5898,6 +6021,7 @@ class Verificador(tk.Tk):
                     "texto": entrada["var"].get(),
                     "pertenencia": entrada.get("pertenencia", entrada["var"]).get(),
                     "pagina": entrada.get("pagina", entrada["var"]).get(),
+                    "nota": self._pl_orden_corpus_texto_nota(entrada),
                 }
                 for entrada in filas
             ]
@@ -5918,6 +6042,7 @@ class Verificador(tk.Tk):
                 valor.get("texto", ""),
                 valor.get("pertenencia", ""),
                 valor.get("pagina", ""),
+                valor.get("nota", ""),
                 enfocar=False,
             )
         self._pl_actualizar_titulos_corpus()
@@ -5934,13 +6059,56 @@ class Verificador(tk.Tk):
             except tk.TclError:
                 pass
 
+    def _pl_anti_texto_nota(self, entrada: dict) -> str:
+        widget = entrada.get("nota_texto")
+        if widget is None:
+            return ""
+        try:
+            return widget.get("1.0", "end-1c")
+        except tk.TclError:
+            return ""
+
+    def _pl_anti_nota_cambio(self, entrada: dict) -> None:
+        texto = self._pl_anti_texto_nota(entrada).strip()
+        boton = entrada.get("boton_nota")
+        if boton is not None:
+            try:
+                boton.configure(text="nota ✓" if texto else "+ nota")
+            except tk.TclError:
+                pass
+
+    def _pl_anti_alternar_nota(self, entrada: dict) -> None:
+        marco = entrada.get("marco_nota")
+        if marco is None:
+            return
+        if entrada.get("nota_visible"):
+            try:
+                marco.pack_forget()
+            except tk.TclError:
+                pass
+            entrada["nota_visible"] = False
+        else:
+            try:
+                marco.pack(fill="x", padx=(4, 4), pady=(2, 3))
+                entrada["nota_texto"].focus_set()
+            except tk.TclError:
+                pass
+            entrada["nota_visible"] = True
+        self._pl_anti_nota_cambio(entrada)
+
     def _pl_anti_agregar(
-        self, tipo: str = "cita", texto: str = "", enfocar: bool = True
+        self,
+        tipo: str = "cita",
+        texto: str = "",
+        nota: str = "",
+        enfocar: bool = True,
     ) -> dict | None:
         interior = self.__dict__.get("_pl_anti_interior")
         if interior is None:
             return None
-        fila = tk.Frame(interior, bg=BG)
+        contenedor = tk.Frame(interior, bg=BG)
+        fila = tk.Frame(contenedor, bg=BG)
+        fila.pack(fill="x")
         var_tipo = tk.StringVar(value=(tipo or "cita").strip() or "otro")
         combo = ttk.Combobox(
             fila,
@@ -5968,13 +6136,30 @@ class Verificador(tk.Tk):
             caja_texto.insert("1.0", texto)
         caja_texto.pack(side="left", fill="x", expand=True, padx=(4, 4))
         entrada = {
-            "frame": fila,
+            "frame": contenedor,
+            "fila": fila,
             "tipo": var_tipo,
             "combo": combo,
             "texto": caja_texto,
+            "nota_visible": bool(str(nota or "").strip()),
         }
+        derecha = tk.Frame(fila, bg=BG)
+        derecha.pack(side="right", anchor="n")
+        boton_nota = tk.Button(
+            derecha,
+            text="nota ✓" if str(nota or "").strip() else "+ nota",
+            relief="flat",
+            bd=0,
+            bg=BG_HUE,
+            fg=MUTED,
+            activebackground=ACCENT,
+            activeforeground="#ffffff",
+            cursor="hand2",
+            font=("DejaVu Sans", 7),
+        )
+        boton_nota.pack(side="left", padx=(0, 2))
         tk.Button(
-            fila,
+            derecha,
             text="×",
             width=2,
             relief="flat",
@@ -5982,10 +6167,47 @@ class Verificador(tk.Tk):
             bg=BG_HUE,
             fg=FG,
             command=lambda e=entrada: self._pl_anti_quitar(e),
-        ).pack(side="right", anchor="n")
+        ).pack(side="left")
+        marco_nota = tk.Frame(contenedor, bg=BG)
+        tk.Label(
+            marco_nota,
+            text="nota:",
+            bg=BG,
+            fg=MUTED,
+            font=("DejaVu Sans", 7),
+        ).pack(side="left", padx=(0, 3))
+        nota_texto = tk.Text(
+            marco_nota,
+            height=2,
+            wrap="word",
+            font=("DejaVu Sans", 9),
+            bg="#ffffff",
+            fg=FG,
+            relief="solid",
+            bd=1,
+            padx=4,
+            pady=2,
+            undo=True,
+            highlightthickness=0,
+        )
+        if str(nota or ""):
+            nota_texto.insert("1.0", str(nota))
+        nota_texto.pack(side="left", fill="x", expand=True)
+        entrada["marco_nota"] = marco_nota
+        entrada["nota_texto"] = nota_texto
+        entrada["boton_nota"] = boton_nota
+        if entrada["nota_visible"]:
+            marco_nota.pack(fill="x", padx=(4, 4), pady=(2, 3))
+        boton_nota.configure(
+            command=lambda e=entrada: self._pl_anti_alternar_nota(e)
+        )
         caja_texto.bind(
             "<KeyRelease>",
             lambda _e: self._pl_actualizar_titulos_corpus(),
+        )
+        nota_texto.bind(
+            "<KeyRelease>",
+            lambda _e, e=entrada: self._pl_anti_nota_cambio(e),
         )
         combo.bind(
             "<<ComboboxSelected>>",
@@ -5994,6 +6216,9 @@ class Verificador(tk.Tk):
         for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             caja_texto.bind(
                 secuencia, lambda e, w=caja_texto: self._rueda_texto(e, w)
+            )
+            nota_texto.bind(
+                secuencia, lambda e, w=nota_texto: self._rueda_texto(e, w)
             )
         self._pl_anti_entradas.append(entrada)
         self._pl_anti_reempacar()
@@ -6023,7 +6248,13 @@ class Verificador(tk.Tk):
                 tipo = entrada["tipo"].get()
             except (AttributeError, tk.TclError):
                 continue
-            ejemplos.append({"tipo": tipo, "texto": texto})
+            ejemplos.append(
+                {
+                    "tipo": tipo,
+                    "texto": texto,
+                    "nota": self._pl_anti_texto_nota(entrada),
+                }
+            )
         return normalizar_anti_ejemplos(ejemplos)
 
     def _pl_anti_cargar(self, ejemplos: object) -> None:
@@ -6040,10 +6271,10 @@ class Verificador(tk.Tk):
             self._pl_anti_agregar(
                 ejemplo.get("tipo", "otro"),
                 ejemplo.get("texto", ""),
+                ejemplo.get("nota", ""),
                 enfocar=False,
             )
         self._pl_actualizar_titulos_corpus()
-
 
     # --------------------------------------------------------------- revisor
     def _pl_activar_revisor(self) -> None:
