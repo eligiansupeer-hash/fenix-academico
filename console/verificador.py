@@ -5660,7 +5660,7 @@ class Verificador(tk.Tk):
         ).pack(side="right", padx=(4, 0))
         tk.Label(
             barra,
-            text="nivel estructural · pertenencia · pág. — orden del documento",
+            text="nivel · pertenencia · pág. — orden del documento",
             bg=BG,
             fg=MUTED,
             font=("DejaVu Sans", 7),
