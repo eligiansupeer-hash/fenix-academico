@@ -12,6 +12,7 @@ from verificador import (  # noqa: E402
     COINCIDENCIA_BG,
     ESTADO_BORRADOR,
     ESTADO_COMPLETA,
+    ESTADO_INCOMPLETA,
     ESTADO_SIN_PLANTILLA,
     HISTORIAL_BG,
     MARGEN_SCROLL_NUEVA,
@@ -2850,6 +2851,20 @@ def test_estado_plantilla_distingue_completa_borrador_y_sin(tmp_path, monkeypatc
         json.dumps({"esquema": 2, "nodos": [{"id": "n1", "titulo": "U1"}]}),
         encoding="utf-8",
     )
+    assert estado_plantilla_en_verdad(verdad) == ESTADO_INCOMPLETA
+    (verdad / "verdad.json").write_text(
+        json.dumps(
+            {
+                "esquema": 2,
+                "nodos": [{"id": "n1", "titulo": "U1"}],
+                "orden_corpus": [
+                    {"texto": "Unidad 1", "pertenencia": "unidad", "pagina": 1}
+                ],
+                "anti_ejemplos": [],
+            }
+        ),
+        encoding="utf-8",
+    )
     assert estado_plantilla_en_verdad(verdad) == ESTADO_COMPLETA
     documento = tmp_path / "programa-a.pdf"
     assert estado_plantilla_documento(documento) == ESTADO_COMPLETA
@@ -2868,7 +2883,16 @@ def test_selector_filtra_sin_plantilla_y_se_actualiza_al_completar(
     verdad_a = carpeta / "programa-a" / "verdad"
     verdad_a.mkdir(parents=True)
     (verdad_a / "verdad.json").write_text(
-        json.dumps({"esquema": 2, "nodos": [{"id": "n1", "titulo": "U1"}]}),
+        json.dumps(
+            {
+                "esquema": 2,
+                "nodos": [{"id": "n1", "titulo": "U1"}],
+                "orden_corpus": [
+                    {"texto": "Unidad 1", "pertenencia": "unidad", "pagina": 1}
+                ],
+                "anti_ejemplos": [],
+            }
+        ),
         encoding="utf-8",
     )
     verdad_b = carpeta / "programa-b" / "verdad"
@@ -2898,7 +2922,16 @@ def test_selector_filtra_sin_plantilla_y_se_actualiza_al_completar(
     verdad_c = carpeta / "programa-c" / "verdad"
     verdad_c.mkdir(parents=True)
     (verdad_c / "verdad.json").write_text(
-        json.dumps({"esquema": 2, "nodos": [{"id": "n1", "titulo": "U1"}]}),
+        json.dumps(
+            {
+                "esquema": 2,
+                "nodos": [{"id": "n1", "titulo": "U1"}],
+                "orden_corpus": [
+                    {"texto": "Unidad 1", "pertenencia": "unidad", "pagina": 1}
+                ],
+                "anti_ejemplos": [],
+            }
+        ),
         encoding="utf-8",
     )
     despues = programas_para_selector(
@@ -2906,6 +2939,25 @@ def test_selector_filtra_sin_plantilla_y_se_actualiza_al_completar(
     )
     visibles = [fila["documento"].name for fila in despues if fila["visible"]]
     assert visibles == ["programa-b.pdf"]
+
+
+def test_selector_muestra_plantilla_vieja_como_datos_incompletos(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    documento = tmp_path / "vieja.pdf"
+    documento.write_bytes(b"%PDF")
+    verdad = tmp_path / "fenix" / "proyectos" / "vieja" / "verdad"
+    verdad.mkdir(parents=True)
+    (verdad / "verdad.json").write_text(
+        json.dumps({"esquema": 2, "nodos": [{"id": "n1", "titulo": "U1"}]}),
+        encoding="utf-8",
+    )
+    filas = programas_para_selector(
+        [documento], estado_plantilla_documento, solo_pendientes=True
+    )
+    assert filas[0]["estado"] == ESTADO_INCOMPLETA
+    assert filas[0]["visible"] is True
+    assert filas[0]["etiqueta"] == "DATOS INCOMPLETOS"
 
 
 # ------------------------------ inserción incremental de tarjetas en Plantilla
@@ -3059,9 +3111,17 @@ def test_mostrar_tarjeta_nueva_cae_a_redibujar_si_falta_un_frame(tmp_path, monke
 
 # ------------------------- formato del corpus y anti-ejemplos (plantilla)
 def test_normalizar_orden_corpus_y_anti_ejemplos():
-    assert normalizar_orden_corpus(["  Portada ", "", "  ", "Unidad I"]) == [
-        "Portada",
-        "Unidad I",
+    assert normalizar_orden_corpus(
+        [
+            "  Portada ",
+            "",
+            {"texto": "Unidad I", "pertenencia": "unidad", "pagina": "3"},
+            {"texto": "Introducción", "pertenencia": "subtítulo", "pagina": ""},
+        ]
+    ) == [
+        {"texto": "Portada", "pertenencia": "", "pagina": ""},
+        {"texto": "Unidad I", "pertenencia": "unidad", "pagina": 3},
+        {"texto": "Introducción", "pertenencia": "subtítulo", "pagina": ""},
     ]
     assert normalizar_orden_corpus("no-lista") == []
     assert normalizar_anti_ejemplos(
@@ -3087,7 +3147,10 @@ def test_construir_y_recargar_verdad_con_corpus_y_anti(tmp_path, monkeypatch):
         documento="programa.pdf",
         proyecto="demo",
         base=modulo_verdad.verdad_vacia("programa.pdf", "demo"),
-        orden_corpus=["Portada", "Fundamentación", "Unidad I", "Bibliografía"],
+        orden_corpus=[
+            {"texto": "Portada", "pertenencia": "portada", "pagina": 1},
+            {"texto": "Unidad I", "pertenencia": "unidad", "pagina": "4"},
+        ],
         anti_ejemplos=[
             {"tipo": "unidad", "texto": "Explicación narrativa que no es unidad"},
             {"tipo": "cita", "texto": "Dos citas pegadas que parecen una sola"},
@@ -3095,10 +3158,8 @@ def test_construir_y_recargar_verdad_con_corpus_y_anti(tmp_path, monkeypatch):
     )
     assert modulo_verdad.validar(verdad) == []
     assert verdad["orden_corpus"] == [
-        "Portada",
-        "Fundamentación",
-        "Unidad I",
-        "Bibliografía",
+        {"texto": "Portada", "pertenencia": "portada", "pagina": 1},
+        {"texto": "Unidad I", "pertenencia": "unidad", "pagina": 4},
     ]
     assert verdad["anti_ejemplos"][0]["tipo"] == "unidad"
     ruta = tmp_path / "verdad.json"

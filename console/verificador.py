@@ -78,16 +78,19 @@ def listar_documentos(carpeta: Path) -> list[Path]:
 # guardada (verdad/verdad.json válida y con contenido); un borrador automático
 # todavía no cuenta como plantilla terminada.
 ESTADO_COMPLETA = "completa"
+ESTADO_INCOMPLETA = "incompleta"
 ESTADO_BORRADOR = "borrador"
 ESTADO_SIN_PLANTILLA = "sin_plantilla"
 ETIQUETA_ESTADO = {
     ESTADO_SIN_PLANTILLA: "SIN PLANTILLA",
+    ESTADO_INCOMPLETA: "DATOS INCOMPLETOS",
     ESTADO_BORRADOR: "BORRADOR",
     ESTADO_COMPLETA: "CON PLANTILLA",
 }
 # Colores de fila del selector de archivos (fondo, texto, borde).
 COLORES_ESTADO = {
     ESTADO_SIN_PLANTILLA: ("#fff3d1", "#6b4a00", "#e0b44c"),
+    ESTADO_INCOMPLETA: ("#ffe8d2", "#7a3b00", "#e09a55"),
     ESTADO_BORRADOR: ("#e1f0fc", "#0b4d78", "#7fb4dd"),
     ESTADO_COMPLETA: ("#e2f5e9", "#155c39", "#7cc49b"),
 }
@@ -126,6 +129,18 @@ def estado_plantilla_en_verdad(carpeta_verdad: Path) -> str:
         if isinstance(datos, dict) and (
             datos.get("nodos") or datos.get("citas_generales")
         ):
+            # Plantillas anteriores a las funciones nuevas (orden_corpus /
+            # anti_ejemplos) o sin el orden del corpus cargado quedan visibles
+            # como datos incompletos para completarlas más adelante.
+            orden = datos.get("orden_corpus")
+            anti = datos.get("anti_ejemplos")
+            if (
+                not isinstance(orden, list)
+                or not orden
+                or "anti_ejemplos" not in datos
+                or not isinstance(anti, list)
+            ):
+                return ESTADO_INCOMPLETA
             return ESTADO_COMPLETA
         return ESTADO_BORRADOR
     if (carpeta_verdad / "borrador.json").is_file():
@@ -252,7 +267,10 @@ class _SelectorProgramas(tk.Toplevel):
         controles.pack(fill="x", pady=(0, 6))
         ttk.Checkbutton(
             controles,
-            text="Solo programas sin plantilla completa (sin plantilla o borrador)",
+            text=(
+                "Solo programas sin plantilla completa "
+                "(sin plantilla, borrador o datos incompletos)"
+            ),
             variable=self.var_solo,
             command=self._poblar,
         ).pack(side="left")
@@ -340,10 +358,15 @@ class _SelectorProgramas(tk.Toplevel):
             visibles += 1
         total = len(self._filas)
         pendientes = sum(1 for fila in self._filas if fila["pendiente"])
+        incompletas = sum(
+            1
+            for fila in self._filas
+            if fila["estado"] == ESTADO_INCOMPLETA
+        )
         completas = total - pendientes
         self.var_resumen.set(
             f"{visibles} visibles de {total} · {pendientes} sin plantilla completa"
-            f" · {completas} con plantilla"
+            f" ({incompletas} con datos incompletos) · {completas} con plantilla"
         )
         if visibles:
             primero = "0"
@@ -2272,21 +2295,69 @@ ANTI_TIPOS = (
 )
 
 
-def normalizar_orden_corpus(valores: object) -> list[str]:
+PERTENENCIAS_CORPUS = (
+    "",
+    "portada",
+    "datos",
+    "fundamentación",
+    "objetivos",
+    "contenidos",
+    "unidad",
+    "punto",
+    "subpunto",
+    "título",
+    "subtítulo",
+    "bibliografía",
+    "cronograma",
+    "evaluación",
+    "anexo",
+    "otro",
+)
+
+
+def _pagina_corpus(valor: object) -> int | str:
+    """Número de página como entero cuando es numérico; si no, texto limpio."""
+    if isinstance(valor, bool):
+        return ""
+    if isinstance(valor, int):
+        return valor if valor >= 0 else ""
+    texto = str(valor or "").strip()
+    if not texto:
+        return ""
+    if texto.isdigit():
+        return int(texto)
+    return texto
+
+
+def normalizar_orden_corpus(valores: object) -> list[dict]:
     """Limpiar la lista ordenada de títulos/subtítulos del corpus.
 
-    Conserva el orden y elimina espacios en los extremos; las filas vacías no
-    se guardan (son casillas de trabajo de la UI).
+    Conserva el orden y guarda por elemento ``{"texto", "pertenencia",
+    "pagina"}``. Acepta strings viejos (se convierten con pertenencia y página
+    vacías). Las filas sin texto no se guardan (son casillas de trabajo UI).
     """
     if not isinstance(valores, (list, tuple)):
         return []
-    salida: list[str] = []
+    salida: list[dict] = []
     for valor in valores:
-        if valor is None:
+        if isinstance(valor, str):
+            texto = valor.strip()
+            pertenencia = ""
+            pagina: int | str = ""
+        elif isinstance(valor, dict):
+            texto = str(valor.get("texto") or "").strip()
+            pertenencia = str(valor.get("pertenencia") or "").strip()
+            pagina = _pagina_corpus(valor.get("pagina"))
+        else:
             continue
-        texto = str(valor).strip()
         if texto:
-            salida.append(texto)
+            salida.append(
+                {
+                    "texto": texto,
+                    "pertenencia": pertenencia,
+                    "pagina": pagina,
+                }
+            )
     return salida
 
 
@@ -5490,7 +5561,7 @@ class Verificador(tk.Tk):
         ).pack(side="left")
         tk.Label(
             barra,
-            text="una fila por título/subtítulo, en el orden del documento",
+            text="título/subtítulo · pertenencia · pág. — en orden del documento",
             bg=BG,
             fg=MUTED,
             font=("DejaVu Sans", 7),
@@ -5668,7 +5739,12 @@ class Verificador(tk.Tk):
                 pass
 
     def _pl_orden_corpus_agregar(
-        self, valor: str = "", indice: int | None = None, enfocar: bool = True
+        self,
+        texto: str = "",
+        pertenencia: str = "",
+        pagina: object = "",
+        indice: int | None = None,
+        enfocar: bool = True,
     ) -> dict | None:
         interior = self.__dict__.get("_pl_orden_corpus_interior")
         if interior is None:
@@ -5684,7 +5760,7 @@ class Verificador(tk.Tk):
             font=("DejaVu Sans", 8),
         )
         numero.pack(side="left")
-        var = tk.StringVar(value=str(valor or ""))
+        var = tk.StringVar(value=str(texto or ""))
         entry = tk.Entry(
             fila,
             textvariable=var,
@@ -5701,10 +5777,10 @@ class Verificador(tk.Tk):
             "var": var,
             "entry": entry,
         }
-        for texto, delta in (("↑", -1), ("↓", 1)):
+        for texto_boton, delta in (("↑", -1), ("↓", 1)):
             tk.Button(
                 fila,
-                text=texto,
+                text=texto_boton,
                 width=2,
                 relief="flat",
                 bd=0,
@@ -5722,8 +5798,48 @@ class Verificador(tk.Tk):
             fg=FG,
             command=lambda e=entrada: self._pl_orden_corpus_quitar(e),
         ).pack(side="right", padx=(2, 0))
+        var_pagina = tk.StringVar(
+            value="" if pagina is None else str(pagina)
+        )
+        entrada_pagina = tk.Entry(
+            fila,
+            textvariable=var_pagina,
+            width=4,
+            justify="center",
+            font=("DejaVu Sans", 8),
+            bg="#ffffff",
+            fg=FG,
+            relief="solid",
+            bd=1,
+        )
+        entrada_pagina.pack(side="right", padx=(2, 2))
+        var_pertenencia = tk.StringVar(value=str(pertenencia or ""))
+        combo = ttk.Combobox(
+            fila,
+            textvariable=var_pertenencia,
+            values=PERTENENCIAS_CORPUS,
+            state="normal",
+            width=12,
+        )
+        combo.pack(side="right", padx=(2, 2))
+        entrada.update(
+            {
+                "pertenencia": var_pertenencia,
+                "combo": combo,
+                "pagina": var_pagina,
+                "entry_pagina": entrada_pagina,
+            }
+        )
         entry.bind(
             "<KeyRelease>",
+            lambda _e: self._pl_actualizar_titulos_corpus(),
+        )
+        entrada_pagina.bind(
+            "<KeyRelease>",
+            lambda _e: self._pl_actualizar_titulos_corpus(),
+        )
+        combo.bind(
+            "<<ComboboxSelected>>",
             lambda _e: self._pl_actualizar_titulos_corpus(),
         )
         entry.bind(
@@ -5745,7 +5861,7 @@ class Verificador(tk.Tk):
             indice = self._pl_orden_corpus_entradas.index(entrada)
         except ValueError:
             indice = len(self._pl_orden_corpus_entradas) - 1
-        self._pl_orden_corpus_agregar("", indice=indice + 1)
+        self._pl_orden_corpus_agregar("", "", "", indice=indice + 1)
 
     def _pl_orden_corpus_mover(self, entrada: dict, delta: int) -> None:
         try:
@@ -5756,9 +5872,10 @@ class Verificador(tk.Tk):
         if not 0 <= destino < len(self._pl_orden_corpus_entradas):
             return
         otra = self._pl_orden_corpus_entradas[destino]
-        valor_actual = entrada["var"].get()
-        entrada["var"].set(otra["var"].get())
-        otra["var"].set(valor_actual)
+        for campo in ("var", "pertenencia", "pagina"):
+            valor_actual = entrada[campo].get()
+            entrada[campo].set(otra[campo].get())
+            otra[campo].set(valor_actual)
         self._pl_actualizar_titulos_corpus()
 
     def _pl_orden_corpus_quitar(self, entrada: dict) -> None:
@@ -5773,10 +5890,17 @@ class Verificador(tk.Tk):
         self._pl_orden_corpus_reempacar()
         self._pl_actualizar_titulos_corpus()
 
-    def _pl_orden_corpus_valores(self) -> list[str]:
+    def _pl_orden_corpus_valores(self) -> list[dict]:
         filas = self.__dict__.get("_pl_orden_corpus_entradas") or []
         return normalizar_orden_corpus(
-            [entrada["var"].get() for entrada in filas]
+            [
+                {
+                    "texto": entrada["var"].get(),
+                    "pertenencia": entrada.get("pertenencia", entrada["var"]).get(),
+                    "pagina": entrada.get("pagina", entrada["var"]).get(),
+                }
+                for entrada in filas
+            ]
         )
 
     def _pl_orden_corpus_cargar(self, valores: object) -> None:
@@ -5790,7 +5914,12 @@ class Verificador(tk.Tk):
                 pass
         self._pl_orden_corpus_entradas = []
         for valor in normalizar_orden_corpus(valores):
-            self._pl_orden_corpus_agregar(valor, enfocar=False)
+            self._pl_orden_corpus_agregar(
+                valor.get("texto", ""),
+                valor.get("pertenencia", ""),
+                valor.get("pagina", ""),
+                enfocar=False,
+            )
         self._pl_actualizar_titulos_corpus()
 
     def _pl_anti_reempacar(self) -> None:
@@ -8763,6 +8892,7 @@ class Verificador(tk.Tk):
             return
         simbolos = {
             ESTADO_SIN_PLANTILLA: "●",
+            ESTADO_INCOMPLETA: "!",
             ESTADO_BORRADOR: "◐",
             ESTADO_COMPLETA: "✓",
         }

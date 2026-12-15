@@ -490,8 +490,27 @@ def validar(v: dict) -> list[str]:
         errores.append("orden_corpus: debe ser una lista de textos")
     else:
         for indice, linea in enumerate(orden_corpus):
-            if not isinstance(linea, str):
-                errores.append(f"orden_corpus[{indice}]: debe ser texto")
+            if isinstance(linea, str):
+                continue
+            if not isinstance(linea, dict):
+                errores.append(
+                    f"orden_corpus[{indice}]: debe ser texto u objeto "
+                    "{texto, pertenencia, pagina}"
+                )
+                continue
+            for campo in ("texto", "pertenencia"):
+                if campo in linea and not isinstance(linea.get(campo), str):
+                    errores.append(
+                        f"orden_corpus[{indice}].{campo}: debe ser texto"
+                    )
+            if "pagina" in linea and not isinstance(
+                linea.get("pagina"), (int, str)
+            ):
+                errores.append(
+                    f"orden_corpus[{indice}].pagina: debe ser número o texto"
+                )
+            if not isinstance(linea.get("texto", ""), str):
+                errores.append(f"orden_corpus[{indice}].texto: debe ser texto")
     anti_ejemplos = datos.get("anti_ejemplos", [])
     if not isinstance(anti_ejemplos, list):
         errores.append("anti_ejemplos: debe ser una lista")
