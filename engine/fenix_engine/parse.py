@@ -4521,8 +4521,9 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     )
                     continue
                 cita.confianza = "alta" if tiene_anio else "baja"
-                citas.append(cita)
-                ultima_inline, ultima_inline_idx = cita, idx
+                partes = _partir_obras(cita)
+                citas.extend(partes)
+                ultima_inline, ultima_inline_idx = partes[-1], idx
                 continue
 
         # Punto decimal
