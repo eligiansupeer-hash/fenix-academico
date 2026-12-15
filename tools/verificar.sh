@@ -44,6 +44,38 @@ else
   echo "   si las filas que fallan están en docs/VERDADES_SUPERADAS.md, hay que re-firmarlas (no es regresión)"
 fi
 
+paso "validación de contratos y grafo documental"
+if python tools/validar.py --todos >/tmp/fenix_verificar_validar.txt 2>&1; then
+  ok "$(tail -1 /tmp/fenix_verificar_validar.txt)"
+else
+  mal "validate"; tail -12 /tmp/fenix_verificar_validar.txt
+fi
+
+paso "fidelidad (gate sin extracciones rotas)"
+if python - <<'PYFID' >/tmp/fenix_verificar_fidelidad.txt 2>&1
+import json, os
+from pathlib import Path
+home = Path(os.environ.get("FENIX_HOME", Path.home() / ".fenix-academico"))
+rotas = []
+dudosas = 0
+total = 0
+for ruta in sorted((home / "proyectos").glob("*/work/fidelidad.json")):
+    try:
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        continue
+    total += 1
+    docs = datos.get("documentos") or {}
+    if docs.get("rota"):
+        rotas.append(ruta.parent.parent.name)
+    dudosas += int(docs.get("dudosa") or 0)
+print(f"fidelidad: {total} proyecto(s) medidos · dudosos {dudosas} · rotos {len(rotas)}")
+if rotas:
+    print("rotos:", ", ".join(rotas))
+raise SystemExit(0 if not rotas else 1)
+PYFID
+then ok "$(tail -1 /tmp/fenix_verificar_fidelidad.txt)"; else mal "fidelidad"; cat /tmp/fenix_verificar_fidelidad.txt; fi
+
 if [ "$RAPIDO" -eq 0 ]; then
   paso "cobertura del corpus (ninguna línea perdida)"
   if python - <<'PY' >/tmp/fenix_verificar_cobertura.txt 2>&1

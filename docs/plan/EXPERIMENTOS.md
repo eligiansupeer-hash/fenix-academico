@@ -68,3 +68,17 @@
 - F11: errores.jsonl append-only y ranking de revisión (`--sugerir-revision`) sin modificar verdad.
 - F13: perfil/fingerprint y assemble `.fenix` validados contra el contrato.
 - Plantillas legacy: 10 plantillas suman 284 nodos y 516 citas recuperables; 0 anti/notas/estructura. El corpus de evidencia se reconstruyó con ellas (10.131 ejemplos; expertos siguen experimentales).
+
+## E-013 — F8 fusión reversible y F10 tablas
+- `fusion.py` agrega traza simbólica por línea, `simbolico_a_votos`, `votos_conexionistas` (senales + bosque con abstención) y el sidecar `work/parsed_hibrido.json`; `parsed.json` simbólico queda intacto.
+- `--modo hibrido` probado de punta a punta en CLI; `--aplicar-seguras` conserva texto; `--modo simbolico` es default.
+- `tablas.py` detecta cronogramas/filas de tabla/metadatos docentes y las manda a descartado con motivo en híbrido; tests sintéticos verifican que no nacen puntos y que no se pierde texto.
+
+## E-014 — F11 holdout y OOD
+- `evaluar_holdout` separa diagnóstico in-sample de aceptación; `tools/inducir.py --escribir` rechaza publicar sin `--holdout` separado.
+- `tools/catalogo_ood.py` con fingerprints reales: train LOO 0/8 conocidos (distancia media 0.4022), holdout 0/2 (0.4722) con umbral 0.15. Es conservador; se documenta como límite y no bloquea el parseo.
+
+## E-015 — F12 validación ciega
+- `tools/validacion_ciega.py --salida docs/plan/VALIDACION_CIEGA.json`: 10/10 hashes del manifiesto ok.
+- Holdout: `02-humanidades-una-sistema-educativo-2016` simbólico 0/17 nodos normalizados, híbrido 0/17; `03-sociales-uba-luhmann-sociologia-2017` simbólico 12/13, híbrido 0/13; pérdidas 0.
+- Decisión: mantener default simbólico (`f1_macro_nodos_menor`, `nodos_normalizados_menor`, `cobertura_baja`). Tests metamórficos/adversarios agregados; CI y `verificar.sh` actualizados.

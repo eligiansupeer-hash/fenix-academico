@@ -426,43 +426,68 @@ def test_predicado_solo_usa_claves_de_fingerprint():
 # --------------------------------------------------------------------------- #
 
 
-def test_cli_escribe_el_perfil_aceptado(tmp_path: Path):
+def test_cli_escribe_el_perfil_aceptado_solo_con_holdout(tmp_path: Path):
     home = tmp_path / "fenix"
-    trabajo = home / "proyectos" / "demo" / "work"
-    trabajo.mkdir(parents=True)
-    (trabajo / "extracted.json").write_text(
-        json.dumps(
-            {
-                "fuentes": [
-                    {
-                        "id": "F01",
-                        "archivo": "demo.pdf",
-                        "sha256": "b" * 64,
-                        "pagina": 1,
-                        "texto": [{"pagina": 1, "texto": "\n".join(IDEAL)}],
-                    }
-                ]
-            },
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
+    for proyecto in ("demo", "holdout"):
+        trabajo = home / "proyectos" / proyecto / "work"
+        trabajo.mkdir(parents=True)
+        (trabajo / "extracted.json").write_text(
+            json.dumps(
+                {
+                    "fuentes": [
+                        {
+                            "id": "F01",
+                            "archivo": f"{proyecto}.pdf",
+                            "sha256": "b" * 64,
+                            "pagina": 1,
+                            "texto": [{"pagina": 1, "texto": "\n".join(IDEAL)}],
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
     revision = tmp_path / "revision.json"
     revision.write_text(
         json.dumps(_correcciones(documento="demo.pdf"), ensure_ascii=False), encoding="utf-8"
     )
+    revision_holdout = tmp_path / "revision_holdout.json"
+    revision_holdout.write_text(
+        json.dumps(_correcciones(documento="holdout.pdf"), ensure_ascii=False),
+        encoding="utf-8",
+    )
     profiles = tmp_path / "profiles"
     entorno = {**os.environ, "FENIX_HOME": str(home)}
+    base = [
+        sys.executable,
+        str(RAIZ / "tools" / "inducir.py"),
+        "demo",
+        "--revision",
+        str(revision),
+        "--escribir",
+        "--perfiles",
+        str(profiles),
+    ]
+    # Sin holdout separado no se publica un perfil evaluado in-sample.
+    sin_holdout = subprocess.run(
+        base,
+        capture_output=True,
+        text=True,
+        env=entorno,
+        cwd=RAIZ,
+        check=False,
+    )
+    assert sin_holdout.returncode == 1
+    assert not profiles.exists() or not list(profiles.glob("*.json"))
+
     proceso = subprocess.run(
         [
-            sys.executable,
-            str(RAIZ / "tools" / "inducir.py"),
-            "demo",
-            "--revision",
-            str(revision),
-            "--escribir",
-            "--perfiles",
-            str(profiles),
+            *base,
+            "--holdout",
+            str(revision_holdout),
+            "--holdout-proyecto",
+            "holdout",
         ],
         capture_output=True,
         text=True,
@@ -472,6 +497,7 @@ def test_cli_escribe_el_perfil_aceptado(tmp_path: Path):
     )
     assert proceso.returncode == 0, proceso.stderr
     assert "tasa 1.000" in proceso.stdout
+    assert "HOLDOUT holdout" in proceso.stdout
     guardado = profiles / "demo-inducido.json"
     assert guardado.is_file()
     cargado = cargar_de_texto(guardado.read_text(encoding="utf-8"))

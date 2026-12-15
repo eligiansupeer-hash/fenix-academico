@@ -355,6 +355,17 @@ def main(argv: list[str] | None = None) -> int:
 
     pa = sub.add_parser("parse", help="estructura unidades, puntos y citas")
     pa.add_argument("proyecto")
+    pa.add_argument(
+        "--modo",
+        choices=("simbolico", "hibrido"),
+        default="simbolico",
+        help="simbolico (default) o hibrido experimental con traza y revisión",
+    )
+    pa.add_argument(
+        "--aplicar-seguras",
+        action="store_true",
+        help="en modo híbrido aplica solo reparaciones segura=True",
+    )
 
     e = sub.add_parser("export", help="genera un .md legible de lo parseado")
     e.add_argument("proyecto")
@@ -474,8 +485,53 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "parse":
-        resultado = parsear_proyecto(proyecto(args.proyecto))
+        ruta = proyecto(args.proyecto)
+        resultado = parsear_proyecto(ruta)
         puntos = sum(len(u["puntos"]) for u in resultado["unidades"])
+        if args.modo == "hibrido":
+            from .fusion import fusionar, lineas_de_proyecto
+            from .reparar import aplicar_seguras, verificar
+
+            lineas = lineas_de_proyecto(ruta, resultado)
+            fusion = fusionar(lineas, resultado)
+            hallazgos = verificar(fusion["estructura"], lineas)
+            aplicadas: list[dict] = []
+            estructura = fusion["estructura"]
+            if args.aplicar_seguras:
+                estructura, aplicadas = aplicar_seguras(estructura, hallazgos)
+            salida = {
+                "esquema": 1,
+                "modo": "hibrido",
+                "proyecto": ruta.name,
+                "provenance": {
+                    "parser_version": resultado.get("parser_version"),
+                    "parser_hash": resultado.get("parser_hash"),
+                    "pesos_calibrado": False,
+                    "bosque_calibrado": False,
+                    "default_simbolico": True,
+                },
+                "unidades": estructura.get("unidades") or [],
+                "puntos": estructura.get("puntos") or [],
+                "citas": estructura.get("citas") or [],
+                "descartado": estructura.get("descartado") or [],
+                "preambulo": estructura.get("preambulo") or [],
+                "traza": fusion["traza"],
+                "decisiones": fusion["decisiones"],
+                "revisiones": fusion["revisiones"],
+                "perdidas": fusion["perdidas"],
+                "hallazgos": hallazgos,
+                "aplicadas": aplicadas,
+                "aplicar_seguras": bool(args.aplicar_seguras),
+            }
+            destino = ruta / "work" / "parsed_hibrido.json"
+            escribir_json(destino, salida)
+            print(
+                f"[ok] modo híbrido: {len(salida['unidades'])} unidad(es), "
+                f"{len(salida['citas'])} cita(s), {len(salida['revisiones'])} "
+                f"revisión(es), {len(hallazgos)} hallazgo(s), "
+                f"{len(aplicadas)} reparación(es) segura(s) -> {destino}"
+            )
+            return 0
         print(
             f"[ok] {len(resultado['unidades'])} unidad(es), {puntos} punto(s), "
             f"{len(resultado['citas'])} cita(s) | estilo: {resultado['estilo_jerarquia']}"

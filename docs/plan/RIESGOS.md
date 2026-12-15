@@ -10,3 +10,6 @@
 | Gate de fidelidad bloquea parseo de documentos legítimos | Fricción operativa | Reglas explícitas ok/dudosa/rota, motivos visibles, sin borrar datos |
 | Expertos/fusión cambian default demasiado pronto | Regresión silenciosa | Sidecar y flag experimental hasta F12; default simbólico |
 | Datos personales en docs/plan | Privacidad | Solo métricas, hashes y nombres de documentos; sin textos íntimos ni claves |
+| OOD conservador (umbral 0.15 alerta casi todo en LOO/holdout) | Ruido de revisión | No bloquea parseo; medido en F11 y documentado como límite; recalibrar solo con más familias fuera de holdout |
+| Híbrido/expertos sin mejora en holdout | Regresión si se promueven | Default simbólico confirmado por F12; modo híbrido queda sidecar/flag y experimentales |
+| Tablas/cronogramas solo en camino híbrido | Puntos de fecha en default simbólico | Documentado en CIERRE; requiere parche medido del parser con aceptación antes de tocar default |

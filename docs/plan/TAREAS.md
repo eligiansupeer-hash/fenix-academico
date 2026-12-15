@@ -59,8 +59,13 @@ Comando de reproducción: `python tools/aceptacion.py --aceptacion --detalle`.
 - [x] UI color por nivel estructural (fondo, borde e insignia distintos)
       para detectar de un vistazo un nivel mal asignado.
 - [x] F6: corpus de evidencia y expertos LODO/LOFO (experimentales; no reemplazan parser).
-- [ ] F7: medir calibración de señales/bosque sin escribir sin mejora LODO.
-- [ ] F8–F13: según roadmap consolidado.
+- [x] F7: calibración evaluada sin escribir; sin mejora LODO, pesos/bosque siguen `calibrado:false`.
+- [x] F8: fusión reversible con traza por línea, modo híbrido sidecar y default simbólico.
+- [x] F9: grafo documental + `fenix grafo` + hallazgos en `validate`.
+- [x] F10: proveedores, layout de columnas, OCR condicional y tablas/cronogramas a descartado.
+- [x] F11: errores.jsonl, ranking, holdout obligatorio en inducir y catálogo OOD LOO.
+- [x] F12: validación ciega de holdout, tests metamórficos, CI/verificar y CIERRE.md.
+- [x] F13: paquete `.fenix`, profile y assemble.
 - [x] F10 parcial: cooldown de proveedores y HTTP real en probe.
 - [x] F11 parcial: bloqueo de aprendizaje in-sample con verdad presente.
 
@@ -69,10 +74,11 @@ Comando de reproducción: `python tools/aceptacion.py --aceptacion --detalle`.
       y selector marca VERSIÓN ANTERIOR.
 
 - [x] Herramienta `tools/notas.py`: convierte notas humanas en insights estructurados (`pendiente_revision_humana`), sin tocar la verdad ni alimentar expertos.
-- [ ] F8 fusión reversible; F9 grafo documental; F12 validación ciega; F13 paquete .fenix.
+- [x] F8 fusión reversible; F9 grafo documental; F12 validación ciega; F13 paquete .fenix.
 
 - [x] F9 grafo documental (`grafo.py`, `fenix grafo`, integración en validate).
 - [x] F13 profile/assemble y validador de contrato `.fenix` en Python puro.
 - [x] F10 parcial layout de dos columnas + OCR condicional (flags `--layout`/`--ocr`).
 - [x] F11 parcial memoria `errores.jsonl` + `--sugerir-revision`.
+- [x] F8 fusión reversible/trazas, F10 tablas/cronogramas, F11 holdout/OOD, F12 validación ciega/CI/CIERRE.
 - [x] Plantillas legacy: `tools/plantillas_legacy.py` y `docs/plan/PLANTILLAS_LEGACY.md`; 10 plantillas con 284 nodos/516 citas recuperables, 0 anti/notas valiosas por rehacer ahora.

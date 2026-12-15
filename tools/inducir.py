@@ -28,6 +28,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "engine"))
 
 from fenix_engine.inducir import (  # noqa: E402
+    evaluar_holdout,
     evaluar_induccion,
     inducir,
     propuesta,
@@ -245,6 +246,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--escribir", action="store_true", help="guardar profiles/<id>.json")
     parser.add_argument(
+        "--holdout",
+        type=Path,
+        default=None,
+        help="revisión JSON de un documento de holdout separado (obligatoria para --escribir)",
+    )
+    parser.add_argument(
+        "--holdout-proyecto",
+        default=None,
+        help=(
+            "proyecto del holdout bajo FENIX_HOME/proyectos "
+            "(por defecto, el documento de --holdout)"
+        ),
+    )
+    parser.add_argument(
         "--perfiles", type=Path, default=REPO / "profiles", help="carpeta de perfiles"
     )
     parser.add_argument("--json", action="store_true", help="imprimir la propuesta como JSON")
@@ -285,14 +300,97 @@ def main(argv: list[str] | None = None) -> int:
     perfil = induccion["perfil"]
     evaluacion = evaluar_induccion(perfil, lineas, correcciones)
     prop = propuesta(perfil, evaluacion)
+    evaluacion_publicacion = evaluacion
+    holdout_info: dict[str, Any] | None = None
+    if args.holdout is not None:
+        if not args.holdout.is_file():
+            print(f"[error] no existe la revisión de holdout {args.holdout}", file=sys.stderr)
+            return 2
+        nombre_holdout = args.holdout_proyecto
+        if not nombre_holdout:
+            bruto = str(cargar_revision(args.holdout).get("documento") or "")
+            nombre_holdout = Path(bruto).stem if Path(bruto).suffix else bruto
+            nombre_holdout = slug(nombre_holdout) if nombre_holdout else ""
+        if not nombre_holdout:
+            print(
+                "[error] indicá --holdout-proyecto para ubicar el documento de holdout",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            ruta_holdout = ruta_proyecto(nombre_holdout)
+        except SystemExit as error:
+            print(error, file=sys.stderr)
+            return 2
+        extraido_holdout = ruta_holdout / "work" / "extracted.json"
+        if not extraido_holdout.is_file():
+            print(f"[error] no existe {extraido_holdout}", file=sys.stderr)
+            return 2
+        datos_holdout = _leer_json(extraido_holdout)
+        lineas_holdout = construir_lineas(datos_holdout, ruta_holdout / "work")
+        if not lineas_holdout:
+            print("[error] el holdout no tiene líneas extraídas", file=sys.stderr)
+            return 2
+        correcciones_holdout = cargar_revision(args.holdout)
+        fuente_holdout = (datos_holdout.get("fuentes") or [{}])[0]
+        correcciones_holdout["documento"] = (
+            correcciones_holdout.get("documento")
+            or fuente_holdout.get("archivo")
+            or ""
+        )
+        correcciones_holdout["sha256"] = (
+            fuente_holdout.get("sha256") or correcciones_holdout.get("sha256")
+        )
+        evaluacion_publicacion = evaluar_holdout(
+            perfil,
+            lineas,
+            correcciones,
+            lineas_holdout,
+            correcciones_holdout,
+        )
+        holdout_info = {
+            "proyecto": ruta_holdout.name,
+            "aceptado": evaluacion_publicacion["aceptado"],
+            "motivo": evaluacion_publicacion["motivo"],
+            "tasa": evaluacion_publicacion["tasa"],
+            "total_verdades": evaluacion_publicacion["total_verdades"],
+            "errores": evaluacion_publicacion["errores"],
+            "filas_que_empeora": evaluacion_publicacion["filas_que_empeora"],
+            "train": evaluacion_publicacion["train"],
+        }
+        prop = propuesta(perfil, evaluacion_publicacion)
 
     if args.json:
         print(serializar_propuesta(prop), end="")
     else:
         imprimir(prop, evaluacion, induccion["descartadas"])
+        if holdout_info is not None:
+            print()
+            print(
+                f"HOLDOUT {holdout_info['proyecto']} · "
+                f"{holdout_info['total_verdades'] - len(holdout_info['errores'])}/"
+                f"{holdout_info['total_verdades']} · tasa {holdout_info['tasa']:.3f} · "
+                f"{'ACEPTADO' if holdout_info['aceptado'] else 'RECHAZADO'} "
+                f"({holdout_info['motivo']})"
+            )
 
     if args.escribir:
-        destino, mensaje = escribir(perfil, bool(evaluacion["aceptado"]), args.perfiles)
+        if holdout_info is None:
+            print(
+                "[escribir] perfil no aceptado: falta --holdout separado (no se publica "
+                "un perfil evaluado solo in-sample)",
+                file=sys.stderr,
+            )
+            return 1
+        if not holdout_info["aceptado"]:
+            print(
+                f"[escribir] perfil no aceptado en holdout: {holdout_info['motivo']}",
+                file=sys.stderr,
+            )
+            return 1
+        destino, mensaje = escribir(
+            perfil, bool(evaluacion_publicacion["aceptado"]), args.perfiles
+        )
         print(f"[escribir] {mensaje}", file=sys.stderr)
         if destino is None:
             return 1

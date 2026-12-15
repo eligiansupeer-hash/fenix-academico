@@ -44,6 +44,7 @@ __all__ = [
     "SOPORTE_MINIMO",
     "UMBRAL_TASA",
     "InduccionInsuficiente",
+    "evaluar_holdout",
     "evaluar_induccion",
     "inducir",
     "inducir_perfil",
@@ -944,6 +945,54 @@ def evaluar_induccion(
         "hashes": list(perfil.evidencia.get("documentos") or []),
         "fecha": str(correcciones.get("fecha") or date.today().isoformat()),
         "total_verdades": total,
+    }
+
+
+
+
+def evaluar_holdout(
+    perfil: Perfil,
+    lineas_train: list[dict],
+    correcciones_train: Mapping[str, Any],
+    lineas_holdout: list[dict],
+    correcciones_holdout: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Evalúa un perfil contra un documento/familia de holdout separado.
+
+    La aceptación para publicar se decide **solo** con el holdout: exige
+    ``tasa >= UMBRAL_TASA`` y ninguna fila que empeore. El resultado in-sample
+    se conserva aparte como diagnóstico, nunca como criterio de publicación.
+    """
+    train = evaluar_induccion(perfil, lineas_train, correcciones_train)
+    holdout = evaluar_induccion(perfil, lineas_holdout, correcciones_holdout)
+    if not holdout.get("total_verdades"):
+        aceptado = False
+        motivo = "holdout_sin_verdades"
+    elif holdout.get("filas_que_empeora"):
+        aceptado = False
+        motivo = "holdout_empeora"
+    elif not holdout.get("aceptado"):
+        aceptado = False
+        motivo = "holdout_rechazado"
+    else:
+        aceptado = True
+        motivo = "holdout_ok"
+    return {
+        "aceptado": aceptado,
+        "motivo": motivo,
+        "holdout": holdout,
+        "train": {
+            "tasa": train.get("tasa", 0.0),
+            "total_verdades": train.get("total_verdades", 0),
+            "filas_que_empeora": len(train.get("filas_que_empeora") or []),
+        },
+        "total_verdades": holdout.get("total_verdades", 0),
+        "tasa": holdout.get("tasa", 0.0),
+        "errores": holdout.get("errores", []),
+        "filas_que_empeora": holdout.get("filas_que_empeora", []),
+        "documento": str(correcciones_holdout.get("documento") or ""),
+        "fecha": str(correcciones_holdout.get("fecha") or date.today().isoformat()),
+        "hashes": list(correcciones_holdout.get("hashes") or []),
     }
 
 

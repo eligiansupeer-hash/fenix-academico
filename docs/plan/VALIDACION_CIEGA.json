@@ -1,0 +1,257 @@
+{
+  "decision_default": {
+    "cambio_default": false,
+    "default_actual": "simbolico",
+    "modo_recomendado": "simbolico",
+    "motivos": [
+      "f1_macro_nodos_menor",
+      "nodos_normalizados_menor",
+      "cobertura_baja"
+    ]
+  },
+  "fecha": "2026-12-15T23:19:51Z",
+  "holdout": [
+    {
+      "expertos": {
+        "abstenciones": 74,
+        "cobertura": 0.6917,
+        "experimental": true,
+        "por_experto": {
+          "citas": {
+            "abstenciones": 1,
+            "total": 80
+          },
+          "contenidos": {
+            "abstenciones": 70,
+            "total": 80
+          },
+          "macroestructura": {
+            "abstenciones": 3,
+            "total": 80
+          }
+        },
+        "predicciones": 240,
+        "tiempo_ms": 83.41
+      },
+      "fiscal": {
+        "codigos": [],
+        "total": 0
+      },
+      "grafo": {
+        "hibrido": 0,
+        "simbolico": 0
+      },
+      "hibrido": {
+        "citas": {
+          "coinciden": 40,
+          "exactas": 2,
+          "exacto_normalizado": 2,
+          "faltan": 21,
+          "parser": 133,
+          "plantilla": 61,
+          "sobran": 93
+        },
+        "hallazgos_reparar": 203,
+        "nodos": {
+          "cobertura": 0.1176,
+          "coinciden": 7,
+          "exacto_normalizado": 0,
+          "exactos": 2,
+          "f1_macro": 0.1728,
+          "faltan": 10,
+          "jerarquia": {
+            "coincide": 0,
+            "comparables": 7,
+            "distinta": 7
+          },
+          "parser": 45,
+          "plantilla": 17,
+          "por_tipo": {
+            "parte": {
+              "f1": 0.0,
+              "parser": 0,
+              "plantilla": 3
+            },
+            "punto": {
+              "f1": 0.0,
+              "parser": 25,
+              "plantilla": 7
+            },
+            "unidad": {
+              "f1": 0.5185,
+              "parser": 20,
+              "plantilla": 7
+            }
+          },
+          "sobran": 38
+        },
+        "perdidas": 0,
+        "revisiones": 87
+      },
+      "proyecto": "02-humanidades-una-sistema-educativo-2016",
+      "simbolico": {
+        "citas": {
+          "coinciden": 57,
+          "exactas": 47,
+          "exacto_normalizado": 47,
+          "faltan": 4,
+          "parser": 64,
+          "plantilla": 61,
+          "sobran": 7
+        },
+        "nodos": {
+          "cobertura": 0.5882,
+          "coinciden": 10,
+          "exacto_normalizado": 0,
+          "exactos": 10,
+          "f1_macro": 0.6667,
+          "faltan": 7,
+          "jerarquia": {
+            "coincide": 0,
+            "comparables": 7,
+            "distinta": 7
+          },
+          "parser": 17,
+          "plantilla": 17,
+          "por_tipo": {
+            "parte": {
+              "f1": 1.0,
+              "parser": 3,
+              "plantilla": 3
+            },
+            "punto": {
+              "f1": 0.0,
+              "parser": 7,
+              "plantilla": 7
+            },
+            "unidad": {
+              "f1": 1.0,
+              "parser": 7,
+              "plantilla": 7
+            }
+          },
+          "sobran": 7
+        }
+      },
+      "tiempo_ms": {
+        "hibrido": 4697.09,
+        "simbolico": 1869.3
+      }
+    },
+    {
+      "expertos": {
+        "abstenciones": 47,
+        "cobertura": 0.8042,
+        "experimental": true,
+        "por_experto": {
+          "citas": {
+            "abstenciones": 5,
+            "total": 80
+          },
+          "contenidos": {
+            "abstenciones": 40,
+            "total": 80
+          },
+          "macroestructura": {
+            "abstenciones": 2,
+            "total": 80
+          }
+        },
+        "predicciones": 240,
+        "tiempo_ms": 75.98
+      },
+      "fiscal": {
+        "codigos": [],
+        "total": 0
+      },
+      "grafo": {
+        "hibrido": 0,
+        "simbolico": 0
+      },
+      "hibrido": {
+        "citas": {
+          "coinciden": 127,
+          "exactas": 37,
+          "exacto_normalizado": 37,
+          "faltan": 7,
+          "parser": 242,
+          "plantilla": 134,
+          "sobran": 115
+        },
+        "hallazgos_reparar": 321,
+        "nodos": {
+          "cobertura": 0.0,
+          "coinciden": 0,
+          "exacto_normalizado": 0,
+          "exactos": 0,
+          "f1_macro": 0.0,
+          "faltan": 13,
+          "jerarquia": {
+            "coincide": 0,
+            "comparables": 0,
+            "distinta": 0
+          },
+          "parser": 38,
+          "plantilla": 13,
+          "por_tipo": {
+            "unidad": {
+              "f1": 0.0,
+              "parser": 18,
+              "plantilla": 10
+            }
+          },
+          "sobran": 38
+        },
+        "perdidas": 0,
+        "revisiones": 64
+      },
+      "proyecto": "03-sociales-uba-luhmann-sociologia-2017",
+      "simbolico": {
+        "citas": {
+          "coinciden": 111,
+          "exactas": 88,
+          "exacto_normalizado": 88,
+          "faltan": 23,
+          "parser": 113,
+          "plantilla": 134,
+          "sobran": 2
+        },
+        "nodos": {
+          "cobertura": 0.0,
+          "coinciden": 12,
+          "exacto_normalizado": 12,
+          "exactos": 0,
+          "f1_macro": 0.9,
+          "faltan": 1,
+          "jerarquia": {
+            "coincide": 0,
+            "comparables": 9,
+            "distinta": 9
+          },
+          "parser": 23,
+          "plantilla": 13,
+          "por_tipo": {
+            "unidad": {
+              "f1": 0.9,
+              "parser": 10,
+              "plantilla": 10
+            }
+          },
+          "sobran": 11
+        }
+      },
+      "tiempo_ms": {
+        "hibrido": 3840.95,
+        "simbolico": 1500.67
+      }
+    }
+  ],
+  "manifiesto": {
+    "coinciden": 10,
+    "ok": true,
+    "total": 10
+  },
+  "recursos": {
+    "ram_max_kb": 41096
+  }
+}

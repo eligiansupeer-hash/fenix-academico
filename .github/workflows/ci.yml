@@ -18,3 +18,10 @@ jobs:
         run: ruff check .
       - name: Tests
         run: pytest -q
+      - name: Verificación local (solo si hay runtime Fénix; si no, skip explícito)
+        run: |
+          if [ -d "$HOME/.fenix-academico/proyectos" ]; then
+            bash tools/verificar.sh --rapido
+          else
+            echo "SKIP: sin runtime ~/.fenix-academico/proyectos en CI; tests y lint ya corrieron"
+          fi

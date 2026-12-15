@@ -33,11 +33,11 @@ pérdidas: la literal sigue siendo la oficial.
 | F5 UI plantilla | Hecha (unificada) | Una sola lista de tarjetas: contenido + estructura (`E`), doble categoría contenido/estructura en unidad/punto/subpunto/nodo, citas como antes, anti en la tarjeta, nota global referenciada, catálogo global de categorías libres; versión anterior marcada para rehacer |
 | F6 Evidencia y expertos | Hecha (experimental) | Corpus y expertos; features v2 con `utilidad_contexto` aprendida de categorías estructurales; notas/metadatos no entran a features; `tools/notas.py` convierte notas en insights separados |
 | F7 Calibración | Evaluada sin cambios | `calibrar_senales`: LODO no mejora todas las clases ni peor caso; `pesos.json`/`bosque.json` siguen `calibrado:false`; bosque pospuesto (4 docs, sin split estable) |
-| F10 Proveedores | Parcial | Circuit breaker/cooldown por proveedor y `probar_proveedores` con HTTP real; layout/OCR condicional queda pendiente |
-| F11 Aprendizaje/lab | Parcial | bloqueo de aprendizaje in-sample, memoria append-only `errores.jsonl` y ranking `--sugerir-revision`; falta holdout en inducir y catálogo OOD |
-| F8 Fusión reversible | Pendiente | Falta traza por línea/modo híbrido; default simbólico intacto |
+| F10 Resiliencia IA/layout/OCR/tablas | Hecha | Circuit breaker/cooldown y probe HTTP real; `layout.py` para dos columnas; `ocr.py` condicional; `tablas.py` detecta cronogramas/filas y las manda a descartado con motivo en el camino híbrido |
+| F11 Aprendizaje/lab/OOD | Hecha | `errores.jsonl` append-only + `--sugerir-revision`; `inducir --escribir` exige `--holdout` separado; `ood.py` + `tools/catalogo_ood.py` con LOO/holdout (umbral 0.15, conservador, no bloquea parseo) |
+| F8 Fusión reversible | Hecha | `fusion.py`: traza por línea, `simbolico_a_votos`, votos `senales+ensemble`, mapeo a `estructurar`, `fenix parse --modo hibrido` (sidecar, default simbólico) y `--aplicar-seguras` |
 | F9 Grafo documental | Hecha | `grafo.py` + CLI `fenix grafo` + hallazgos en `validate` (referencias colgantes/ids duplicados/ciclos) |
-| F12 Validación ciega | Pendiente | holdout congelado sin tocar hasta cierre |
+| F12 Validación ciega | Hecha | `tools/validacion_ciega.py` sobre holdout (10/10 hashes ok; default recomendado simbólico); tests metamórficos; CI y `verificar.sh`; ver `CIERRE.md` y `VALIDACION_CIEGA.json` |
 | F13 Paquete .fenix | Hecha | `paquete.py`: validador de contrato, `fenix profile` (sin escribir por defecto) y `fenix assemble` |
 
 ## Reglas vigentes
@@ -46,7 +46,7 @@ pérdidas: la literal sigue siendo la oficial.
 - No hardcodear cátedras ni nombres de archivo para elegir fuente o resolver estructura.
 - Las plantillas humanas, borradores y `raw/` no se reescriben desde herramientas de medición.
 - Todo campo nuevo es aditivo; `parsed.json` y verdad v2 mantienen compatibilidad.
-- Los expertos y la fusión conexionista quedan detrás de sidecar/flag hasta validación ciega F12.
+- Los expertos y la fusión conexionista quedan detrás de sidecar/flag; F12 evaluó holdout y mantuvo el default simbólico (ver `CIERRE.md`).
 
 ## Flujo de revisión de la primera plantilla nueva
 

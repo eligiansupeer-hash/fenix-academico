@@ -58,3 +58,16 @@ El catálogo global vive en `$FENIX_HOME/categorias.json` y distingue contenido/
 
 ## ADR-12 — Notas humanas separadas de features
 Las notas humanas viven en `verdad.notas` con qué vi/motivo/contenido demandado/referencia. No entran como features ni como texto de entrenamiento de expertos; un proceso aparte las convierte en incidencias/insumos para revisar y generar tests/reglas. La nota cruda se preserva.
+
+
+## ADR-13 — Fusión híbrida como sidecar reversible
+`fenix parse --modo simbolico` (default) no cambia. El modo `hibrido` conserva `parsed.json` simbólico y escribe `work/parsed_hibrido.json` con traza por línea, votos simbólicos, votos `senales+ensemble`, decisiones, revisiones y hallazgos de `reparar.verificar`. Las clases `cuerpo` se mapean a `prosa`; `revision_humana`/`formato_desconocido` nunca se descartan y quedan listadas. `--aplicar-seguras` solo aplica reparaciones `segura=True`; el default sigue simbólico tras F12.
+
+## ADR-14 — Inducción publica solo con holdout separado
+`evaluar_induccion` sigue siendo la métrica in-sample para diagnóstico, pero `tools/inducir.py --escribir` exige `--holdout` de otro proyecto/familia y decide la publicación solo con esa evaluación (`evaluar_holdout`). Sin holdout no se publica perfil.
+
+## ADR-15 — OOD conservador y no bloqueante
+El catálogo OOD se arma solo con fingerprints de train; el umbral documentado queda en 0.15. En LOO/holdout el umbral alerta de más (0/8 y 0/2 conocidos); se documenta como limitación y no bloquea el parseo ni se ajusta mirando holdout.
+
+## ADR-16 — Default simbólico tras validación ciega F12
+`tools/validacion_ciega.py` midió holdout congelado una sola vez: híbrido y expertos no igualan/superan al simbólico en nodos normalizados/jerarquía/cobertura. El default recomendado y vigente es `simbolico`; cualquier promoción futura requiere nueva evidencia fuera del holdout consumido.
