@@ -18,11 +18,21 @@ from .segmentar import segmentar
 
 # Versión del parser. Cambiarla invalida todo caché: el verificador reprocesa
 # cuando ``work/parsed.json`` no tiene exactamente esta versión.
-PARSER_VERSION = "2026-12-14.12"
+PARSER_VERSION = "2026-12-14.13"
 
 # Huella del código de este archivo, calculada al importar. El verificador la
 # compara con la guardada en parsed.json para no auditar un código distinto.
 PARSER_HASH = hashlib.sha256(Path(__file__).resolve().read_bytes()).hexdigest()
+
+# Caracteres invisibles que PyMuPDF deja al inicio (U+200B, BOM, etc.): no son
+# texto y rompen la detección de viñeta y de autor.
+_INVISIBLES = "\u200b\u200c\u200d\u200e\u200f\u2060\ufeff\u00ad"
+_TABLA_INVISIBLES = str.maketrans("", "", _INVISIBLES)
+
+
+def limpiar_invisibles(texto: str) -> str:
+    """Quita caracteres de ancho cero/BOM que no son contenido."""
+    return texto.translate(_TABLA_INVISIBLES)
 
 # --------------------------------------------------------------------------- #
 # Normalización
@@ -245,7 +255,8 @@ _VINETA = re.compile(r"^\s*[-–—•*]\s+(.+)$")
 # responsable", separadores). No es contenido: si queda entre dos líneas de una
 # cita, el parser la corta en dos. Se descarta al armar la lista de líneas.
 _PIE_PAGINA = re.compile(
-    r"^\s*(?:[-–—_=]{3,}|Firma\s+Profesor/?a|Titular\s+y/?\s*responsable)\s*$",
+    r"^\s*(?:[-–—_=]{3,}|Firma\s+Profesor/?a|Titular\s+y/?\s*responsable"
+    r"|\.|EX-\d{4}-\S+(?:\s+\S+)*)\s*$",
     re.IGNORECASE,
 )
 # Conteo de viñetas del documento (incluye las que el FSM no usa como límite).
@@ -382,6 +393,64 @@ def es_numeral_romano(token: str) -> bool:
     return bool(t) and bool(_ROMANO_CANONICO.fullmatch(t))
 
 
+# Prefijo de una ENTRADA de bibliografía enumerada por el documento: "1.",
+# "2)", "(3)", o romanos "I." / "II)". Solo se usa dentro de un bloque de
+# bibliografía; exige separador y texto detrás para no confundir años
+# ("2001."), decimales de punto ("1.2.") ni rangos de página.
+_NUMERADA_BIB = re.compile(
+    r"^\s*(?:\(\s*(?P<par>\d{1,3})\s*\)|(?P<num>\d{1,3})[\.\)])\s+(?P<resto>\S.*)$"
+)
+_NUMERADA_ROMANA_BIB = re.compile(
+    r"^\s*(?:\(\s*(?P<par>[IVXLCDM]{2,7})\s*\)|(?P<num>[IVXLCDM]{2,7})[\.\)])\s+(?P<resto>\S.*)$"
+)
+_COMILLAS_ENTRADA = '"“«'
+
+
+def prefijo_entrada_numerada(linea: str) -> tuple[str, str] | None:
+    """(número, texto) si la línea abre una entrada enumerada de bibliografía.
+
+    No se aplica a rótulos de sección ("XVI. CONTENIDOS") ni a decimales
+    ("2.1. Samaja…", que tienen su propio tratamiento de punto).
+    """
+    t = limpiar_invisibles(linea).strip()
+    if not t:
+        return None
+    for patron, romano in ((_NUMERADA_BIB, False), (_NUMERADA_ROMANA_BIB, True)):
+        m = patron.match(t)
+        if not m:
+            continue
+        token = (m.group("par") or m.group("num") or "").strip()
+        if romano and not es_numeral_romano(token):
+            continue
+        resto = m.group("resto").strip()
+        if not resto:
+            continue
+        if _ROTULO_SECCION_BIB.fullmatch(resto) or es_encabezado_seccion(resto):
+            return None
+        return token, resto
+    return None
+
+
+def _inicia_entrecomillada(linea: str) -> bool:
+    """¿La línea empieza con comillas de título y trae año o coma?"""
+    t = limpiar_invisibles(linea).strip()
+    if not t or t[0] not in _COMILLAS_ENTRADA:
+        return False
+    return bool(_ANIO.search(t) or "," in t)
+
+
+def _separar_titulo_entrecomillado(texto: str) -> tuple[str, str] | None:
+    """Separa el título entrecomillado del resto de la entrada, si existe."""
+    t = texto.strip()
+    if not t or t[0] not in _COMILLAS_ENTRADA:
+        return None
+    cierre = '"' if t[0] == '"' else ("»" if t[0] == "«" else "”")
+    pos = t.find(cierre, 1)
+    if pos == -1:
+        return None
+    return t[1:pos].strip(), t[pos + 1 :].strip()
+
+
 # "Apellido, Nombre" en Altas mixtas, con iniciales ("Hernández R., Dormido R.").
 _ENTRADA_MIXTA = re.compile(
     r"^[A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü'’\-]{1,32}"
@@ -427,6 +496,8 @@ def _entrada_cerrada(texto: str) -> bool:
 
 def _inicia_por_apellido_mayusculas(linea: str) -> bool:
     """Entrada que arranca con APELLIDO EN MAYÚSCULAS (coma, dos puntos o nombre)."""
+    if not linea or not linea[0].isalpha():
+        return False
     partes = linea.split(None, 1)
     if not partes:
         return False
@@ -454,11 +525,20 @@ def _inicia_por_apellido_mayusculas(linea: str) -> bool:
     return False
 
 
+_ROTULOS_OBRA_TITULO = {
+    "LEY", "LEYES", "DECRETO", "DECRETOS", "CÓDIGO", "CODIGO", "CÓDIGOS",
+    "CODIGOS", "CONSTITUCIÓN", "CONSTITUCION",
+}
+
+
 def _inicia_por_rotulo_obra(linea: str) -> bool:
     partes = linea.split(None, 1)
     if not partes:
         return False
-    return partes[0].strip(".,:;()[]{}") in _ROTULOS_OBRA
+    token = partes[0].strip(".,:;()[]{}")
+    # Las obras en mayúsculas ("CÓDIGO CIVIL…") valen tal cual; las leyes
+    # suelen venir en Altas mixtas ("Ley 1420", "Ley Lainez").
+    return token in _ROTULOS_OBRA or token.upper() in _ROTULOS_OBRA_TITULO
 
 
 def _parece_entrada_vineta(texto: str) -> bool:
@@ -470,9 +550,11 @@ def _parece_entrada_vineta(texto: str) -> bool:
     2019. Pp. 112-115"). Una entrada de bibliografía empieza como autor, obra
     o "Apellido, Nombre".
     """
-    t = texto.strip()
+    t = limpiar_invisibles(texto).strip()
     if not t:
         return False
+    if _inicia_entrecomillada(t):
+        return True
     if _DETECTOR_CITA.match(t) or _DETECTOR_CITA_SIN_COMA.match(t):
         return True
     if _inicia_por_apellido_mayusculas(t) or _inicia_por_rotulo_obra(t):
@@ -488,14 +570,22 @@ def inicia_entrada_bibliografia(linea: str, previo: str = "") -> bool:
     Altas mixtas) se conserva, pero solo si la entrada anterior está cerrada:
     así "Olaciregui, TEA…" o "Rubinzal Culzoni, Santa Fe…" no parten una cita.
     """
-    t = linea.strip()
+    t = limpiar_invisibles(linea).strip()
     if not t:
         return False
+    # Entrada enumerada por el documento ("1. ABBATE…", "(2) BACHA…"): el
+    # prefijo es una señal fuerte y corta la entrada anterior.
+    if prefijo_entrada_numerada(t) is not None:
+        return True
     # Una entrada abierta que termina en conector continúa en la línea
     # siguiente aunque empiece en mayúscula. Solo la corta un rótulo conocido
     # o un autor con año (ver ``_corta_entrada_abierta``).
     if previo and termina_en_conector(previo) and not _corta_entrada_abierta(t):
         return False
+    # Título entrecomillado ("“Mecánica Elemental”, J. G. Roederer (2008)"):
+    # es entrada nueva cuando la anterior está cerrada y hay año o coma.
+    if _inicia_entrecomillada(t) and _entrada_cerrada(previo):
+        return True
     # Continuación de la entrada abierta: editorial, páginas, lugar de
     # edición o un rango. Empieza con mayúscula, pero NO es un autor nuevo.
     if es_continuacion_bibliografia(t):
@@ -755,6 +845,16 @@ def es_rotulo_alcance_bibliografia(
     return not _siguiente_parece_continuacion(siguiente)
 
 
+_ANEXO_BIB = re.compile(
+    r"^\s*(?:ANEXO|AP[EÉ]NDICE)\s+DOCUMENTAL(?:\s+[A-Za-zÁÉÍÓÚÑÜáéíóúñü]{2,30})?"
+    r"\s*:?\s*$",
+    re.IGNORECASE,
+)
+_INICIA_FUENTE_ANEXO = re.compile(
+    r"^\s*(?:[-–—•●○◦*]\s*)?(?:LEY|LEYES|DEBATE|PROYECTO|EL\s+MANIFIESTO|CEPAL|CONGRESO"
+    r"|DOCUMENTO|RES\.?|RESOLUCI[OÓ]N|INFORME|APORTES|DECLARACI[OÓ]N|DECRETO|C[OÓ]DIGO)\b",
+    re.IGNORECASE,
+)
 _BIB_UNIDAD = re.compile(
     r"^\s*(?:•|\-|\*|\d+[\.\)])?\s*(?:BIBLIOGRAF[IÍ]A(?:\s+DE\s+LA\s+UNIDAD|\s+ESPEC[IÍ]FICA"
     r"|\s+DEL\s+M[OÓ]DULO|\s+DE\s+LA\s+BOLILLA|\s+ADICIONAL|\s+COMPLEMENTARIA|\s+OBLIGATORIA"
@@ -780,6 +880,13 @@ def es_rotulo_bibliografia_unidad(linea: str) -> bool:
     plano = normalizar(limpio)
     if "http" in plano or _ANIO.search(limpio):
         return False
+    sin_marca = re.sub(r"^\s*\d+[\.\)]\s+", "", limpio)
+    if sin_marca != limpio:
+        # "2. Fuentes de información, necesidad…" es un punto de contenidos,
+        # no el rótulo "FUENTES DE INFORMACIÓN" de una bibliografía.
+        primera_marca = normalizar(sin_marca).split()[0] if normalizar(sin_marca).split() else ""
+        if primera_marca not in ("bibliografia", "referencias"):
+            return False
     primera = plano.split()[0] if plano.split() else ""
     if primera == "bibliografia":
         return len(limpio) <= 200
@@ -1404,6 +1511,7 @@ def es_subtitulo_libre(linea: str) -> bool:
 
 
 def sanear_ocr(texto: str) -> list[str]:
+    texto = limpiar_invisibles(texto)
     texto = texto.replace("\r\n", "\n").replace("\r", "\n")
     texto = re.sub(r"(?<=[a-záéíóúñA-ZÁÉÍÓÚÑ])@(?=[a-záéíóúñA-ZÁÉÍÓÚÑ])", "a", texto)
     texto = re.sub(r"(?<=[a-záéíóúñA-ZÁÉÍÓÚÑ])0(?=[a-záéíóúñA-ZÁÉÍÓÚÑ])", "o", texto)
@@ -2803,6 +2911,17 @@ def _cortes_de_obra(texto: str, apellido: str = "") -> list[int]:
         primera = normalizar(sur.split()[0])
         if len(primera.strip(".")) < 2:
             continue
+        # La obra nueva arranca después de un cierre tipográfico. Si el
+        # candidato sigue a una palabra ("…Facultad de Ciencias / Económicas,
+        # Rosario, 2006") es pie editorial, no un autor nuevo.
+        previo_texto = texto[:inicio].rstrip()
+        if previo_texto and previo_texto[-1] not in ".);:!?»\"\"'":
+            continue
+        # Un autor con año al final de la entrada no es otra obra: "CELS.
+        # (2013)" es la fecha de la misma cita, no un título nuevo.
+        cola = texto[anio.end():].lstrip()
+        if not cola or not re.search(r"[A-Za-zÁÉÍÓÚÑÜáéíóúñü]{3,}", cola):
+            continue
         if primera in _NO_APELLIDOS_OBRA or primera in _STOPWORDS:
             continue
         if any(
@@ -2907,15 +3026,29 @@ def _leer_cita(
     alcance_mapeo: str | None = None,
     puntos: list[str] | None = None,
 ) -> Cita | None:
-    limpia = linea.strip().lstrip("-•*").strip()
-    if len(limpia) < 10:
+    limpia = limpiar_invisibles(linea).strip().lstrip("-•*●○◦").strip()
+    if len(limpia) < (10 if alcance == "INLINE" else 4):
         return None
-    # El número con que el documento enumera la entrada ("2.1.") se conserva en
-    # la cita y en ``numero_entrada``; solo se saltea para leer autor y año.
+    # El número con que el documento enumera la entrada ("2.1." o "1.") se
+    # conserva en la cita y en ``numero_entrada``; solo se saltea para leer
+    # autor y año.
     numero_entrada, trabajo = numero_de_entrada(limpia)
-    m = _DETECTOR_CITA.search(trabajo)
-    sin_coma = None if m else _DETECTOR_CITA_SIN_COMA.match(trabajo)
-    if m:
+    if numero_entrada is None:
+        prefijo = prefijo_entrada_numerada(limpia)
+        if prefijo is not None:
+            numero_entrada, trabajo = prefijo
+    trabajo = trabajo.lstrip("-•*●○◦").strip()
+    entrecomillada = None if alcance == "INLINE" else _separar_titulo_entrecomillado(trabajo)
+    m = None if entrecomillada else _DETECTOR_CITA.search(trabajo)
+    sin_coma = None if (entrecomillada or m) else _DETECTOR_CITA_SIN_COMA.match(trabajo)
+    generico = False
+    if entrecomillada is not None:
+        apellido_bruto = ""
+        nombre = ""
+        hallado = _ANIO.search(trabajo)
+        anio = int(hallado.group(1)) if hallado else None
+        titulo = entrecomillada[0] or colapsar(trabajo)
+    elif m:
         apellido_bruto = m.group(1).strip()
         nombre = m.group(2).strip()
         anio_txt = m.group(3) or m.group(4) or ""
@@ -2923,23 +3056,37 @@ def _leer_cita(
         if anio is None:
             hallado = _ANIO.search(trabajo)
             anio = int(hallado.group(1)) if hallado else None
+        titulo = _titulo_de_cita(trabajo, apellido_bruto, anio)
     elif sin_coma is not None:
         apellido_bruto = sin_coma.group(1).strip()
         nombre = ""
         anio = int(sin_coma.group(2)[:4])
+        titulo = _titulo_de_cita(trabajo, apellido_bruto, anio)
     else:
         if alcance == "INLINE":
             return None
-        partes = re.split(r"[,:.]", trabajo, maxsplit=2)
-        if len(partes) < 2:
-            return None
-        apellido_bruto = partes[0].strip()
-        nombre = partes[1].strip()
         hallado = _ANIO.search(trabajo)
         anio = int(hallado.group(1)) if hallado else None
+        apellido_bruto = ""
+        nombre = ""
+        estructurada = bool(
+            _PARECE_ENTRADA.match(trabajo)
+            or _ENTRADA_MIXTA.match(trabajo)
+            or _inicia_por_apellido_mayusculas(trabajo)
+        )
+        if estructurada:
+            partes = re.split(r"[,:.]", trabajo, maxsplit=2)
+            if len(partes) >= 2 and partes[0].strip():
+                apellido_bruto = partes[0].strip()
+                nombre = partes[1].strip()
+                titulo = _titulo_de_cita(trabajo, apellido_bruto, anio)
+            else:
+                estructurada = False
+        if not estructurada:
+            generico = True
+            titulo = colapsar(trabajo)
 
     apellido = apellido_canonico(apellido_bruto)
-    titulo = _titulo_de_cita(trabajo, apellido_bruto, anio)
     rango = _RANGO_PAGINAS.search(trabajo)
     desde = int(rango.group(1)) if rango else None
     hasta = (int(rango.group(2)) if rango and rango.group(2) else desde) if rango else None
@@ -2958,7 +3105,9 @@ def _leer_cita(
         unidad=unidad,
         punto=punto,
         cruda=limpia,
-        autores=[f"{apellido_bruto}, {nombre}".strip(", ")],
+        autores=[] if generico or not (apellido_bruto or nombre) else [
+            f"{apellido_bruto}, {nombre}".strip(", ")
+        ],
         titulo=titulo,
         anio=anio,
         paginas=(desde, hasta),
@@ -3391,12 +3540,38 @@ def _asignar_alcance(citas: list[Cita], eventos: list[dict]) -> None:
             cita.alcance, cita.alcance_origen = "desconocido", None
 
 
+def _membrete_repetido(paginas: list[dict]) -> set[str]:
+    """Líneas de borde repetidas en varias páginas (encabezado/pie corrido)."""
+    if len(paginas) < 3:
+        return set()
+    from collections import Counter
+
+    bordes: Counter[str] = Counter()
+    for bloque in paginas:
+        propias = [
+            linea.strip()
+            for linea in sanear_ocr(bloque.get("texto", ""))
+            if linea.strip()
+        ]
+        for linea in propias[:4] + propias[-4:]:
+            if len(linea) < 8 or _SOLO_NUMERO.fullmatch(linea):
+                continue
+            bordes[normalizar(linea)] += 1
+    umbral = max(3, round(len(paginas) * 0.5))
+    return {texto for texto, veces in bordes.items() if veces >= umbral}
+
+
 def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     """paginas: [{"pagina": 1, "texto": "..."}] en orden."""
+    membrete = _membrete_repetido(paginas)
     lineas: list[tuple[int, str]] = []
     for bloque in paginas:
         for linea in sanear_ocr(bloque.get("texto", "")):
-            if linea.strip() and not _PIE_PAGINA.fullmatch(linea):
+            if (
+                linea.strip()
+                and not _PIE_PAGINA.fullmatch(linea)
+                and normalizar(linea) not in membrete
+            ):
                 lineas.append((bloque["pagina"], linea))
     desfase_folio = _desplazamiento_de_folio(lineas)
     folios = _indices_de_folio(lineas, desfase_folio)
@@ -3602,6 +3777,8 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     # La entrada nació de una viñeta que cortó la anterior: es una entrada por
     # estructura, aunque no traiga año ("RED INTERUNIVERSITARIA… (RICCAP)").
     bib_forzada = False
+    # Anexo documental: cada fuente es una entrada, aunque no tenga autor-año.
+    bib_anexo = False
     # Cantidad de entradas ya volcadas: distingue la prosa de apertura de la de
     # cierre (el párrafo final del programa no es parte de ninguna cita).
     bib_vistas = 0
@@ -3633,10 +3810,12 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         bib_entrada_puntos = []
         forzada = bib_forzada
         bib_forzada = False
-        if len(bloque) < 12:
+        if not bloque:
+            return
+        parece = inicia_entrada_bibliografia(bloque)
+        if len(bloque) < 12 and not (parece or forzada):
             return
         tiene_anio = bool(_ANIO_VALIDO.search(bloque))
-        parece = inicia_entrada_bibliografia(bloque)
         if not tiene_anio and not parece and not forzada:
             rechazadas.append({"pagina": bib_pagina, "cruda": bloque, "motivo": "no_es_cita"})
             return
@@ -3744,6 +3923,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             if bib_buffer:
                 volcar_bib()
             estado = "BIB_UNIDAD"
+            bib_anexo = False
             punto = None
             subpunto = None
             bib_puntos = []
@@ -3805,6 +3985,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             bib_categoria = None
             bib_rotulo = None
             estado = "CABECERA_UNIDAD"
+            bib_anexo = False
             abrir_item("unidad", unidad, titulo)
             continue
 
@@ -3834,16 +4015,20 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         # Bibliografía del último nodo abierto ("Bibliografía:", "Lecturas:").
         mb = _BIB_UNIDAD.fullmatch(linea)
         if mb and estado != "BIB_GENERAL":
+            es_rotulo = es_rotulo_bibliografia_unidad(linea)
+            if not es_rotulo:
+                # "2. Fuentes de información, necesidad…" u otro contenido que
+                # empieza como un rótulo: sigue su curso normal.
+                mb = None
+        if mb is not None and estado != "BIB_GENERAL":
             cerrar_item()
             if bib_buffer:
                 volcar_bib()
-            es_rotulo = es_rotulo_bibliografia_unidad(linea)
             if estado != "BIB_UNIDAD":
                 bib_nodo = nodo_actual()
-            if es_rotulo:
-                bib_categoria = categoria_de_rotulo(linea)
-                bib_rotulo = texto_de_rotulo(linea) if bib_categoria else None
-                abrir_bloque(idx, linea)
+            bib_categoria = categoria_de_rotulo(linea)
+            bib_rotulo = texto_de_rotulo(linea) if bib_categoria else None
+            abrir_bloque(idx, linea)
             estado = "BIB_UNIDAD"
             bib_puntos = []
             punto = None
@@ -3910,6 +4095,29 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             subpunto = None
             continue
 
+        # «Anexo documental»: fuentes normativas; cada renglón es una entrada
+        # y la categoría es ampliatoria. Va antes del cierre administrativo.
+        if _ANEXO_BIB.fullmatch(linea):
+            cerrar_item()
+            if bib_buffer:
+                volcar_bib()
+            bib_anexo = True
+            estado = "BIB_UNIDAD"
+            punto = None
+            subpunto = None
+            bib_puntos = []
+            bib_unidad = unidad.numero if unidad is not None else 0
+            bib_nodo = (
+                nodo_unidad_de(unidad)
+                if unidad is not None
+                else {"tipo": "general", "codigo": None}
+            )
+            bib_alcance = "UNIDAD" if unidad is not None else "GENERAL"
+            bib_categoria = "ampliatoria"
+            bib_rotulo = linea.strip()
+            abrir_bloque(idx, linea)
+            continue
+
         # ¿Empieza el bloque administrativo? La bibliografía se cierra acá.
         if (
             estado in ("BIB_UNIDAD", "BIB_GENERAL")
@@ -3951,7 +4159,11 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         # referencia al punto y se descarta: la línea es la entrada, nunca un
         # punto. Si viene un título temático, el código abre el punto siguiente
         # y cierra la lista.
-        if estado in ("BIB_UNIDAD", "BIB_GENERAL") and unidad is not None:
+        if (
+            estado in ("BIB_UNIDAD", "BIB_GENERAL")
+            and unidad is not None
+            and prefijo_entrada_numerada(linea) is None
+        ):
             referencia = _partes_entrada_numerada(linea)
             if referencia is not None:
                 codigos, _ = referencia
@@ -4037,11 +4249,36 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
         if estado in ("BIB_UNIDAD", "BIB_GENERAL"):
             alcance = "GENERAL" if estado == "BIB_GENERAL" else "UNIDAD"
             numero = unidad.numero if (alcance == "UNIDAD" and unidad) else 0
+            if bib_anexo:
+                previo_anexo = unir_lineas_bibliografia(bib_buffer) if bib_buffer else ""
+                if (
+                    previo_anexo
+                    and not _INICIA_FUENTE_ANEXO.match(linea)
+                    and (not _entrada_cerrada(previo_anexo) or linea[:1].islower())
+                ):
+                    bib_buffer.append(linea)
+                    bib_cola_folio = False
+                    continue
+                if bib_buffer:
+                    volcar_bib()
+                bib_pagina = pagina
+                bib_alcance, bib_unidad = alcance, numero
+                bib_entrada_puntos = []
+                bib_forzada = True
+                bib_buffer = [linea]
+                bib_cola_folio = False
+                continue
             texto_entrada = linea
             previo = unir_lineas_bibliografia(bib_buffer) if bib_buffer else ""
-            if not bib_buffer and es_rotulo_administrativo(linea):
+            if es_rotulo_administrativo(linea) and (
+                not bib_buffer
+                or linea.strip().endswith(":")
+                or len(linea.split()) <= 2
+            ):
                 # Rótulo de la sección administrativa: cierra la bibliografía
                 # y la prosa que sigue no se cita.
+                if bib_buffer:
+                    volcar_bib()
                 estado = "POST_BIB"
                 continue
             if (
@@ -4052,9 +4289,10 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 volcar_bib()
                 estado = "POST_BIB"
                 continue
+            numero_bib = prefijo_entrada_numerada(linea)
             vineta = _VINETA_BIB.match(linea)
             if vineta is not None:
-                contenido = vineta.group(1).strip()
+                contenido = limpiar_invisibles(vineta.group(1)).strip()
                 if not contenido:
                     # Viñeta sola: separador entre entradas.
                     volcar_bib()
@@ -4063,11 +4301,24 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             if _ROTULO_SECCION_BIB.fullmatch(linea):
                 volcar_bib()
                 continue
-            if bib_buffer and (
-                (vineta is not None and _parece_entrada_vineta(texto_entrada))
-                or inicia_entrada_bibliografia(texto_entrada, previo)
-            ):
-                volcar_bib()
+            entrecomillada = _inicia_entrecomillada(texto_entrada)
+            if bib_buffer:
+                cortar = False
+                if numero_bib is not None:
+                    # Cada número de entrada corta la anterior.
+                    cortar = True
+                elif vineta is not None:
+                    cortar = _parece_entrada_vineta(texto_entrada) or (
+                        _entrada_cerrada(previo)
+                        and bool(texto_entrada[:1].isupper())
+                        and not es_continuacion_bibliografia(texto_entrada)
+                    )
+                elif entrecomillada and _entrada_cerrada(previo):
+                    cortar = True
+                elif inicia_entrada_bibliografia(texto_entrada, previo):
+                    cortar = True
+                if cortar:
+                    volcar_bib()
             if not bib_buffer:
                 bib_pagina = pagina
                 bib_alcance, bib_unidad = alcance, numero
@@ -4077,7 +4328,18 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     # de esa unidad puede venir después).
                     bib_unidad = int(codigo_nodo.split(".")[0])
                 bib_entrada_puntos = []
-                bib_forzada = vineta is not None and _parece_entrada_vineta(texto_entrada)
+                if numero_bib is not None:
+                    bib_forzada = True
+                elif vineta is not None:
+                    bib_forzada = bool(
+                        _parece_entrada_vineta(texto_entrada)
+                        or _ANIO_VALIDO.search(texto_entrada)
+                        or _inicia_entrecomillada(texto_entrada)
+                    )
+                elif entrecomillada and _entrada_cerrada(previo):
+                    bib_forzada = True
+                else:
+                    bib_forzada = False
             bib_buffer.append(texto_entrada)
             bib_cola_folio = False
             continue
