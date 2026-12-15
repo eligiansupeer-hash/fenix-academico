@@ -55,6 +55,15 @@ def _contencion(a: str, b: str) -> bool:
 
 def _tipo_efectivo(tipo: object) -> str:
     valor = str(tipo or "").strip().lower()
+    alias = {
+        "bloque temático": "bloque",
+        "bloque tematico": "bloque",
+        "núcleo": "nucleo",
+        "guía": "guia",
+        "capítulo": "capitulo",
+        "sección": "seccion",
+    }
+    valor = alias.get(valor, valor)
     for base in TIPOS_NODO:
         if valor == base or valor.startswith(base):
             return base
@@ -114,10 +123,15 @@ def nodos_plantilla(verdad: dict) -> list[dict]:
 def nodos_parser(parsed: dict) -> list[dict]:
     salida: list[dict] = []
     for unidad in parsed.get("unidades") or []:
+        tipo = unidad.get("tipo_contenedor") or "unidad"
+        if tipo != "unidad" and unidad.get("puntos"):
+            tipo = "unidad"
+        etiqueta = unidad.get("etiqueta") or ""
+        titulo = unidad.get("titulo") or ""
         salida.append(
             {
-                "tipo": "unidad",
-                "titulo": unidad.get("etiqueta") or unidad.get("titulo") or "",
+                "tipo": _tipo_efectivo(tipo),
+                "titulo": f"{etiqueta} {titulo}".strip(),
                 "ruta": str(unidad.get("numero") or ""),
             }
         )

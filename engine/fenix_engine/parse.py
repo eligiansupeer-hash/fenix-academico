@@ -3561,6 +3561,9 @@ def _membrete_repetido(paginas: list[dict]) -> set[str]:
     return {texto for texto, veces in bordes.items() if veces >= umbral}
 
 
+_EJE_UNIDAD = re.compile(r"^\s*eje\s+de\s+la\s+unidad\s*:\s*(.+)$", re.IGNORECASE)
+
+
 def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     """paginas: [{"pagina": 1, "texto": "..."}] en orden."""
     membrete = _membrete_repetido(paginas)
@@ -4585,6 +4588,22 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             letra = sub.group(1).lower()
             nuevo_subpunto(f"{punto.codigo}.{letra}", sub.group(2).strip(), idx)
             estado = "CUERPO_PUNTO"
+            continue
+
+        # «Eje de la unidad: …»: párrafo que abre el contenido de la unidad.
+        # En varios programas es el punto real, no prosa de cabecera.
+        eje = _EJE_UNIDAD.match(linea)
+        if eje and unidad is not None and not (unidad.puntos and punto is None and False):
+            cerrar_item()
+            titulo = colapsar(linea)
+            unidad.puntos.append(
+                Punto(f"{unidad.numero}.{len(unidad.puntos) + 1}", titulo, pagina, titulo, [titulo])
+            )
+            nodo_abierto = {"tipo": "punto", "codigo": unidad.puntos[-1].codigo}
+            registrar_nodo("punto", unidad.puntos[-1].codigo, idx, unidad.numero)
+            punto = unidad.puntos[-1]
+            estado = "CUERPO_PUNTO"
+            abrir_item("punto", punto, titulo)
             continue
 
         # Subtítulo temático libre
