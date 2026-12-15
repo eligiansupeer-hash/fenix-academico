@@ -3964,6 +3964,11 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             )
             continue
 
+        # Celda de cronograma «Temas 20 a 36»: no es un encabezado de tema,
+        # es un rango de la tabla. Evita unidades fantasma.
+        if re.match(r"^\s*TEMAS?\s+\d+\s*(?:a|al|-|–|—)\s*\d+", linea, re.IGNORECASE):
+            continue
+
         # Macro-contenedor (tabla CONTENEDORES)
         m = _MACRO.fullmatch(linea)
         if m:

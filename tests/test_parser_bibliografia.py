@@ -61,3 +61,15 @@ def test_parte_y_unidad_con_el_mismo_numero_no_se_fusionan():
     tipos = [(u["numero"], u["tipo_contenedor"]) for u in resultado["unidades"]]
     assert (1, "parte") in tipos
     assert (1, "unidad") in tipos
+
+
+def test_celda_de_cronograma_no_es_unidad():
+    resultado = _parsear(
+        "UNIDAD TEMÁTICA 1. AUDITORÍA\n"
+        "Temas 1 a 5\n"
+        "1. Concepto.\n"
+        "Temas 20 a 36\n"
+        "20. Otro concepto.\n"
+    )
+    assert len(resultado["unidades"]) == 1
+    assert resultado["unidades"][0]["numero"] == 1
