@@ -731,21 +731,34 @@ def test_clave_hallazgo_ignora_contexto_y_mensaje_si_hay_ids():
 # ---------------------------------------------------------------------------
 
 
-def test_paginas_de_extraido_elige_la_fuente_programa():
+def test_paginas_de_extraido_elige_por_calidad_no_por_nombre_programa():
+    anexo = [{"pagina": 1, "texto": "PORTADA DEL EXPEDIENTE\nSIN PROGRAMA\n"}]
+    programa = [
+        {
+            "pagina": 1,
+            "texto": (
+                "UNIDAD 1. INTRODUCCIÓN\n"
+                "1.1. Conceptos básicos.\n"
+                "1.2. Marco normativo.\n"
+                "UNIDAD 2. DESARROLLO\n"
+                "2.1. Metodología.\n"
+                "2.2. Aplicaciones.\n"
+            ),
+        }
+    ]
     extraido = {
         "fuentes": [
-            {
-                "archivo": "anexo.pdf",
-                "texto": [{"pagina": 1, "texto": "Anexo"}],
-            },
-            {
-                "archivo": "programa-2026.pdf",
-                "texto": [{"pagina": 1, "texto": "Programa"}],
-            },
+            {"id": "F01", "archivo": "programa-2026.pdf", "texto": anexo},
+            {"id": "F02", "archivo": "anexo.pdf", "texto": programa},
         ]
     }
     paginas = paginas_de_extraido(extraido)
-    assert paginas == [{"pagina": 1, "texto": "Programa"}]
+    assert paginas == [{"pagina": 1, "texto": programa[0]["texto"]}]
+    # El rol explícito manda aunque el nombre no diga programa.
+    paginas_rol = paginas_de_extraido(
+        extraido, meta={"roles": {"programa-2026.pdf": "programa"}}
+    )
+    assert paginas_rol == [{"pagina": 1, "texto": anexo[0]["texto"]}]
 
 
 def test_paginas_de_extraido_sin_fuentes_devuelve_lista_vacia():

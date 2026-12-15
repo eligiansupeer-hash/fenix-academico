@@ -34,6 +34,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "engine"))
 
+from fenix_engine.fuentes import fuente_de_extraido  # noqa: E402
 from fenix_engine.ingest import auditar_extraccion, es_fuente_sintetica  # noqa: E402
 from fenix_engine.parse import verificar_cobertura  # noqa: E402
 from fenix_engine.paths import escribir_json, leer_json, raiz, slug  # noqa: E402
@@ -125,11 +126,7 @@ def idioma_heuristica(paginas: list[dict]) -> dict:
 
 def paginas_rectora(ruta: Path, resultado: dict) -> list[dict]:
     datos = leer_json(ruta / "work" / "extracted.json")
-    fuentes = [f for f in datos.get("fuentes") or [] if f.get("texto")]
-    rectora = resultado.get("fuente_rectora")
-    fuente = next((f for f in fuentes if f.get("id") == rectora), None)
-    if fuente is None and len(fuentes) == 1:
-        fuente = fuentes[0]
+    fuente = fuente_de_extraido(datos, parsed=resultado)
     return (fuente or {}).get("texto") or []
 
 

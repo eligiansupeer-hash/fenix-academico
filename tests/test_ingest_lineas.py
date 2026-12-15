@@ -78,18 +78,24 @@ def test_pdf_real_del_corpus_si_esta_disponible():
     assert all(0.0 <= linea["negrita"] <= 1.0 for linea in lineas)
 
 
-def test_ingerir_sin_formato_no_escribe_lineas(tmp_path):
+def test_ingerir_por_defecto_escribe_lineas_y_opt_out_no(tmp_path):
     ruta = tmp_path / "proyecto"
     (ruta / "raw").mkdir(parents=True)
     shutil.copy(_pdf(tmp_path), ruta / "raw" / "demo.pdf")
 
     ingerir(ruta)
-    assert not (ruta / "work" / "lineas.json").exists()
+    assert (ruta / "work" / "lineas.json").exists()
 
     datos = json.loads((ruta / "work" / "extracted.json").read_text(encoding="utf-8"))
     fuente = datos["fuentes"][0]
     assert "lineas" not in fuente
     assert set(fuente["texto"][0]) == {"pagina", "texto", "chars"}
+
+    otra = tmp_path / "sin_lineas"
+    (otra / "raw").mkdir(parents=True)
+    shutil.copy(_pdf(tmp_path), otra / "raw" / "demo.pdf")
+    ingerir(otra, formato=False)
+    assert not (otra / "work" / "lineas.json").exists()
 
 
 def test_ingerir_con_formato_escribe_lineas_aparte(tmp_path):
@@ -115,10 +121,31 @@ def test_cli_ingest_formato_escribe_lineas(tmp_path, monkeypatch):
     carpeta.mkdir()
     shutil.copy(_pdf(tmp_path), carpeta / "demo.pdf")
 
-    assert main(["ingest", str(carpeta), "--proyecto", "demo", "--formato"]) == 0
+    assert main(["ingest", str(carpeta), "--proyecto", "demo"]) == 0
     proyecto = tmp_path / "home" / "proyectos" / "demo"
     assert (proyecto / "work" / "lineas.json").is_file()
 
-    assert main(["ingest", str(carpeta), "--proyecto", "sin-formato"]) == 0
+    assert main(
+        ["ingest", str(carpeta), "--proyecto", "sin-formato", "--sin-lineas"]
+    ) == 0
     otro = tmp_path / "home" / "proyectos" / "sin-formato"
     assert not (otro / "work" / "lineas.json").exists()
+
+
+def test_cli_lineas_backfill_sin_tocar_extracted(tmp_path, monkeypatch):
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "home"))
+    carpeta = tmp_path / "entrada"
+    carpeta.mkdir()
+    shutil.copy(_pdf(tmp_path), carpeta / "demo.pdf")
+
+    assert main(
+        ["ingest", str(carpeta), "--proyecto", "demo", "--sin-lineas"]
+    ) == 0
+    proyecto = tmp_path / "home" / "proyectos" / "demo"
+    extracted = proyecto / "work" / "extracted.json"
+    antes = extracted.read_bytes()
+    assert not (proyecto / "work" / "lineas.json").exists()
+
+    assert main(["lineas", "demo"]) == 0
+    assert (proyecto / "work" / "lineas.json").is_file()
+    assert extracted.read_bytes() == antes

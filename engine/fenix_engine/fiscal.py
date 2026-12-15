@@ -1431,29 +1431,15 @@ def clave_hallazgo(hallazgo: dict) -> str:
     )
 
 
-def paginas_de_extraido(extraido: dict) -> list[dict]:
+def paginas_de_extraido(extraido: dict, meta: dict | None = None) -> list[dict]:
     """Páginas de la fuente rectora de ``extracted.json``.
 
-    Misma elección que el parser y la consola: la fuente cuyo archivo dice
-    «programa» con texto; si no hay, la primera con texto.
+    Usa el selector único de :mod:`fenix_engine.fuentes` (rol explícito, luego
+    calidad del parseo, nombre solo como desempate). No prioriza «programa».
     """
-    if not isinstance(extraido, dict):
-        return []
-    fuentes = [fuente for fuente in extraido.get("fuentes") or [] if isinstance(fuente, dict)]
-    elegida = None
-    for fuente in fuentes:
-        if "programa" in str(fuente.get("archivo") or "").lower() and fuente.get("texto"):
-            elegida = fuente
-            break
-    if elegida is None:
-        elegida = next((fuente for fuente in fuentes if fuente.get("texto")), None)
-    if elegida is None:
-        return []
-    paginas: list[dict] = []
-    for indice, pagina in enumerate(elegida.get("texto") or [], 1):
-        if isinstance(pagina, dict):
-            texto = pagina.get("texto") or ""
-        else:
-            texto = str(pagina or "")
-        paginas.append({"pagina": indice, "texto": texto})
-    return paginas
+    from .fuentes import fuente_de_extraido, paginas_de_fuente
+
+    fuente = fuente_de_extraido(extraido, meta=meta)
+    return paginas_de_fuente(fuente)
+
+

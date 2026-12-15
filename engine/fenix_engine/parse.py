@@ -13,6 +13,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .cobertura import contiene_frase, linea_con_contenido
+from .fuentes import calidad_parseo, elegir_fuente_rectora, rol_declarado
 from .paths import escribir_json, leer_json
 from .segmentar import segmentar
 
@@ -2624,9 +2626,11 @@ def _completar_cobertura(
     descartado: list[dict] = []
     for idx, (pagina, cruda) in enumerate(lineas):
         texto = _texto_sin_vineta(cruda)
-        if len(texto) < 20:
+        if not linea_con_contenido(cruda) or not texto:
             continue
-        if texto in base or any(texto in visto for visto in extra):
+        if contiene_frase(base, texto) or any(
+            contiene_frase(visto, texto) for visto in extra
+        ):
             continue
         numero = unidades_por_linea.get(idx)
         motivo = _motivo_descarte(cruda, numero, metadatos)
@@ -2637,10 +2641,28 @@ def _completar_cobertura(
             unidad = resultado["unidades"][0]
             motivo = None
         if motivo is not None:
-            descartado.append({"pagina": pagina, "texto": texto, "motivo": motivo})
+            descartado.append(
+                {"indice": idx, "pagina": pagina, "texto": texto, "motivo": motivo}
+            )
         elif unidad is None:
             descartado.append(
-                {"pagina": pagina, "texto": texto, "motivo": "preambulo_sin_unidad"}
+                {
+                    "indice": idx,
+                    "pagina": pagina,
+                    "texto": texto,
+                    "motivo": "preambulo_sin_unidad",
+                }
+            )
+        elif len(texto) < 20:
+            # Un fragmento corto no se inyecta a ciegas en el cuerpo: queda
+            # contabilizado con motivo explícito para revisión humana.
+            descartado.append(
+                {
+                    "indice": idx,
+                    "pagina": pagina,
+                    "texto": texto,
+                    "motivo": "fragmento_corto",
+                }
             )
         else:
             unidad["cuerpo"] = colapsar(f"{unidad.get('cuerpo') or ''} {texto}")
@@ -2649,7 +2671,7 @@ def _completar_cobertura(
 
 
 def verificar_cobertura(paginas: list[dict], resultado: dict) -> list[dict]:
-    """Líneas con contenido (≥20 caracteres) que no están en la salida.
+    """Líneas con contenido (sin umbral de largo) que no están en la salida.
 
     Se revisan títulos y cuerpos de unidades, títulos y cuerpos de puntos y
     subpuntos, ``cruda`` de citas y de citas rechazadas, y la lista explícita
@@ -2666,10 +2688,14 @@ def verificar_cobertura(paginas: list[dict], resultado: dict) -> list[dict]:
         for linea in sanear_ocr(pagina.get("texto") or ""):
             if _PIE_PAGINA.fullmatch(linea.strip()):
                 continue
-            texto = _texto_sin_vineta(linea)
-            if len(texto) < 20:
+            if not linea_con_contenido(linea):
                 continue
-            if texto in base or any(texto in item for item in descartado):
+            texto = _texto_sin_vineta(linea)
+            if not texto:
+                continue
+            if contiene_frase(base, texto) or any(
+                contiene_frase(item, texto) for item in descartado
+            ):
                 continue
             faltan.append({"pagina": numero, "texto": texto})
     return faltan
@@ -4907,72 +4933,29 @@ _ROLES_RECTORA = {"programa", "rectora", "principal", "fuente_rectora"}
 
 
 def _rol_declarado(meta: dict, fuente: dict) -> str:
-    """Rol explícito de una fuente según ``proyecto.json`` (o el ingest).
-
-    Se aceptan ``roles`` como dict (``{"archivo.pdf": "programa"}``) o como
-    lista de objetos (``[{"archivo": ..., "rol": ...}]``), y una clave directa
-    ``fuente_rectora``/``fuente_principal`` con el id o el nombre del archivo.
-    """
-    claves = [str(fuente.get("id") or ""), str(fuente.get("archivo") or "")]
-    roles = meta.get("roles")
-    if isinstance(roles, dict):
-        for clave in claves:
-            if clave and clave in roles:
-                return str(roles[clave]).strip().lower()
-    elif isinstance(roles, list):
-        for item in roles:
-            if not isinstance(item, dict):
-                continue
-            if item.get("id") in claves or item.get("archivo") in claves:
-                return str(item.get("rol") or "").strip().lower()
-    for campo in ("fuente_rectora", "fuente_principal"):
-        valor = str(meta.get(campo) or "").strip()
-        if valor and valor in claves:
-            return "rectora"
-    return str(fuente.get("rol") or "").strip().lower()
+    """Compatibilidad: delega en :mod:`fenix_engine.fuentes`."""
+    return rol_declarado(meta, fuente)
 
 
 def _calidad_parseo(resultado: dict) -> tuple[int, int, int, int]:
-    """Clave de calidad del parseo: nivel, luego riqueza de la estructura."""
-    nivel = _ORDEN_CALIDAD.get(resultado.get("calidad", {}).get("nivel", ""), 0)
-    puntos = sum(len(u.get("puntos", [])) for u in resultado.get("unidades", []))
-    return (nivel, puntos, len(resultado.get("unidades", [])), len(resultado.get("citas", [])))
+    """Compatibilidad: delega en :mod:`fenix_engine.fuentes`."""
+    return calidad_parseo(resultado)
+
+
+def hashes_dependencias() -> dict[str, str]:
+    """SHA-256 de los módulos que participan en el parseo simbólico."""
+    base_parse = Path(__file__).resolve().parent
+    dependencias: dict[str, str] = {}
+    for nombre in ("parse.py", "segmentar.py", "cobertura.py", "fuentes.py"):
+        archivo = base_parse / nombre
+        if archivo.is_file():
+            dependencias[nombre] = hashlib.sha256(archivo.read_bytes()).hexdigest()
+    return dependencias
 
 
 def _elegir_rectora(meta: dict, fuentes: list[dict]) -> tuple[dict, dict | None]:
-    """Elige la fuente rectora y, si hubo que comparar, su parseo ya hecho.
-
-    Criterio, en orden:
-    1. Rol explícito declarado en ``proyecto.json`` (o en la fuente ingerida):
-       ``programa``/``rectora``/``principal``. Si hay más de una, gana el
-       nombre de archivo menor para que la elección sea determinista.
-    2. Sin rol: se parsea cada fuente con texto y se elige por calidad del
-       parseo (nivel del gate, puntos, unidades, citas). El desempate final es
-       el nombre del archivo, ascendente. El nombre del archivo no decide por
-       sí solo: "programa.pdf" no tiene prioridad.
-    """
-    con_texto = [f for f in fuentes if f.get("texto")]
-    if not con_texto:
-        return fuentes[0], None
-
-    explicitas = sorted(
-        (f for f in con_texto if _rol_declarado(meta, f) in _ROLES_RECTORA),
-        key=lambda f: str(f.get("archivo") or f.get("id") or ""),
-    )
-    if explicitas:
-        elegida = explicitas[0]
-        return elegida, parsear(elegida.get("texto", []), elegida["id"])
-
-    evaluadas = [
-        (f, parsear(f.get("texto", []), f["id"])) for f in con_texto
-    ]
-    evaluadas.sort(
-        key=lambda par: (
-            tuple(-v for v in _calidad_parseo(par[1])),
-            str(par[0].get("archivo") or par[0].get("id") or ""),
-        )
-    )
-    return evaluadas[0]
+    """Compatibilidad: delega en :mod:`fenix_engine.fuentes`."""
+    return elegir_fuente_rectora(meta, fuentes)
 
 
 def parsear_proyecto(ruta: Path) -> dict:
@@ -4992,6 +4975,52 @@ def parsear_proyecto(ruta: Path) -> dict:
     rectora, resultado = _elegir_rectora(meta, fuentes)
     if resultado is None:
         resultado = parsear(rectora.get("texto", []), rectora["id"])
+
+    # Gate de fidelidad: solo decide si hay un artefacto medido para el proyecto.
+    fidelidad_path = ruta / "work" / "fidelidad.json"
+    if fidelidad_path.is_file():
+        fidelidad = leer_json(fidelidad_path)
+        documentos = fidelidad.get("documentos") or {}
+        bandera = "ok"
+        if documentos.get("rota") or any(
+            fuente.get("bandera") == "rota"
+            for fuente in fidelidad.get("fuentes") or []
+        ):
+            bandera = "rota"
+        elif documentos.get("dudosa") or any(
+            fuente.get("bandera") == "dudosa"
+            for fuente in fidelidad.get("fuentes") or []
+        ):
+            bandera = "dudosa"
+        resultado["fidelidad"] = {
+            "estado": bandera,
+            "bandera": bandera,
+            "motivo": "extraccion_rota"
+            if bandera == "rota"
+            else ("extraccion_dudosa" if bandera == "dudosa" else "ok"),
+            "fuente": fidelidad.get("fecha"),
+        }
+        if bandera == "rota":
+            raise SystemExit(
+                "[error] extracción rota según work/fidelidad.json: "
+                "no se parsea a ciegas"
+            )
+        if bandera == "dudosa":
+            calidad = resultado.setdefault("calidad", {})
+            if calidad.get("nivel") == "ok":
+                calidad["nivel"] = "dudoso"
+            motivos = calidad.setdefault("motivos", [])
+            if "extraccion_dudosa" not in motivos:
+                motivos.append("extraccion_dudosa")
+    else:
+        resultado["fidelidad"] = {
+            "estado": "sin_fidelidad",
+            "bandera": None,
+            "motivo": "sin_fidelidad",
+        }
+
+    # Versión/hashes de las dependencias del parser para trazabilidad.
+    resultado["parser_dependencias"] = hashes_dependencias()
 
     # Un solo PDF con varios programas adentro: se segmenta y se parsea cada uno.
     if resultado.get("tipo_documento") == "multi_asignatura":

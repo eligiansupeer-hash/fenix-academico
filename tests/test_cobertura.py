@@ -143,3 +143,47 @@ def test_caso_real_05_sin_punto_con_numeral_suelto():
     assert "4" not in titulos
     assert "4." not in titulos
     assert verificar_cobertura(paginas, resultado) == []
+
+
+def test_linea_con_contenido_no_usa_umbral_de_veinte():
+    from fenix_engine.cobertura import categoria_mobiliario, linea_con_contenido
+
+    assert linea_con_contenido("A")
+    assert linea_con_contenido("Objetivos:")
+    assert linea_con_contenido("Página 1")
+    assert not linea_con_contenido("   ")
+    assert not linea_con_contenido("________")
+    assert categoria_mobiliario("Firma Profesor/a") == "pie"
+    assert categoria_mobiliario("") == "vacia"
+    assert categoria_mobiliario("***") == "separador"
+
+
+def test_completar_cobertura_categoriza_corta_sin_inyectarla():
+    from fenix_engine.parse import _completar_cobertura
+
+    resultado = {
+        "unidades": [
+            {
+                "numero": 1,
+                "etiqueta": "UNIDAD 1",
+                "titulo": "DATOS",
+                "cuerpo": "",
+                "puntos": [],
+            }
+        ],
+        "citas": [],
+        "citas_rechazadas": [],
+        "descartado": [],
+    }
+    lineas = [(1, "UNIDAD 1. DATOS"), (1, "A"), (1, "Objetivos:")]
+    descartado = _completar_cobertura(resultado, lineas, {0: 1, 1: 1, 2: 1})
+    por_texto = {item["texto"]: item for item in descartado}
+    assert "A" in por_texto
+    assert por_texto["A"]["motivo"] in {
+        "fragmento_corto",
+        "rotulo",
+        "preambulo_sin_unidad",
+        "portada_metadatos",
+    }
+    assert all("indice" in item for item in descartado)
+    assert "A" not in (resultado["unidades"][0].get("cuerpo") or "")

@@ -123,7 +123,7 @@ def _pdf_gemelo(archivo: Path, raw: Path) -> Path | None:
     return None
 
 
-def ingerir(ruta: Path, formato: bool = False) -> dict:
+def ingerir(ruta: Path, formato: bool = True) -> dict:
     raw = ruta / "raw"
     archivos = sorted(p for p in raw.iterdir() if p.is_file() and not p.name.startswith("."))
     if not archivos:
@@ -203,6 +203,55 @@ def ingerir(ruta: Path, formato: bool = False) -> dict:
                 },
             },
         )
+    return salida
+
+
+def generar_lineas(ruta: Path) -> dict:
+    """Genera ``work/lineas.json`` desde ``raw/`` sin tocar extracted ni verdad.
+
+    Reutiliza la misma lógica de fuentes que la ingesta (PDF directo o gemelo
+    convertido de un ofimático) y escribe solo ``work/lineas.json``.
+    """
+    raw = ruta / "raw"
+    archivos = sorted(
+        p for p in raw.iterdir() if p.is_file() and not p.name.startswith(".")
+    ) if raw.is_dir() else []
+    gemelos: dict[str, Path] = {}
+    for archivo in archivos:
+        if es_convertible(archivo.suffix):
+            gemelo = _pdf_gemelo(archivo, raw)
+            if gemelo is not None:
+                gemelos[archivo.name] = gemelo
+    reclamados = {pdf.resolve() for pdf in gemelos.values()}
+    fuentes_lineas: list[dict] = []
+    for archivo in archivos:
+        if archivo.resolve() in reclamados:
+            continue
+        if archivo.suffix.lower() == ".pdf":
+            fuentes_lineas.append(
+                {
+                    "id": f"F{len(fuentes_lineas) + 1:02d}",
+                    "archivo": archivo.name,
+                    "lineas": lineas_de_pdf(archivo),
+                }
+            )
+        elif archivo.name in gemelos:
+            gemelo = gemelos[archivo.name]
+            fuentes_lineas.append(
+                {
+                    "id": f"F{len(fuentes_lineas) + 1:02d}",
+                    "archivo": archivo.name,
+                    "lineas": lineas_de_pdf(gemelo),
+                }
+            )
+    salida = {
+        "fuentes": fuentes_lineas,
+        "totales": {
+            "fuentes": len(fuentes_lineas),
+            "lineas": sum(len(f["lineas"]) for f in fuentes_lineas),
+        },
+    }
+    escribir_json(ruta / "work" / "lineas.json", salida)
     return salida
 
 

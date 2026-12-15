@@ -913,16 +913,11 @@ def construir_salida(
     return salida
 
 
-def fuente_rectora(extraido: dict) -> dict:
-    """Misma fuente que elige el parser: la que dice 'programa', si la hay."""
-    fuentes = extraido.get("fuentes") or []
-    for fuente in fuentes:
-        if "programa" in (fuente.get("archivo") or "").lower() and fuente.get("texto"):
-            return fuente
-    for fuente in fuentes:
-        if fuente.get("texto"):
-            return fuente
-    return fuentes[0] if fuentes else {}
+def fuente_rectora(extraido: dict, meta: dict | None = None) -> dict:
+    """Misma fuente rectora que el parser (selector único en fuentes.py)."""
+    from fenix_engine.fuentes import fuente_de_extraido
+
+    return fuente_de_extraido(extraido, meta=meta)
 
 
 def normalizar_panel(texto: str) -> str:

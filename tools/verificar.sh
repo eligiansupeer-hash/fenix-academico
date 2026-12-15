@@ -50,6 +50,7 @@ if [ "$RAPIDO" -eq 0 ]; then
 import glob, json, os, sys
 from pathlib import Path
 sys.path.insert(0, "engine")
+from fenix_engine.fuentes import fuente_de_extraido, paginas_de_fuente
 from fenix_engine.parse import parsear, verificar_cobertura
 
 proyectos = sorted(Path(os.environ.get("FENIX_HOME", Path.home() / ".fenix-academico")).glob("proyectos/*/work/extracted.json"))
@@ -58,11 +59,13 @@ if not proyectos:
 total = 0
 for archivo in proyectos:
     datos = json.loads(archivo.read_text(encoding="utf-8"))
-    fuentes = [f for f in datos.get("fuentes", []) if f.get("texto")]
-    if not fuentes:
+    meta_ruta = archivo.parent.parent / "proyecto.json"
+    meta = json.loads(meta_ruta.read_text(encoding="utf-8")) if meta_ruta.is_file() else {}
+    fuente = fuente_de_extraido(datos, meta=meta)
+    if not fuente:
         continue
-    paginas = fuentes[0]["texto"]
-    resultado = parsear(paginas, fuentes[0].get("id", "F01"))
+    paginas = paginas_de_fuente(fuente)
+    resultado = parsear(paginas, fuente.get("id", "F01"))
     faltan = verificar_cobertura(paginas, resultado)
     total += len(faltan)
     if faltan:

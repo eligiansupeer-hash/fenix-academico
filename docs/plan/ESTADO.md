@@ -27,8 +27,8 @@ pérdidas: la literal sigue siendo la oficial.
 |---|---|---|
 | F0 Línea base y gobernanza | Hecha | Tag, docs/plan, manifiesto, evaluador aditivo con P/R/F1 y jerarquía |
 | F1 Aceptación y triage P0 | En curso | 18 fallos clasificados en TAREAS.md; 4+ bloqueados por verdad humana; correcciones de parser acotadas |
-| F2 Contabilidad textual | En curso | `cobertura.py` compartido, contabilidad sin umbral de 20, reporte de categorías |
-| F3 Fidelidad/fuente/líneas/versión | En curso | Fuente rectora única, gate de fidelidad, backfill de líneas, hashes del parser |
+| F2 Contabilidad textual | Hecha | `cobertura.py` compartido sin umbral de 20, descartado con índice/motivo, reporte `tools/cobertura.py` |
+| F3 Fidelidad/fuente/líneas/versión | Hecha | `fuentes.py` único; `fidelity` y `--fidelidad` sin reingesta; gate rota/dudosa/sin_fidelidad; `lineas` por defecto + `--sin-lineas` + backfill; hashes de dependencias |
 | F4 Verdad v2 | Hecha | `orden_corpus` con `{texto, pertenencia, pagina, nota?, anti?}`; `anti_ejemplos` con `{tipo, texto, nota?}`; esquema 2 |
 | F5 UI plantilla | Parcial | Selector por estado, inserción incremental, casilla anti sincronizada, notas adjuntas; falta prellenado/pegado múltiple y anti desde revisor |
 | F6 Evidencia y expertos | Pendiente/en curso | CLI offline, corpus alineado, features, LODO/LOFO, sidecar; experimental sin tocar el parser |

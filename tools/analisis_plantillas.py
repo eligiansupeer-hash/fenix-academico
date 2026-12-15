@@ -26,6 +26,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "engine"))
 
 from fenix_engine.fiscal import revisar  # noqa: E402
+from fenix_engine.fuentes import fuente_de_extraido, paginas_de_fuente  # noqa: E402
 from fenix_engine.verdad import cargar, comparar_detallado  # noqa: E402
 
 EXTRAIDO_NOMBRES = ("programa", "program")
@@ -36,14 +37,13 @@ def _paginas(proyecto: Path) -> list[dict]:
     if not ruta.is_file():
         return []
     datos = json.loads(ruta.read_text(encoding="utf-8"))
-    fuentes = [f for f in datos.get("fuentes") or [] if f.get("texto")]
-    if not fuentes:
-        return []
-    rectora = next(
-        (f for f in fuentes if any(x in f.get("archivo", "").lower() for x in EXTRAIDO_NOMBRES)),
-        fuentes[0],
+    meta_ruta = proyecto / "proyecto.json"
+    meta = (
+        json.loads(meta_ruta.read_text(encoding="utf-8"))
+        if meta_ruta.is_file()
+        else {}
     )
-    return rectora.get("texto") or []
+    return paginas_de_fuente(fuente_de_extraido(datos, meta=meta))
 
 
 def analizar(home: Path) -> dict:

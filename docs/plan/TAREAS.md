@@ -43,8 +43,8 @@ Comando de reproducción: `python tools/aceptacion.py --aceptacion --detalle`.
 
 - [x] F0: docs/plan, tag, manifiesto de partición, evaluador aditivo.
 - [ ] F1: ficha por bug, test mínimo sin datos personales, corrección conservadora.
-- [ ] F2: `linea_con_contenido` único, contabilidad por categoría, reporte CLI.
-- [ ] F3: fuente rectora única; `--fidelidad` sin reingesta; gate; backfill líneas;
+- [x] F2: `linea_con_contenido` único, contabilidad por categoría, reporte CLI.
+- [x] F3: fuente rectora única; `--fidelidad` sin reingesta; gate; backfill líneas;
       hashes del parser.
 - [x] F4: verdad v2 con orden_corpus/anti_ejemplos/nota/anti.
 - [ ] F5: prellenar orden desde árbol, pegado múltiple, anti-ejemplo desde revisor.

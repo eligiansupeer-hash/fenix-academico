@@ -351,16 +351,37 @@ def test_cli_ingest_fidelidad_no_cambia_extracted(tmp_path, monkeypatch):
     assert main(["ingest", str(carpeta), "--proyecto", "demo"]) == 0
     extracted = tmp_path / "home" / "proyectos" / "demo" / "work" / "extracted.json"
     antes = extracted.read_bytes()
+    import os
+
+    os.utime(extracted, (1_000_000_000, 1_000_000_000))
+    mtime_antes = extracted.stat().st_mtime_ns
 
     assert (
         main(["ingest", str(carpeta), "--proyecto", "demo", "--fidelidad"]) == 0
     )
 
     assert extracted.read_bytes() == antes
+    assert extracted.stat().st_mtime_ns == mtime_antes
     fidelidad_json = extracted.parent / "fidelidad.json"
     datos = json.loads(fidelidad_json.read_text(encoding="utf-8"))
     assert datos["fuentes"][0]["fuente"] == "demo.pdf"
     assert datos["resumen"]["rotas"] == 0
+
+
+def test_cli_fidelity_mide_sin_reingestar(tmp_path, monkeypatch):
+    if shutil.which("pdftotext") is None:
+        pytest.skip("pdftotext no está instalado")
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "home"))
+    carpeta = tmp_path / "entrada"
+    carpeta.mkdir()
+    _pdf(carpeta, ["PROGRAMA DE LA MATERIA", "UNIDAD PRIMERA"], "demo.pdf")
+    assert main(["ingest", str(carpeta), "--proyecto", "demo", "--sin-lineas"]) == 0
+    proyecto = tmp_path / "home" / "proyectos" / "demo"
+    extracted = proyecto / "work" / "extracted.json"
+    antes = extracted.read_bytes()
+    assert main(["fidelity", "demo"]) == 0
+    assert extracted.read_bytes() == antes
+    assert (proyecto / "work" / "fidelidad.json").is_file()
 
 
 def test_cli_fidelidad_sale_1_con_paginas_rotas(tmp_path, monkeypatch):

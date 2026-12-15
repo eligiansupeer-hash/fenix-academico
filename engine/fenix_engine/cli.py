@@ -14,8 +14,21 @@ from .conversion import convertir_a_pdf, preparar_convertibles
 from .exportar import exportar_markdown
 from .fidelidad import FidelidadNoDisponible, evaluar_fuente, guardar_fidelidad
 from .formatos import es_convertible, es_entrada, motivo_sin_soporte
-from .ingest import auditar_extraccion, es_fuente_sintetica, estado, ingerir
-from .parse import PARSER_HASH, PARSER_VERSION, parsear_proyecto, sanear_ocr
+from .fuentes import fuente_de_extraido
+from .ingest import (
+    auditar_extraccion,
+    es_fuente_sintetica,
+    estado,
+    generar_lineas,
+    ingerir,
+)
+from .parse import (
+    PARSER_HASH,
+    PARSER_VERSION,
+    hashes_dependencias,
+    parsear_proyecto,
+    sanear_ocr,
+)
 from .paths import crear, leer_json, proyecto
 from .reparar import verificar
 
@@ -190,12 +203,8 @@ def _lineas_de_extraccion(ruta: Path, resultado: dict) -> list[dict]:
     if not archivo.exists():
         return []
     datos = leer_json(archivo)
-    fuentes = [f for f in datos.get("fuentes") or [] if f.get("texto")]
-    rectora = resultado.get("fuente_rectora")
-    fuente = next((f for f in fuentes if f.get("id") == rectora), None)
-    if fuente is None and len(fuentes) == 1:
-        fuente = fuentes[0]
-    if fuente is None:
+    fuente = fuente_de_extraido(datos, parsed=resultado)
+    if not fuente:
         return []
     lineas: list[dict] = []
     for bloque in fuente.get("texto") or []:
@@ -210,7 +219,18 @@ def _hallazgo_desactualizado(resultado: dict) -> dict | None:
     """El parseo guardado se midió con otro motor: no se puede validar en serio."""
     version = resultado.get("parser_version")
     huella = resultado.get("parser_hash")
-    if version == PARSER_VERSION and huella == PARSER_HASH:
+    dependencias_guardadas = resultado.get("parser_dependencias")
+    dependencias_actuales = hashes_dependencias()
+    dependencias_cambiadas = []
+    if isinstance(dependencias_guardadas, dict):
+        for nombre, valor in dependencias_actuales.items():
+            if dependencias_guardadas.get(nombre) not in (None, valor):
+                dependencias_cambiadas.append(nombre)
+    if (
+        version == PARSER_VERSION
+        and huella == PARSER_HASH
+        and not dependencias_cambiadas
+    ):
         return None
     return {
         "restriccion": "parseo_desactualizado",
@@ -223,6 +243,7 @@ def _hallazgo_desactualizado(resultado: dict) -> dict | None:
             "parser_version_actual": PARSER_VERSION,
             "parser_hash_guardado": str(huella or "")[:12],
             "parser_hash_actual": PARSER_HASH[:12],
+            "dependencias_cambiadas": dependencias_cambiadas,
         },
         "reparacion": {
             "accion": "reparsear",
@@ -306,7 +327,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--formato",
         action="store_true",
-        help="además de extracted.json, escribe work/lineas.json con tamaño, negrita y sangría",
+        help="(compatibilidad) asegura work/lineas.json; ya es el comportamiento por defecto",
+    )
+    p.add_argument(
+        "--sin-lineas",
+        action="store_true",
+        help="opt-out: no genera work/lineas.json en esta ingesta",
     )
     p.add_argument(
         "--fidelidad",
@@ -328,6 +354,16 @@ def main(argv: list[str] | None = None) -> int:
 
     s = sub.add_parser("status", help="estado de las etapas")
     s.add_argument("proyecto")
+
+    fi = sub.add_parser(
+        "fidelity", help="mide fidelidad sin reingestar (escribe work/fidelidad.json)"
+    )
+    fi.add_argument("proyecto")
+
+    ln = sub.add_parser(
+        "lineas", help="genera/backfillea work/lineas.json desde raw/ (solo lectura de lo demás)"
+    )
+    ln.add_argument("proyecto")
 
     v = sub.add_parser(
         "validate", help="verifica restricciones duras sobre work/parsed.json"
@@ -375,7 +411,13 @@ def main(argv: list[str] | None = None) -> int:
                 "El lote sigue."
             )
 
-        datos = ingerir(ruta, formato=args.formato)
+        extracted = ruta / "work" / "extracted.json"
+        if args.fidelidad and extracted.is_file() and not args.formato:
+            # Medir fidelidad no reingesta ni reescribe extracted.json.
+            datos = leer_json(extracted)
+            print("[fidelidad] extracted.json existente conservado sin reingesta")
+        else:
+            datos = ingerir(ruta, formato=not args.sin_lineas)
         total = sum(f.get("paginas", 0) for f in datos["fuentes"])
         print(f"[ok] {len(datos['fuentes'])} fuente(s), {total} página(s) -> {ruta / 'work'}")
         pendientes = [
@@ -387,7 +429,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"[aviso] {len(pendientes)} archivo(s) pendiente(s) de conversión: "
                 f"{nombres}. Instalá LibreOffice o entregá el PDF."
             )
-        if args.formato:
+        if not args.sin_lineas and (ruta / "work" / "lineas.json").is_file():
             print(f"[ok] líneas con formato -> {ruta / 'work' / 'lineas.json'}")
         if args.verificar:
             _imprimir_clasificacion_fuentes(datos)
@@ -417,6 +459,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "status":
         print(json.dumps(estado(proyecto(args.proyecto)), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "fidelity":
+        return _evaluar_fidelidad(proyecto(args.proyecto))
+
+    if args.cmd == "lineas":
+        ruta = proyecto(args.proyecto)
+        datos = generar_lineas(ruta)
+        print(
+            f"[ok] {datos['totales']['lineas']} línea(s) en "
+            f"{datos['totales']['fuentes']} fuente(s) -> {ruta / 'work' / 'lineas.json'}"
+        )
         return 0
 
     if args.cmd == "validate":

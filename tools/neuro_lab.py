@@ -24,6 +24,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "engine"))
 
 from fenix_engine import proveedores  # noqa: E402
+from fenix_engine.fuentes import fuente_de_extraido, paginas_de_fuente  # noqa: E402
 
 from lab.neuro import auditoria, candidatos, features, ia, perfiles  # noqa: E402
 from lab.neuro.red import cargar_red, guardar_pesos_aprendidos  # noqa: E402
@@ -34,20 +35,13 @@ def _paginas(proyecto_dir: Path) -> list[dict]:
     if not ruta.is_file():
         return []
     ejecutado = json.loads(ruta.read_text(encoding="utf-8"))
-    fuentes = [f for f in ejecutado.get("fuentes") or [] if f.get("texto")]
-    if not fuentes:
-        return []
-    fuente = next(
-        (f for f in fuentes if any(x in str(f.get("archivo", "")).lower() for x in ("programa", "program"))),
-        fuentes[0],
+    meta_ruta = proyecto_dir / "proyecto.json"
+    meta = (
+        json.loads(meta_ruta.read_text(encoding="utf-8"))
+        if meta_ruta.is_file()
+        else {}
     )
-    paginas = []
-    for indice, pagina in enumerate(fuente.get("texto") or [], 1):
-        if isinstance(pagina, dict):
-            paginas.append({"pagina": pagina.get("pagina") or indice, "texto": pagina.get("texto") or ""})
-        else:
-            paginas.append({"pagina": indice, "texto": str(pagina)})
-    return paginas
+    return paginas_de_fuente(fuente_de_extraido(ejecutado, meta=meta))
 
 
 def _verdad(proyecto_dir: Path) -> dict | None:

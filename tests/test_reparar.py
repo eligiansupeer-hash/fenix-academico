@@ -145,18 +145,21 @@ def test_cobertura_rota_detectada():
     assert linea in cobertura[0]["texto"]
 
 
-def test_cobertura_ignora_lineas_cortas_o_cubiertas():
+def test_cobertura_reporta_linea_corta_con_contenido_pero_ignora_mobiliario():
     estructura = _estructura(
         [_unidad(1, indice=0, titulo="UNO", cuerpo="Texto conservado en el cuerpo de la unidad.")]
     )
     hallazgos = verificar(
         estructura,
         [
-            "corto",
+            "A",
+            "---",
             {"texto": "Texto conservado en el cuerpo de la unidad.", "pagina": 1, "indice": 1},
         ],
     )
-    assert [h for h in hallazgos if h["restriccion"] == "cobertura"] == []
+    cobertura = [h for h in hallazgos if h["restriccion"] == "cobertura"]
+    assert len(cobertura) == 1
+    assert cobertura[0]["texto"] == "A"
 
 
 def test_cobertura_acepta_titulo_sin_prefijo_estructural():

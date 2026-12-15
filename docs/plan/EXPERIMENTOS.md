@@ -14,3 +14,7 @@
 - Resultado 181/284, menor que la estimación previa de 205/284 porque el
   evaluador exige mismo `tipo` y coincidencia completa tras normalizar; no se
   relaja para maquillar la cifra. La brecha se explica en ESTADO.md.
+
+## E-003 — F2 contabilidad y F3 fuente/fidelidad/líneas
+- `tools/cobertura.py --todos` ejecutado en solo lectura sobre 33 proyectos; reporta categorías por línea y desconocidas con página/índice (diagnóstico, sin cambiar parsed).
+- Suite completa: 834 tests verdes; ruff limpio.

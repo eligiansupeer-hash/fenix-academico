@@ -34,12 +34,13 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .cobertura import contiene_frase, linea_con_contenido
 from .parse import _PIE_PAGINA, _VINETA_BIB, colapsar, termina_en_conector
 
 __all__ = ["LARGO_MINIMO", "aplicar_seguras", "verificar"]
 
-# Mismo umbral que ``parse.verificar_cobertura``: menos de 20 caracteres es
-# rótulo o fragmento, no una línea con contenido que pueda perderse.
+# Se conserva el símbolo por compatibilidad de imports; la cobertura ya no usa
+# un umbral de largo: decide ``cobertura.linea_con_contenido``.
 LARGO_MINIMO = 20
 
 # Prefijos estructurales que el decodificador quita del título de unidad/punto.
@@ -485,15 +486,15 @@ def _cobertura(
             # Mismo criterio que el motor: un pie de página no es contenido.
             continue
         texto = _sin_vineta(linea["texto"])
-        if not texto or texto in corpus:
+        if not texto:
             continue
-        if not any(caracter.isalnum() for caracter in texto):
-            # Separadores y adornos sin texto: no hay contenido que perder.
+        if not linea_con_contenido(linea["texto"]):
+            # Separadores, pies y adornos sin texto: no hay contenido que perder.
+            continue
+        if contiene_frase(corpus, texto):
             continue
         payload = _payload(texto)
-        if payload and payload in corpus:
-            continue
-        if len(payload or texto) < LARGO_MINIMO:
+        if payload and contiene_frase(corpus, payload):
             continue
         destino = (
             {"tipo": "unidad", "numero": unidades[0].get("numero")} if unidades else None
