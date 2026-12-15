@@ -641,7 +641,7 @@ _BIB_GENERAL = re.compile(
 # En minúsculas/Altas mixtas ("Bibliografía:") es la bibliografía del último
 # nodo abierto (punto o subpunto).
 _BIB_SOLA = re.compile(
-    r"^(?:BIBLIOGRAF[IÍ]A|REFERENCIAS(?:\s+BIBLIOGR[AÁ]FICAS)?|LECTURAS"
+    r"^(?:\d+(?:\.\d+)*[\.\)]?\s*)?(?:BIBLIOGRAF[IÍ]A|REFERENCIAS(?:\s+BIBLIOGR[AÁ]FICAS)?|LECTURAS"
     r"|MATERIAL\s+DE\s+LECTURA|FUENTES)\s*:?$"
 )
 _BIB_GENERAL_TITULOS = {
@@ -860,7 +860,7 @@ _INICIA_FUENTE_ANEXO = re.compile(
     re.IGNORECASE,
 )
 _BIB_UNIDAD = re.compile(
-    r"^\s*(?:•|\-|\*|\d+[\.\)])?\s*(?:BIBLIOGRAF[IÍ]A(?:\s+DE\s+LA\s+UNIDAD|\s+ESPEC[IÍ]FICA"
+    r"^\s*(?:•|\-|\*|\d+(?:\.\d+)*[\.\)]?)?\s*(?:BIBLIOGRAF[IÍ]A(?:\s+DE\s+LA\s+UNIDAD|\s+ESPEC[IÍ]FICA"
     r"|\s+DEL\s+M[OÓ]DULO|\s+DE\s+LA\s+BOLILLA|\s+ADICIONAL|\s+COMPLEMENTARIA|\s+OBLIGATORIA"
     r"|\s+B[AÁ]SICA)?|LECTURAS(?:\s+RECOMENDADAS|\s+OBLIGATORIAS)?"
     r"|MATERIAL(?:ES)?\s+DE\s+LECTURA"
