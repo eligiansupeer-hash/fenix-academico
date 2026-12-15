@@ -420,3 +420,32 @@ def test_predecir_proyecto_escribe_solo_sidecar(tmp_path):
     assert sidecar["modelos"]["contenidos"]["experimental"] in {True, False}
     assert (proyecto / "work" / "expertos.json").is_file()
     assert (verdad.read_bytes(), parsed.read_bytes()) == antes
+
+
+def test_orden_corpus_con_nivel_estructural_alimenta_macroestructura():
+    verdad = _verdad()
+    verdad["orden_corpus"] = [
+        {
+            "texto": "BIBLIOGRAFÍA",
+            "nivel": "seccion",
+            "pertenencia": "bibliografía",
+            "pagina": 1,
+        }
+    ]
+    registros, informe = construir_ejemplos_documento(
+        doc_id="demo",
+        familia="f|pdf",
+        split="train",
+        verdad=verdad,
+        lineas=_lineas(),
+    )
+    assert informe["positivos"]["macroestructura"] >= 1
+    positivos = [
+        r
+        for r in registros
+        if r["experto"] == "macroestructura"
+        and r["origen"] == "orden_corpus"
+        and r["polaridad"] == "positiva"
+    ]
+    assert positivos
+    assert positivos[0]["clase_elemento"] == "seccion"

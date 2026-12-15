@@ -41,3 +41,9 @@
 ## E-007 — UI modo enfoque Formato/Anti
 - Al abrir Formato o Anti se ocultan metadatos/observaciones/revisor/tarjetas y el bloque abierto ocupa todo el alto disponible del panel Plantilla; no se cambia el tamaño de la ventana.
 - Botón «← Volver» y clic en el encabezado restauran tarjetas y layout; cambiar entre Formato y Anti mantiene el enfoque.
+
+## E-008 — Tarjetas estructurales y jerarquía documental
+- `verdad.NIVELES_ESTRUCTURALES`: TÍTULO PRINCIPAL, SUBTÍTULO, SECCIÓN, SUBSECCIÓN, APARTADO, SUBAPARTADO, EPÍGRAFE, SUBEPÍGRAFE, INCISO, SUBINCISO, PÁRRAFO, SUBPÁRRAFO, PIE DE PÁGINA, ENCABEZADO.
+- `orden_corpus[].nivel` aditivo (clave canónica); plantillas viejas sin `nivel` siguen válidas.
+- UI Plantilla: conmutador tarjetas de contenido / tarjetas estructurales; cada tarjeta estructural muestra número, texto, nivel, pertenencia, página, nota y anti, con ↑↓×.
+- `evidencia.py` usa `nivel` como clase de macroestructura con origen `orden_corpus`.

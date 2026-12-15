@@ -52,6 +52,11 @@ from fenix_engine.formatos import ENTRADAS as EXTENSIONES  # noqa: E402
 from fenix_engine.parse import PARSER_HASH, PARSER_VERSION  # noqa: E402
 from fenix_engine.paths import home as fenix_home  # noqa: E402
 from fenix_engine.paths import slug as fenix_slug  # noqa: E402
+from fenix_engine.verdad import (  # noqa: E402
+    NIVELES_ESTRUCTURALES,
+    etiqueta_nivel_estructural,
+    normalizar_nivel_estructural,
+)
 
 TITULO = "Fénix · Verificación"
 RUTA_PARSER = Path(modulo_parser.__file__).resolve()
@@ -2311,6 +2316,10 @@ PERTENENCIAS_CORPUS = (
     "otro",
 )
 
+NIVELES_ESTRUCTURALES_ETIQUETAS = tuple(
+    etiqueta for _clave, etiqueta in NIVELES_ESTRUCTURALES
+)
+
 
 def _pagina_corpus(valor: object) -> int | str:
     """Número de página como entero cuando es numérico; si no, texto limpio."""
@@ -2338,6 +2347,7 @@ def normalizar_orden_corpus(valores: object) -> list[dict]:
     salida: list[dict] = []
     for valor in valores:
         anti = False
+        nivel = ""
         if isinstance(valor, str):
             texto = valor.strip()
             pertenencia = ""
@@ -2349,16 +2359,20 @@ def normalizar_orden_corpus(valores: object) -> list[dict]:
             pagina = _pagina_corpus(valor.get("pagina"))
             nota = str(valor.get("nota") or "").strip()
             anti = bool(valor.get("anti"))
+            bruto_nivel = str(valor.get("nivel") or "").strip()
+            nivel = (
+                normalizar_nivel_estructural(bruto_nivel) or bruto_nivel
+            )
         else:
             continue
-        if isinstance(valor, str):
-            anti = False
         if texto:
             item = {
                 "texto": texto,
                 "pertenencia": pertenencia,
                 "pagina": pagina,
             }
+            if nivel:
+                item["nivel"] = nivel
             if nota:
                 item["nota"] = nota
             if anti:
@@ -2403,6 +2417,10 @@ def titulo_orden_corpus(abierto: bool, cantidad: int) -> str:
 def titulo_anti_ejemplos(abierto: bool, cantidad: int) -> str:
     flecha = "▾" if abierto else "▸"
     return f"Anti-ejemplos · lo que NO es {flecha} ({cantidad})"
+
+
+def titulo_tarjetas_estructura(cantidad: int) -> str:
+    return f"Tarjetas estructurales · orden del documento ({cantidad})"
 
 
 def clave_revision(hallazgo: dict) -> str:
@@ -4416,6 +4434,7 @@ class Verificador(tk.Tk):
         self._pl_enfoque_activo = False
         self._pl_geometria_antes_enfoque = ""
         self._pl_caja_tarjetas: ttk.Frame | None = None
+        self._pl_modo_tarjetas = "contenido"
         self._pl_marco_orden_corpus: tk.Frame | None = None
         self._pl_marco_anti: tk.Frame | None = None
         self._pl_orden_corpus_interior: tk.Frame | None = None
@@ -5300,6 +5319,54 @@ class Verificador(tk.Tk):
             font=("DejaVu Sans", 7),
         ).pack(side="left")
 
+        # Modo de tarjetas: contenido (nodos/citas del parser) o estructura
+        # (jerarquía documental en orden, incluyendo encabezados y pies).
+        self._pl_barra_modo_tarjetas = tk.Frame(columna, bg=BG)
+        self._pl_barra_modo_tarjetas.pack(fill="x", pady=(2, 2))
+        tk.Label(
+            self._pl_barra_modo_tarjetas,
+            text="tarjetas:",
+            bg=BG,
+            fg=MUTED,
+            font=("DejaVu Sans", 7),
+        ).pack(side="left", padx=(0, 4))
+        self._pl_boton_modo_contenido = tk.Button(
+            self._pl_barra_modo_tarjetas,
+            text="contenido",
+            relief="flat",
+            bd=0,
+            bg=BG_HUE,
+            fg=FG,
+            activebackground=ACCENT,
+            activeforeground="#ffffff",
+            cursor="hand2",
+            font=("DejaVu Sans", 8),
+            command=lambda: self._pl_cambiar_modo_tarjetas("contenido"),
+        )
+        self._pl_boton_modo_contenido.pack(side="left", padx=(0, 3))
+        self._pl_boton_modo_estructura = tk.Button(
+            self._pl_barra_modo_tarjetas,
+            text="estructura",
+            relief="flat",
+            bd=0,
+            bg=BG_HUE,
+            fg=FG,
+            activebackground=ACCENT,
+            activeforeground="#ffffff",
+            cursor="hand2",
+            font=("DejaVu Sans", 8),
+            command=lambda: self._pl_cambiar_modo_tarjetas("estructura"),
+        )
+        self._pl_boton_modo_estructura.pack(side="left", padx=(0, 3))
+        tk.Label(
+            self._pl_barra_modo_tarjetas,
+            text="contenido: nodos/citas · estructura: jerarquía",
+            bg=BG,
+            fg=MUTED,
+            font=("DejaVu Sans", 7),
+        ).pack(side="left", padx=(4, 0))
+        self._pl_actualizar_botones_modo_tarjetas()
+
         # Metadatos colapsables: una línea; cerrado no come alto de las tarjetas.
         self._pl_cabecera_meta = tk.Frame(columna, bg=BG)
         self._pl_cabecera_meta.pack(fill="x")
@@ -5575,8 +5642,8 @@ class Verificador(tk.Tk):
         barra.pack(fill="x", pady=(2, 2))
         ttk.Button(
             barra,
-            text="+ título",
-            width=8,
+            text="+ estructura",
+            width=12,
             command=self._pl_orden_corpus_agregar,
         ).pack(side="left")
         tk.Button(
@@ -5593,7 +5660,7 @@ class Verificador(tk.Tk):
         ).pack(side="right", padx=(4, 0))
         tk.Label(
             barra,
-            text="título · pertenencia · pág. — orden del documento",
+            text="nivel estructural · pertenencia · pág. — orden del documento",
             bg=BG,
             fg=MUTED,
             font=("DejaVu Sans", 7),
@@ -5868,9 +5935,51 @@ class Verificador(tk.Tk):
         self._pl_enfoque_activo = False
         self._pl_actualizar_titulos_corpus()
 
+    def _pl_actualizar_botones_modo_tarjetas(self) -> None:
+        modo = self.__dict__.get("_pl_modo_tarjetas", "contenido")
+        for nombre, boton in (
+            ("contenido", self.__dict__.get("_pl_boton_modo_contenido")),
+            ("estructura", self.__dict__.get("_pl_boton_modo_estructura")),
+        ):
+            if boton is None:
+                continue
+            activo = nombre == modo
+            try:
+                boton.configure(
+                    bg=ACCENT if activo else BG_HUE,
+                    fg="#ffffff" if activo else FG,
+                    activebackground=ACCENT if activo else BG_HUE,
+                    activeforeground="#ffffff" if activo else FG,
+                )
+            except tk.TclError:
+                pass
+
+    def _pl_cambiar_modo_tarjetas(self, modo: str) -> None:
+        """Alterna entre tarjetas de contenido y tarjetas estructurales."""
+        if modo not in {"contenido", "estructura"}:
+            return
+        self._pl_modo_tarjetas = modo
+        self._pl_actualizar_botones_modo_tarjetas()
+        if modo == "estructura":
+            self._pl_anti_abierto = False
+            self._pl_orden_corpus_abierto = True
+            if not self.__dict__.get("_pl_orden_corpus_entradas"):
+                self._pl_orden_corpus_agregar(enfocar=False)
+        else:
+            self._pl_orden_corpus_abierto = False
+            self._pl_anti_abierto = False
+        self._pl_actualizar_enfoque_corpus()
+        self._pl_actualizar_titulos_corpus()
+        self.after(30, self._pl_reubicar)
+
     def _pl_alternar_orden_corpus(self) -> None:
         marco = self.__dict__.get("_pl_marco_orden_corpus")
         if marco is None:
+            return
+        if self.__dict__.get("_pl_modo_tarjetas") == "estructura":
+            # El botón/encabezado «Volver» de las tarjetas estructurales
+            # devuelve al modo contenido con sus tarjetas de siempre.
+            self._pl_cambiar_modo_tarjetas("contenido")
             return
         abrir = not self.__dict__.get("_pl_orden_corpus_abierto", False)
         self._pl_orden_corpus_abierto = abrir
@@ -5887,6 +5996,9 @@ class Verificador(tk.Tk):
         if marco is None:
             return
         abrir = not self.__dict__.get("_pl_anti_abierto", False)
+        if abrir and self.__dict__.get("_pl_modo_tarjetas") == "estructura":
+            self._pl_modo_tarjetas = "contenido"
+            self._pl_actualizar_botones_modo_tarjetas()
         self._pl_anti_abierto = abrir
         if abrir:
             self._pl_orden_corpus_abierto = False
@@ -5900,12 +6012,15 @@ class Verificador(tk.Tk):
         variable = self.__dict__.get("var_pl_orden_corpus_titulo")
         if variable is not None:
             cantidad = len(self._pl_orden_corpus_valores())
-            variable.set(
-                titulo_orden_corpus(
-                    self.__dict__.get("_pl_orden_corpus_abierto", False),
-                    cantidad,
+            if self.__dict__.get("_pl_modo_tarjetas") == "estructura":
+                variable.set(titulo_tarjetas_estructura(cantidad))
+            else:
+                variable.set(
+                    titulo_orden_corpus(
+                        self.__dict__.get("_pl_orden_corpus_abierto", False),
+                        cantidad,
+                    )
                 )
-            )
         variable = self.__dict__.get("var_pl_anti_titulo")
         if variable is not None:
             cantidad = len(self._pl_anti_valores())
@@ -5925,7 +6040,7 @@ class Verificador(tk.Tk):
         for numero, entrada in enumerate(self._pl_orden_corpus_entradas, 1):
             try:
                 entrada["numero"].configure(text=f"{numero}.")
-                entrada["frame"].pack(fill="x", pady=(0, 2))
+                entrada["frame"].pack(fill="x", pady=(0, 5))
             except tk.TclError:
                 pass
 
@@ -5938,13 +6053,19 @@ class Verificador(tk.Tk):
         indice: int | None = None,
         enfocar: bool = True,
         anti: bool = False,
+        nivel: str = "",
     ) -> dict | None:
         interior = self.__dict__.get("_pl_orden_corpus_interior")
         if interior is None:
             return None
-        contenedor = tk.Frame(interior, bg=BG)
+        contenedor = tk.Frame(
+            interior,
+            bg=BG_HUE,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+        )
         fila = tk.Frame(contenedor, bg=BG)
-        fila.pack(fill="x")
+        fila.pack(fill="x", padx=2, pady=(2, 0))
         numero = tk.Label(
             fila,
             text="",
@@ -5966,24 +6087,43 @@ class Verificador(tk.Tk):
             bd=1,
         )
         entry.pack(side="left", fill="x", expand=True, padx=(4, 4))
-        derecha = tk.Frame(fila, bg=BG)
-        derecha.pack(side="right")
+        acciones = tk.Frame(fila, bg=BG)
+        acciones.pack(side="right")
+        fila_datos = tk.Frame(contenedor, bg=BG)
+        fila_datos.pack(fill="x", padx=2, pady=(2, 2))
+        nivel_mostrado = etiqueta_nivel_estructural(nivel)
+        var_nivel = tk.StringVar(value=nivel_mostrado)
+        tk.Label(
+            fila_datos,
+            text="nivel:",
+            bg=BG,
+            fg=MUTED,
+            font=("DejaVu Sans", 7),
+        ).pack(side="left", padx=(22, 2))
+        combo_nivel = ttk.Combobox(
+            fila_datos,
+            textvariable=var_nivel,
+            values=NIVELES_ESTRUCTURALES_ETIQUETAS,
+            state="normal",
+            width=18,
+        )
+        combo_nivel.pack(side="left", padx=(0, 3))
         var_pertenencia = tk.StringVar(value=str(pertenencia or ""))
         combo = ttk.Combobox(
-            derecha,
+            fila_datos,
             textvariable=var_pertenencia,
             values=PERTENENCIAS_CORPUS,
             state="normal",
-            width=11,
+            width=9,
         )
-        combo.pack(side="left", padx=(0, 2))
+        combo.pack(side="left", padx=(0, 3))
         var_pagina = tk.StringVar(
             value="" if pagina is None else str(pagina)
         )
         entrada_pagina = tk.Entry(
-            derecha,
+            fila_datos,
             textvariable=var_pagina,
-            width=4,
+            width=3,
             justify="center",
             font=("DejaVu Sans", 8),
             bg="#ffffff",
@@ -5991,9 +6131,9 @@ class Verificador(tk.Tk):
             relief="solid",
             bd=1,
         )
-        entrada_pagina.pack(side="left", padx=(0, 2))
+        entrada_pagina.pack(side="left", padx=(0, 3))
         boton_nota = tk.Button(
-            derecha,
+            fila_datos,
             text="nota ✓" if str(nota or "").strip() else "+ nota",
             relief="flat",
             bd=0,
@@ -6004,10 +6144,10 @@ class Verificador(tk.Tk):
             cursor="hand2",
             font=("DejaVu Sans", 7),
         )
-        boton_nota.pack(side="left", padx=(0, 2))
+        boton_nota.pack(side="left", padx=(0, 3))
         var_anti = tk.BooleanVar(value=bool(anti))
         check_anti = tk.Checkbutton(
-            derecha,
+            fila_datos,
             text="anti",
             variable=var_anti,
             bg=BG,
@@ -6027,6 +6167,8 @@ class Verificador(tk.Tk):
             "numero": numero,
             "var": var,
             "entry": entry,
+            "nivel": var_nivel,
+            "combo_nivel": combo_nivel,
             "pertenencia": var_pertenencia,
             "combo": combo,
             "pagina": var_pagina,
@@ -6039,7 +6181,7 @@ class Verificador(tk.Tk):
         }
         for texto_boton, delta in (("↑", -1), ("↓", 1)):
             tk.Button(
-                derecha,
+                acciones,
                 text=texto_boton,
                 width=2,
                 relief="flat",
@@ -6049,7 +6191,7 @@ class Verificador(tk.Tk):
                 command=lambda e=entrada, d=delta: self._pl_orden_corpus_mover(e, d),
             ).pack(side="left", padx=(0, 2))
         tk.Button(
-            derecha,
+            acciones,
             text="×",
             width=2,
             relief="flat",
@@ -6086,21 +6228,25 @@ class Verificador(tk.Tk):
         entrada["marco_nota"] = marco_nota
         entrada["nota_texto"] = nota_texto
         if entrada["nota_visible"]:
-            marco_nota.pack(fill="x", padx=(24, 4), pady=(2, 3))
+            marco_nota.pack(fill="x", padx=(24, 4), pady=(0, 3))
         boton_nota.configure(
             command=lambda e=entrada: self._pl_orden_corpus_alternar_nota(e)
         )
-        entry.bind(
-            "<KeyRelease>",
+        for widget in (entry, entrada_pagina, combo_nivel, combo):
+            widget.bind(
+                "<KeyRelease>",
+                lambda _e: self._pl_actualizar_titulos_corpus(),
+                add="+",
+            )
+        combo_nivel.bind(
+            "<<ComboboxSelected>>",
             lambda _e: self._pl_actualizar_titulos_corpus(),
-        )
-        entrada_pagina.bind(
-            "<KeyRelease>",
-            lambda _e: self._pl_actualizar_titulos_corpus(),
+            add="+",
         )
         combo.bind(
             "<<ComboboxSelected>>",
             lambda _e: self._pl_actualizar_titulos_corpus(),
+            add="+",
         )
         check_anti.configure(
             command=lambda e=entrada: self._pl_orden_corpus_anti_toggle(e)
@@ -6279,7 +6425,7 @@ class Verificador(tk.Tk):
         if not 0 <= destino < len(self._pl_orden_corpus_entradas):
             return
         otra = self._pl_orden_corpus_entradas[destino]
-        for campo in ("var", "pertenencia", "pagina"):
+        for campo in ("var", "nivel", "pertenencia", "pagina"):
             valor_actual = entrada[campo].get()
             entrada[campo].set(otra[campo].get())
             otra[campo].set(valor_actual)
@@ -6341,6 +6487,7 @@ class Verificador(tk.Tk):
             [
                 {
                     "texto": entrada["var"].get(),
+                    "nivel": (entrada.get("nivel") or entrada["var"]).get(),
                     "pertenencia": entrada.get("pertenencia", entrada["var"]).get(),
                     "pagina": entrada.get("pagina", entrada["var"]).get(),
                     "nota": self._pl_orden_corpus_texto_nota(entrada),
@@ -6371,6 +6518,7 @@ class Verificador(tk.Tk):
                 valor.get("nota", ""),
                 enfocar=False,
                 anti=bool(valor.get("anti")),
+                nivel=valor.get("nivel", ""),
             )
         self._pl_actualizar_titulos_corpus()
 

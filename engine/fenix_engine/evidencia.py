@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .fuentes import fuente_de_extraido
 from .paths import escribir_json
+from .verdad import normalizar_nivel_estructural
 
 FEATURES_VERSION = 1
 FEATURES = (
@@ -454,12 +455,14 @@ def construir_ejemplos_documento(
         if item["origen"] == "orden_corpus"
     }
     for item in verdad.get("orden_corpus") or []:
+        nivel = ""
         if isinstance(item, str):
             texto = item.strip()
             pertenencia = ""
         elif isinstance(item, dict):
             texto = str(item.get("texto") or "").strip()
             pertenencia = normalizar(item.get("pertenencia"))
+            nivel = normalizar_nivel_estructural(item.get("nivel"))
         else:
             continue
         if not texto:
@@ -477,16 +480,23 @@ def construir_ejemplos_documento(
                 }
             )
             continue
-        experto = (
-            "contenidos"
-            if pertenencia in {"punto", "subpunto", "contenido"}
-            else "macroestructura"
-        )
+        if nivel:
+            # Las tarjetas estructurales alimentan el experto de
+            # macroestructura con su nivel jerárquico como clase.
+            experto = "macroestructura"
+            clase = nivel
+        else:
+            experto = (
+                "contenidos"
+                if pertenencia in {"punto", "subpunto", "contenido"}
+                else "macroestructura"
+            )
+            clase = pertenencia or "titulo_corpus"
         _agregar_positivo(
             experto,
             span,
             item_id=None,
-            clase=pertenencia or "titulo_corpus",
+            clase=clase,
             origen="orden_corpus",
             texto=texto,
         )

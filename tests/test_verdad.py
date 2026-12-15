@@ -1386,3 +1386,37 @@ def test_guardar_y_cargar_conservan_nota_y_anio_cursada(tmp_path):
     assert vuelta["nodos"][0]["nota"] == "nota de nodo"
     assert vuelta["nodos"][0]["citas"][0]["nota"] == "nota de cita"
     assert vuelta["nodos"][0]["citas"][0]["texto"] == "Obra"
+
+
+def test_niveles_estructurales_catalogo_y_normalizacion():
+    from fenix_engine.verdad import (
+        NIVELES_ESTRUCTURALES,
+        etiqueta_nivel_estructural,
+        normalizar_nivel_estructural,
+    )
+
+    etiquetas = [etiqueta for _, etiqueta in NIVELES_ESTRUCTURALES]
+    assert etiquetas == [
+        "TÍTULO PRINCIPAL",
+        "SUBTÍTULO",
+        "SECCIÓN",
+        "SUBSECCIÓN",
+        "APARTADO",
+        "SUBAPARTADO",
+        "EPÍGRAFE",
+        "SUBEPÍGRAFE",
+        "INCISO",
+        "SUBINCISO",
+        "PÁRRAFO",
+        "SUBPÁRRAFO",
+        "PIE DE PÁGINA",
+        "ENCABEZADO",
+    ]
+    assert normalizar_nivel_estructural("Sección") == "seccion"
+    assert normalizar_nivel_estructural("SUBSECCIÓN") == "subseccion"
+    assert normalizar_nivel_estructural("pie de pagina") == "pie_pagina"
+    assert normalizar_nivel_estructural("titulo_principal") == "titulo_principal"
+    assert normalizar_nivel_estructural("") == ""
+    assert normalizar_nivel_estructural("nivel raro") == ""
+    assert etiqueta_nivel_estructural("subseccion") == "SUBSECCIÓN"
+    assert etiqueta_nivel_estructural("nivel raro") == "nivel raro"

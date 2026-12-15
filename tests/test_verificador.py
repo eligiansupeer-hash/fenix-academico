@@ -113,6 +113,7 @@ from verificador import (  # noqa: E402
     tipo_por_etiqueta,
     titulo_metadatos,
     titulo_tarjeta_plantilla,
+    titulo_tarjetas_estructura,
     validar_tarjetas,
     ventana_por_pid,
     ventana_por_titulo,
@@ -3156,6 +3157,7 @@ def test_normalizar_orden_corpus_y_anti_ejemplos():
             "",
             {
                 "texto": "Unidad I",
+                "nivel": "Sección",
                 "pertenencia": "unidad",
                 "pagina": "3",
                 "nota": "  empieza en la pág. 3  ",
@@ -3169,6 +3171,7 @@ def test_normalizar_orden_corpus_y_anti_ejemplos():
             "texto": "Unidad I",
             "pertenencia": "unidad",
             "pagina": 3,
+            "nivel": "seccion",
             "nota": "empieza en la pág. 3",
             "anti": True,
         },
@@ -3255,12 +3258,14 @@ def test_validar_rechaza_corpus_o_anti_mal_tipados(tmp_path, monkeypatch):
         3,
         {"texto": "U", "pertenencia": "unidad", "pagina": 1, "nota": 5},
         {"texto": "V", "pertenencia": "unidad", "pagina": 2, "anti": "sí"},
+        {"texto": "W", "pertenencia": "unidad", "nivel": 3},
     ]
     verdad["anti_ejemplos"] = [{"tipo": "cita", "texto": 7, "nota": []}]
     errores = modulo_verdad.validar(verdad)
     assert any("orden_corpus[1]" in e for e in errores)
     assert any("orden_corpus[2].nota" in e for e in errores)
     assert any("orden_corpus[3].anti" in e for e in errores)
+    assert any("orden_corpus[4].nivel" in e for e in errores)
     assert any("anti_ejemplos[0].texto" in e for e in errores)
     assert any("anti_ejemplos[0].nota" in e for e in errores)
 
@@ -3332,4 +3337,36 @@ def test_enfoque_formato_tapa_tarjetas_y_restaura_layout():
     assert any(
         llamada[0] == "pack" and llamada[1].get("expand") is True
         for llamada in widgets["_pl_caja_tarjetas"].llamadas
+    )
+
+
+def test_modo_estructura_tarjetas_usa_niveles_y_vuelve_a_contenido():
+    app = Verificador.__new__(Verificador)
+    app._pl_modo_tarjetas = "contenido"
+    app._pl_orden_corpus_abierto = False
+    app._pl_anti_abierto = False
+    app._pl_orden_corpus_entradas = []
+    app._pl_anti_entradas = []
+    llamadas = []
+    app._pl_actualizar_botones_modo_tarjetas = lambda: llamadas.append("botones")
+    app._pl_actualizar_enfoque_corpus = lambda: llamadas.append("enfoque")
+    app._pl_actualizar_titulos_corpus = lambda: llamadas.append("titulos")
+    app.after = lambda _ms, _fn: None
+    agregadas = []
+    app._pl_orden_corpus_agregar = lambda **kwargs: agregadas.append(kwargs)
+
+    app._pl_cambiar_modo_tarjetas("estructura")
+    assert app._pl_modo_tarjetas == "estructura"
+    assert app._pl_orden_corpus_abierto is True
+    assert app._pl_anti_abierto is False
+    assert agregadas == [{"enfocar": False}]
+    assert llamadas.count("enfoque") == 1
+
+    app._pl_cambiar_modo_tarjetas("contenido")
+    assert app._pl_modo_tarjetas == "contenido"
+    assert app._pl_orden_corpus_abierto is False
+    assert app._pl_anti_abierto is False
+    assert llamadas.count("enfoque") == 2
+    assert titulo_tarjetas_estructura(4) == (
+        "Tarjetas estructurales · orden del documento (4)"
     )

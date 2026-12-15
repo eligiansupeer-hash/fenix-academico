@@ -60,6 +60,60 @@ from typing import Any
 
 ESQUEMA_VERSION = 2
 
+# Jerarquía estructural del documento para las tarjetas de estructura. El orden
+# de esta tupla es de mayor a menor jerarquía; las claves se guardan en
+# ``orden_corpus[].nivel`` y la UI muestra las etiquetas en mayúsculas.
+NIVELES_ESTRUCTURALES = (
+    ("titulo_principal", "TÍTULO PRINCIPAL"),
+    ("subtitulo", "SUBTÍTULO"),
+    ("seccion", "SECCIÓN"),
+    ("subseccion", "SUBSECCIÓN"),
+    ("apartado", "APARTADO"),
+    ("subapartado", "SUBAPARTADO"),
+    ("epigrafe", "EPÍGRAFE"),
+    ("subepigrafe", "SUBEPÍGRAFE"),
+    ("inciso", "INCISO"),
+    ("subinciso", "SUBINCISO"),
+    ("parrafo", "PÁRRAFO"),
+    ("subparrafo", "SUBPÁRRAFO"),
+    ("pie_pagina", "PIE DE PÁGINA"),
+    ("encabezado", "ENCABEZADO"),
+)
+
+
+def _plano_estructural(texto: object) -> str:
+    cadena = unicodedata.normalize("NFKD", str(texto or ""))
+    cadena = "".join(c for c in cadena if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]+", " ", cadena.lower()).strip()
+
+
+_NIVELES_ESTRUCTURALES_ALIAS = {
+    alias: clave
+    for clave, etiqueta in NIVELES_ESTRUCTURALES
+    for alias in (
+        _plano_estructural(clave),
+        _plano_estructural(etiqueta),
+    )
+}
+_NIVEL_ESTRUCTURAL_ETIQUETA = {
+    clave: etiqueta for clave, etiqueta in NIVELES_ESTRUCTURALES
+}
+
+
+def normalizar_nivel_estructural(valor: object) -> str:
+    """Devuelve la clave canónica de un nivel estructural o ``""``."""
+    if not isinstance(valor, str) or not valor.strip():
+        return ""
+    return _NIVELES_ESTRUCTURALES_ALIAS.get(_plano_estructural(valor), "")
+
+
+def etiqueta_nivel_estructural(valor: object) -> str:
+    """Etiqueta visible (mayúsculas) de un nivel; texto limpio si es libre."""
+    clave = normalizar_nivel_estructural(valor)
+    if clave:
+        return _NIVEL_ESTRUCTURAL_ETIQUETA[clave]
+    return str(valor or "").strip()
+
 # Vocabularios de apoyo. ``TIPOS_UNIDAD`` ya no valida nada: ``tipo`` es texto
 # libre en el esquema v2. Se conserva como sugerencia para quien escribe.
 TIPOS_UNIDAD = (
@@ -495,10 +549,10 @@ def validar(v: dict) -> list[str]:
             if not isinstance(linea, dict):
                 errores.append(
                     f"orden_corpus[{indice}]: debe ser texto u objeto "
-                    "{texto, pertenencia, pagina}"
+                    "{texto, nivel, pertenencia, pagina}"
                 )
                 continue
-            for campo in ("texto", "pertenencia", "nota"):
+            for campo in ("texto", "pertenencia", "nota", "nivel"):
                 if campo in linea and not isinstance(linea.get(campo), str):
                     errores.append(
                         f"orden_corpus[{indice}].{campo}: debe ser texto"
