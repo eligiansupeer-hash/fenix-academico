@@ -845,6 +845,10 @@ def es_rotulo_alcance_bibliografia(
     return not _siguiente_parece_continuacion(siguiente)
 
 
+_BIB_NUMERADA_GENERAL = re.compile(
+    r"^\s*\d{1,2}[.)]\s*(?:BIBLIOGRAF[IÍ]A|REFERENCIAS(?:\s+BIBLIOGR[AÁ]FICAS)?)\b",
+    re.IGNORECASE,
+)
 _ANEXO_BIB = re.compile(
     r"^\s*(?:ANEXO|AP[EÉ]NDICE)\s+DOCUMENTAL(?:\s+[A-Za-zÁÉÍÓÚÑÜáéíóúñü]{2,30})?"
     r"\s*:?\s*$",
@@ -4027,12 +4031,19 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             cerrar_item()
             if bib_buffer:
                 volcar_bib()
-            if estado != "BIB_UNIDAD":
-                bib_nodo = nodo_actual()
+            # Un rótulo numerado de sección («3. Bibliografía…», «4.
+            # Bibliografía») es la bibliografía general del documento; un
+            # rótulo sin número dentro de una unidad es la de esa unidad.
+            general = bool(_BIB_NUMERADA_GENERAL.match(linea))
+            bib_nodo = (
+                {"tipo": "general", "codigo": None}
+                if general
+                else (nodo_actual() if estado != "BIB_UNIDAD" else bib_nodo)
+            )
             bib_categoria = categoria_de_rotulo(linea)
             bib_rotulo = texto_de_rotulo(linea) if bib_categoria else None
-            abrir_bloque(idx, linea)
-            estado = "BIB_UNIDAD"
+            abrir_bloque(idx, linea, general=general)
+            estado = "BIB_GENERAL" if general else "BIB_UNIDAD"
             bib_puntos = []
             punto = None
             subpunto = None
