@@ -57,3 +57,7 @@
 - Catálogo `$FENIX_HOME/categorias.json`; nuevas categorías se guardan y aparecen en otros documentos.
 - `verdad.notas` globales con migración de notas inline/observaciones viejas; `plantilla_version: 3`; selector marca VERSIÓN ANTERIOR para plantillas previas.
 - Evidencia v2 incluye contexto estructural y utilidad aprendida por categoría (sin leakage); 857 tests verdes.
+
+## E-011 — Insumos de notas humanas
+- `tools/notas.py` lee `verdad.notas`, clasifica de forma genérica (citas/estructura/anti/general) y escribe `$FENIX_HOME/notas/insights.jsonl` con referencia, qué vi, motivo, contenido demandado y test/fixture sugerido.
+- Cada insight queda `pendiente_revision_humana` y `no_entra_a_expertos: true`; no modifica la verdad ni escribe en `evidencia/`.

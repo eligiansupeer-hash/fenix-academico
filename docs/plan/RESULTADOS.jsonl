@@ -7,3 +7,4 @@
 {"id": "E-008", "fecha": "2026-12-15", "fase": "F4/F5_ui", "cambio": "tarjetas_estructurales+14_niveles", "campo": "orden_corpus[].nivel", "compatibilidad": "v2_sin_nivel_ok", "consumo": "evidencia_macroestructura"}
 {"id": "E-009", "fecha": "2026-12-15", "fase": "F5_ui", "cambio": "color_por_nivel_jerarquico", "niveles": 14, "colores_unicos": 14}
 {"id": "E-010", "fecha": "2026-12-15", "fases": ["F4", "F5_ui", "F6_contexto"], "cambio": "tarjetas_unificadas_v3_notas_categorias", "tests": 857, "version_plantilla": 3, "categorias_globales": "$FENIX_HOME/categorias.json", "features_version": 2}
+{"id": "E-011", "fecha": "2026-12-15", "fase": "notas_insumos", "herramienta": "tools/notas.py", "salida": "$FENIX_HOME/notas/insights.jsonl", "contamina_expertos": false}

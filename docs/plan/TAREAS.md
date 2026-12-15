@@ -67,3 +67,6 @@ Comando de reproducción: `python tools/aceptacion.py --aceptacion --detalle`.
 - [x] UI unificada: tarjetas de contenido y estructura en una lista, doble categoría,
       categorías libres globales, notas globales, anti en tarjeta, migración v2→v3
       y selector marca VERSIÓN ANTERIOR.
+
+- [x] Herramienta `tools/notas.py`: convierte notas humanas en insights estructurados (`pendiente_revision_humana`), sin tocar la verdad ni alimentar expertos.
+- [ ] F8 fusión reversible; F9 grafo documental; F12 validación ciega; F13 paquete .fenix.

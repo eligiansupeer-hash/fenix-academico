@@ -26,16 +26,16 @@ pérdidas: la literal sigue siendo la oficial.
 | Fase | Estado | Notas |
 |---|---|---|
 | F0 Línea base y gobernanza | Hecha | Tag, docs/plan, manifiesto, evaluador aditivo con P/R/F1 y jerarquía |
-| F1 Aceptación y triage P0 | En curso | 18 fallos clasificados en TAREAS.md; 4+ bloqueados por verdad humana; correcciones de parser acotadas |
+| F1 Aceptación y triage P0 | Pendiente/bloqueada | 18 fallos clasificados; 4 bloqueados por re-firma humana; sin cambios de verdad ni umbrales |
 | F2 Contabilidad textual | Hecha | `cobertura.py` compartido sin umbral de 20, descartado con índice/motivo, reporte `tools/cobertura.py` |
 | F3 Fidelidad/fuente/líneas/versión | Hecha | `fuentes.py` único; `fidelity` y `--fidelidad` sin reingesta; gate rota/dudosa/sin_fidelidad; `lineas` por defecto + `--sin-lineas` + backfill; hashes de dependencias |
 | F4 Verdad v2/v3 | Hecha | `plantilla_version: 3` aditiva; `orden_corpus` derivado con `categoria_estructura`, `profundidad`, `padre_id`; `notas` globales; doble categoría en contenido; esquema 2 compatible |
 | F5 UI plantilla | Hecha (unificada) | Una sola lista de tarjetas: contenido + estructura (`E`), doble categoría contenido/estructura en unidad/punto/subpunto/nodo, citas como antes, anti en la tarjeta, nota global referenciada, catálogo global de categorías libres; versión anterior marcada para rehacer |
-| F6 Evidencia y expertos | Hecha (experimental) | Corpus y expertos; ahora features v2 con `utilidad_contexto` aprendida de categorías estructurales; las notas/metadatos no entran a features |
+| F6 Evidencia y expertos | Hecha (experimental) | Corpus y expertos; features v2 con `utilidad_contexto` aprendida de categorías estructurales; notas/metadatos no entran a features; `tools/notas.py` convierte notas en insights separados |
 | F7 Calibración | Evaluada sin cambios | `calibrar_senales`: LODO no mejora todas las clases ni peor caso; `pesos.json`/`bosque.json` siguen `calibrado:false`; bosque pospuesto (4 docs, sin split estable) |
 | F10 Proveedores | Parcial | Circuit breaker/cooldown por proveedor y `probar_proveedores` con HTTP real; layout/OCR condicional queda pendiente |
 | F11 Aprendizaje/lab | Parcial | `lab/neuro/perfiles.py` rechaza aprendizaje in-sample cuando hay verdad del mismo documento (`sin_holdout`); inducir/`--escribir`, ranking y errores.jsonl quedan pendientes |
-| F8, F9, F12, F13 | Pendientes | Fusión reversible/trazas, grafo, validación ciega y paquete .fenix |
+| F8, F9, F12, F13 | Pendientes | Fusión reversible/trazas por línea, grafo documental, validación ciega final y paquete .fenix; no tocan el default simbólico |
 
 ## Reglas vigentes
 
@@ -44,3 +44,7 @@ pérdidas: la literal sigue siendo la oficial.
 - Las plantillas humanas, borradores y `raw/` no se reescriben desde herramientas de medición.
 - Todo campo nuevo es aditivo; `parsed.json` y verdad v2 mantienen compatibilidad.
 - Los expertos y la fusión conexionista quedan detrás de sidecar/flag hasta validación ciega F12.
+
+## Flujo de revisión de la primera plantilla nueva
+
+La UI no agrega automáticamente una plantilla al manifiesto de entrenamiento. El primer programa con la UI unificada queda en su proyecto para revisión humana/asistida; solo tras revisar el guardado y los insights pasa a entrenamiento/calibración. Las plantillas anteriores (sin `plantilla_version: 3`) aparecen como **VERSIÓN ANTERIOR**; no se borran ni migran en disco solas y al guardar una versión nueva se conserva un respaldo de la verdad previa.
