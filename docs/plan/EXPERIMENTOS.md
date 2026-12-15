@@ -26,3 +26,10 @@
 - Macroestructura LODO F1 0.4967 vs baseline 0.5914 (mejora -0.0947).
 - Los tres quedan `experimental: true`; no se consumen por defecto ni reemplazan al parser. Artefactos en `profiles/expertos/`.
 - Sidecar `fenix expertos <proyecto>` escribe solo `work/expertos.json`.
+
+## E-005 — F7 calibración de señales (solo lectura)
+- `python tools/calibrar_senales.py` (sin `--escribir`) sobre 4 documentos de verdad de línea.
+- Medias F1 manual vs LODO: contenedor 0.337 vs 0.301, punto 0.564 vs 0.321, cita 0.683 vs 0.851 (solo cita mejora).
+- Veredicto: no mejora todas las clases humanas y el peor caso cae más de 0.05. No se escribe `profiles/pesos.json`.
+- `profiles/bosque.json` no se calibra aún: no hay script ni muestra suficiente; ambos siguen `calibrado:false`.
+- `ruido.sesgo` es -3.0 (documentado, no se cambia).

@@ -32,7 +32,7 @@ pérdidas: la literal sigue siendo la oficial.
 | F4 Verdad v2 | Hecha | `orden_corpus` con `{texto, pertenencia, pagina, nota?, anti?}`; `anti_ejemplos` con `{tipo, texto, nota?}`; esquema 2 |
 | F5 UI plantilla | Parcial | Selector por estado, inserción incremental, casilla anti sincronizada, notas adjuntas; falta prellenado/pegado múltiple y anti desde revisor |
 | F6 Evidencia y expertos | Hecha (experimental) | Corpus 10 docs/10.131 ejemplos; alineación; 3 expertos LODO/LOFO; sidecar `work/expertos.json`; todos experimentales porque no superan baseline sin caer en peor doc |
-| F7 Calibración | Pendiente | No modificar pesos sin mejora LODO demostrada |
+| F7 Calibración | Evaluada sin cambios | `calibrar_senales`: LODO no mejora todas las clases ni peor caso; `pesos.json`/`bosque.json` siguen `calibrado:false`; bosque pospuesto (4 docs, sin split estable) |
 | F8–F13 | Pendientes | Documentadas en el roadmap consolidado |
 
 ## Reglas vigentes

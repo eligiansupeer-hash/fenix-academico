@@ -46,3 +46,6 @@ edita ni se le bajan umbrales; los fallos bloqueados se documentan.
 ## ADR-08 — Calibración sin escribir por fe
 `pesos.json`/`bosque.json` solo cambian con mejora LODO/LOFO demostrada y
 provenance completo; si no mejora, se conserva `calibrado: false`.
+
+## ADR-09 — No escribir pesos ni bosque sin mejora LODO
+`calibrar_senales` mostró mejora solo en citas y caída en contenedor/punto/peor caso. Se conservan los pesos manuales con `calibrado:false`. El bosque queda pospuesto hasta contar con más gold de línea y un split por familia estable; su calibración no debe presentarse como pendiente de un simple script.
