@@ -61,3 +61,10 @@
 ## E-011 — Insumos de notas humanas
 - `tools/notas.py` lee `verdad.notas`, clasifica de forma genérica (citas/estructura/anti/general) y escribe `$FENIX_HOME/notas/insights.jsonl` con referencia, qué vi, motivo, contenido demandado y test/fixture sugerido.
 - Cada insight queda `pendiente_revision_humana` y `no_entra_a_expertos: true`; no modifica la verdad ni escribe en `evidencia/`.
+
+## E-012 — F9/F10/F11/F13 y plantillas legacy
+- F9: grafo documental con detección de referencias colgantes, ids duplicados y ciclos; en runtime 1 proyecto con 2 referencias colgantes fue detectado por el grafo.
+- F10: reordenador geométrico de dos columnas y OCR condicional solo en páginas sin texto; módulos probados con PDF sintético y tesseract simulado.
+- F11: errores.jsonl append-only y ranking de revisión (`--sugerir-revision`) sin modificar verdad.
+- F13: perfil/fingerprint y assemble `.fenix` validados contra el contrato.
+- Plantillas legacy: 10 plantillas suman 284 nodos y 516 citas recuperables; 0 anti/notas/estructura. El corpus de evidencia se reconstruyó con ellas (10.131 ejemplos; expertos siguen experimentales).

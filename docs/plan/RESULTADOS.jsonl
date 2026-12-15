@@ -8,3 +8,4 @@
 {"id": "E-009", "fecha": "2026-12-15", "fase": "F5_ui", "cambio": "color_por_nivel_jerarquico", "niveles": 14, "colores_unicos": 14}
 {"id": "E-010", "fecha": "2026-12-15", "fases": ["F4", "F5_ui", "F6_contexto"], "cambio": "tarjetas_unificadas_v3_notas_categorias", "tests": 857, "version_plantilla": 3, "categorias_globales": "$FENIX_HOME/categorias.json", "features_version": 2}
 {"id": "E-011", "fecha": "2026-12-15", "fase": "notas_insumos", "herramienta": "tools/notas.py", "salida": "$FENIX_HOME/notas/insights.jsonl", "contamina_expertos": false}
+{"id": "E-012", "fecha": "2026-12-15", "fases": ["F9", "F10_parcial", "F11_parcial", "F13", "legacy"], "grafo": true, "layout": true, "ocr": true, "errores_ranking": true, "paquete_fenix": true, "legacy": {"plantillas": 10, "nodos": 284, "citas": 516, "anti": 0, "notas": 0}}

@@ -70,3 +70,9 @@ Comando de reproducción: `python tools/aceptacion.py --aceptacion --detalle`.
 
 - [x] Herramienta `tools/notas.py`: convierte notas humanas en insights estructurados (`pendiente_revision_humana`), sin tocar la verdad ni alimentar expertos.
 - [ ] F8 fusión reversible; F9 grafo documental; F12 validación ciega; F13 paquete .fenix.
+
+- [x] F9 grafo documental (`grafo.py`, `fenix grafo`, integración en validate).
+- [x] F13 profile/assemble y validador de contrato `.fenix` en Python puro.
+- [x] F10 parcial layout de dos columnas + OCR condicional (flags `--layout`/`--ocr`).
+- [x] F11 parcial memoria `errores.jsonl` + `--sugerir-revision`.
+- [x] Plantillas legacy: `tools/plantillas_legacy.py` y `docs/plan/PLANTILLAS_LEGACY.md`; 10 plantillas con 284 nodos/516 citas recuperables, 0 anti/notas valiosas por rehacer ahora.

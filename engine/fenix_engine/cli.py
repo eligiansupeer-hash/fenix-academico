@@ -15,6 +15,7 @@ from .exportar import exportar_markdown
 from .fidelidad import FidelidadNoDisponible, evaluar_fuente, guardar_fidelidad
 from .formatos import es_convertible, es_entrada, motivo_sin_soporte
 from .fuentes import fuente_de_extraido
+from .grafo import construir_grafo, validar_grafo
 from .ingest import (
     auditar_extraccion,
     es_fuente_sintetica,
@@ -22,6 +23,7 @@ from .ingest import (
     generar_lineas,
     ingerir,
 )
+from .paquete import construir_paquete, generar_profile, validar_paquete
 from .parse import (
     PARSER_HASH,
     PARSER_VERSION,
@@ -29,13 +31,10 @@ from .parse import (
     parsear_proyecto,
     sanear_ocr,
 )
-from .paths import crear, leer_json, proyecto, raiz
+from .paths import crear, escribir_json, leer_json, proyecto, raiz
 from .reparar import verificar
 
-PENDIENTES = {
-    "profile": "síntesis por perfil",
-    "assemble": "paquete .fenix + PDF/DOCX",
-}
+PENDIENTES: dict[str, str] = {}
 
 
 def _pendiente(nombre: str) -> int:
@@ -303,6 +302,7 @@ def _validar(ruta: Path) -> int:
     resultado = leer_json(archivo)
     lineas = _lineas_de_extraccion(ruta, resultado)
     hallazgos = verificar(resultado, lineas)
+    hallazgos += validar_grafo(resultado)
     desactualizado = _hallazgo_desactualizado(resultado)
     if desactualizado is not None:
         hallazgos.insert(0, desactualizado)
@@ -342,6 +342,16 @@ def main(argv: list[str] | None = None) -> int:
             "sin cambiar extracted.json"
         ),
     )
+    p.add_argument(
+        "--layout",
+        action="store_true",
+        help="usa reordenamiento geométrico de bloques (fallback para dos columnas)",
+    )
+    p.add_argument(
+        "--ocr",
+        action="store_true",
+        help="OCR condicional solo en páginas sin texto (requiere tesseract)",
+    )
 
     pa = sub.add_parser("parse", help="estructura unidades, puntos y citas")
     pa.add_argument("proyecto")
@@ -375,6 +385,20 @@ def main(argv: list[str] | None = None) -> int:
         "validate", help="verifica restricciones duras sobre work/parsed.json"
     )
     v.add_argument("proyecto")
+
+    gr = sub.add_parser("grafo", help="construye y valida el grafo documental")
+    gr.add_argument("proyecto")
+    gr.add_argument("--json", action="store_true")
+
+    pf = sub.add_parser("profile", help="calcula fingerprint y perfil (sin escribir por defecto)")
+    pf.add_argument("proyecto")
+    pf.add_argument("--escribir", action="store_true")
+    pf.add_argument("--json", action="store_true")
+
+    asm = sub.add_parser("assemble", help="construye y valida out/paquete.fenix.json")
+    asm.add_argument("proyecto")
+    asm.add_argument("--perfil", default=None)
+    asm.add_argument("--json", action="store_true")
 
     for nombre in PENDIENTES:
         sp = sub.add_parser(nombre)
@@ -423,7 +447,12 @@ def main(argv: list[str] | None = None) -> int:
             datos = leer_json(extracted)
             print("[fidelidad] extracted.json existente conservado sin reingesta")
         else:
-            datos = ingerir(ruta, formato=not args.sin_lineas)
+            datos = ingerir(
+                ruta,
+                formato=not args.sin_lineas,
+                layout=args.layout,
+                ocr=args.ocr,
+            )
         total = sum(f.get("paginas", 0) for f in datos["fuentes"])
         print(f"[ok] {len(datos['fuentes'])} fuente(s), {total} página(s) -> {ruta / 'work'}")
         pendientes = [
@@ -499,6 +528,79 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "validate":
         return _validar(proyecto(args.proyecto))
+
+    if args.cmd == "grafo":
+        ruta = proyecto(args.proyecto)
+        archivo = ruta / "work" / "parsed.json"
+        if not archivo.is_file():
+            print(f"[error] no existe {archivo}: corré 'fenix parse' primero")
+            return 2
+        resultado = leer_json(archivo)
+        grafo = construir_grafo(resultado)
+        hallazgos = validar_grafo(resultado)
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "proyecto": ruta.name,
+                        "nodos": len(grafo["nodos"]),
+                        "aristas": len(grafo["aristas"]),
+                        "hallazgos": hallazgos,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            print(
+                f"[grafo] {ruta.name}: {len(grafo['nodos'])} nodo(s) · "
+                f"{len(grafo['aristas'])} arista(s) · {len(hallazgos)} hallazgo(s)"
+            )
+            for hallazgo in hallazgos:
+                print(
+                    f"  [{hallazgo['severidad']}] {hallazgo['restriccion']} · "
+                    f"{hallazgo['texto']}"
+                )
+        return 1 if any(h.get("severidad") == "alta" for h in hallazgos) else 0
+
+    if args.cmd == "profile":
+        ruta = proyecto(args.proyecto)
+        perfil = generar_profile(ruta)
+        if args.escribir:
+            escribir_json(ruta / "work" / "profile.json", perfil)
+        if args.json:
+            print(json.dumps(perfil, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"[profile] {ruta.name}: perfil {perfil['perfil']['id']} · "
+                f"{len(perfil['fingerprint'])} claves de fingerprint"
+            )
+        return 0
+
+    if args.cmd == "assemble":
+        ruta = proyecto(args.proyecto)
+        try:
+            paquete = construir_paquete(ruta, perfil=args.perfil)
+        except (OSError, ValueError) as exc:
+            print(f"[error] no se pudo armar el paquete: {exc}")
+            return 2
+        errores = validar_paquete(paquete)
+        if errores:
+            print("[error] el paquete no cumple el contrato:")
+            for error in errores[:20]:
+                print(f"  - {error}")
+            return 1
+        destino = ruta / "out" / "paquete.fenix.json"
+        escribir_json(destino, paquete)
+        if args.json:
+            print(json.dumps(paquete, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"[ok] paquete .fenix -> {destino} · "
+                f"{len(paquete['secciones'])} sección(es) · "
+                f"{len(paquete['citas'])} cita(s)"
+            )
+        return 0
 
     if args.cmd in PENDIENTES:
         proyecto(args.proyecto)

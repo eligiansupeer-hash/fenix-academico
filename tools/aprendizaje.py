@@ -30,6 +30,7 @@ from typing import Any
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "engine"))
 
+from fenix_engine.errores import sugerir_revision  # noqa: E402
 from fenix_engine.fiscal import paginas_de_extraido, revisar  # noqa: E402
 from fenix_engine.parse import PARSER_VERSION  # noqa: E402
 from fenix_engine.paths import slug  # noqa: E402
@@ -727,7 +728,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Genera el expediente de aprendizaje de un proyecto."
     )
-    parser.add_argument("proyecto")
+    parser.add_argument("proyecto", nargs="?")
+    parser.add_argument(
+        "--sugerir-revision",
+        action="store_true",
+        help="ranking reproducible de proyectos que necesitan revisión",
+    )
     parser.add_argument(
         "--home",
         type=Path,
@@ -741,6 +747,19 @@ def main(argv: list[str] | None = None) -> int:
         help="imprimir el informe Markdown",
     )
     args = parser.parse_args(argv)
+    if args.sugerir_revision:
+        filas = sugerir_revision(args.home)
+        if args.json:
+            print(json.dumps(filas, ensure_ascii=False, indent=2))
+        else:
+            for fila in filas:
+                print(
+                    f"{fila['puntaje']:>5}  {fila['proyecto']}  "
+                    f"({', '.join(fila['motivos']) or 'sin pendientes'})"
+                )
+        return 0
+    if not args.proyecto:
+        parser.error("indicá un proyecto o usá --sugerir-revision")
     resultado = generar_informe(args.proyecto, home=args.home)
     if resultado.get("estado") == "sin_plantilla":
         if args.json:

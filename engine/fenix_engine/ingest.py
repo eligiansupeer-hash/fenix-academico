@@ -49,6 +49,20 @@ def extraer_pdf(archivo: Path) -> list[dict]:
     return paginas
 
 
+def _extraer_paginas(
+    archivo: Path, *, layout: bool = False, ocr: bool = False
+) -> list[dict]:
+    if ocr:
+        from .ocr import extraer_pdf_con_ocr
+
+        return extraer_pdf_con_ocr(archivo)
+    if layout:
+        from .layout import extraer_pdf_reordenado
+
+        return extraer_pdf_reordenado(archivo)
+    return extraer_pdf(archivo)
+
+
 # Bit 4 de los flags de un span en PyMuPDF = negrita.
 FLAG_NEGRITA = 16
 
@@ -123,7 +137,13 @@ def _pdf_gemelo(archivo: Path, raw: Path) -> Path | None:
     return None
 
 
-def ingerir(ruta: Path, formato: bool = True) -> dict:
+def ingerir(
+    ruta: Path,
+    formato: bool = True,
+    *,
+    layout: bool = False,
+    ocr: bool = False,
+) -> dict:
     raw = ruta / "raw"
     archivos = sorted(p for p in raw.iterdir() if p.is_file() and not p.name.startswith("."))
     if not archivos:
@@ -151,7 +171,7 @@ def ingerir(ruta: Path, formato: bool = True) -> dict:
             "paginas": 0,
         }
         if archivo.suffix.lower() == ".pdf":
-            paginas = extraer_pdf(archivo)
+            paginas = _extraer_paginas(archivo, layout=layout, ocr=ocr)
             entrada["paginas"] = len(paginas)
             entrada["texto"] = paginas
             if formato:
@@ -165,7 +185,7 @@ def ingerir(ruta: Path, formato: bool = True) -> dict:
         elif archivo.name in gemelos:
             # No inventa texto: copia exactamente lo que hay en el PDF gemelo.
             gemelo = gemelos[archivo.name]
-            paginas = extraer_pdf(gemelo)
+            paginas = _extraer_paginas(gemelo, layout=layout, ocr=ocr)
             entrada["paginas"] = len(paginas)
             entrada["texto"] = paginas
             entrada["estado"] = "convertido"

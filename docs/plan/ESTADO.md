@@ -34,8 +34,11 @@ pérdidas: la literal sigue siendo la oficial.
 | F6 Evidencia y expertos | Hecha (experimental) | Corpus y expertos; features v2 con `utilidad_contexto` aprendida de categorías estructurales; notas/metadatos no entran a features; `tools/notas.py` convierte notas en insights separados |
 | F7 Calibración | Evaluada sin cambios | `calibrar_senales`: LODO no mejora todas las clases ni peor caso; `pesos.json`/`bosque.json` siguen `calibrado:false`; bosque pospuesto (4 docs, sin split estable) |
 | F10 Proveedores | Parcial | Circuit breaker/cooldown por proveedor y `probar_proveedores` con HTTP real; layout/OCR condicional queda pendiente |
-| F11 Aprendizaje/lab | Parcial | `lab/neuro/perfiles.py` rechaza aprendizaje in-sample cuando hay verdad del mismo documento (`sin_holdout`); inducir/`--escribir`, ranking y errores.jsonl quedan pendientes |
-| F8, F9, F12, F13 | Pendientes | Fusión reversible/trazas por línea, grafo documental, validación ciega final y paquete .fenix; no tocan el default simbólico |
+| F11 Aprendizaje/lab | Parcial | bloqueo de aprendizaje in-sample, memoria append-only `errores.jsonl` y ranking `--sugerir-revision`; falta holdout en inducir y catálogo OOD |
+| F8 Fusión reversible | Pendiente | Falta traza por línea/modo híbrido; default simbólico intacto |
+| F9 Grafo documental | Hecha | `grafo.py` + CLI `fenix grafo` + hallazgos en `validate` (referencias colgantes/ids duplicados/ciclos) |
+| F12 Validación ciega | Pendiente | holdout congelado sin tocar hasta cierre |
+| F13 Paquete .fenix | Hecha | `paquete.py`: validador de contrato, `fenix profile` (sin escribir por defecto) y `fenix assemble` |
 
 ## Reglas vigentes
 
