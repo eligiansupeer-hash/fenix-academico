@@ -51,3 +51,9 @@
 ## E-009 — Color por nivel jerárquico
 - Paleta de 14 fondos/bordes distintos para los niveles estructurales; la tarjeta y la insignia de orden toman el color al elegir el nivel y se actualizan al moverla o cambiarla.
 - Test verifica 14 fondos y bordes únicos y normalización de etiquetas.
+
+## E-010 — UI unificada, categorías libres y notas globales
+- Tarjetas de contenido+estructura en una sola lista; `E` crea estructura; doble categoría en unidad/punto/subpunto/nodo; citas conservan su categoría; anti y nota en la misma tarjeta.
+- Catálogo `$FENIX_HOME/categorias.json`; nuevas categorías se guardan y aparecen en otros documentos.
+- `verdad.notas` globales con migración de notas inline/observaciones viejas; `plantilla_version: 3`; selector marca VERSIÓN ANTERIOR para plantillas previas.
+- Evidencia v2 incluye contexto estructural y utilidad aprendida por categoría (sin leakage); 857 tests verdes.

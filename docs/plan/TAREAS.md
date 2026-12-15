@@ -43,6 +43,7 @@ Comando de reproducción: `python tools/aceptacion.py --aceptacion --detalle`.
 
 - [x] F0: docs/plan, tag, manifiesto de partición, evaluador aditivo.
 - [ ] F1: ficha por bug, test mínimo sin datos personales, corrección conservadora.
+      (fallos de aceptación pendientes/ bloqueados por firma humana)
 - [x] F2: `linea_con_contenido` único, contabilidad por categoría, reporte CLI.
 - [x] F3: fuente rectora única; `--fidelidad` sin reingesta; gate; backfill líneas;
       hashes del parser.
@@ -62,3 +63,7 @@ Comando de reproducción: `python tools/aceptacion.py --aceptacion --detalle`.
 - [ ] F8–F13: según roadmap consolidado.
 - [x] F10 parcial: cooldown de proveedores y HTTP real en probe.
 - [x] F11 parcial: bloqueo de aprendizaje in-sample con verdad presente.
+
+- [x] UI unificada: tarjetas de contenido y estructura en una lista, doble categoría,
+      categorías libres globales, notas globales, anti en tarjeta, migración v2→v3
+      y selector marca VERSIÓN ANTERIOR.

@@ -83,7 +83,11 @@ def _metricas_grupo(
         for r in filas:
             c = r.get("caracteristicas") or {}
             if modelo:
-                pred = predecir_vector(modelo, c)
+                pred = predecir_vector(
+                    modelo,
+                    c,
+                    contexto_estructura=r.get("contexto_estructura") or None,
+                )
                 prob_modelo.append(pred["prediccion"]["probabilidad"])
                 abst.append(bool(pred["prediccion"]["abstener"]))
             else:

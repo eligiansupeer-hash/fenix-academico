@@ -49,3 +49,12 @@ provenance completo; si no mejora, se conserva `calibrado: false`.
 
 ## ADR-09 — No escribir pesos ni bosque sin mejora LODO
 `calibrar_senales` mostró mejora solo en citas y caída en contenedor/punto/peor caso. Se conservan los pesos manuales con `calibrado:false`. El bosque queda pospuesto hasta contar con más gold de línea y un split por familia estable; su calibración no debe presentarse como pendiente de un simple script.
+
+## ADR-10 — Tarjetas unificadas y plantilla v3
+Una sola lista de tarjetas es la fuente de captura humana. Al guardar se derivan `nodos`/`citas`, `orden_corpus` (solo tarjetas con categoría estructural), `anti_ejemplos` (marcas anti) y `notas` globales. `plantilla_version=3` es aditiva; los archivos viejos se leen y migran en memoria, se marcan como VERSIÓN ANTERIOR para rehacerlos y al guardar se respalda el archivo previo. `tarjetas_ui` se guarda como proyección de la UI, sin reemplazar los campos consumidos por el motor.
+
+## ADR-11 — Categorías libres globales y doble categoría
+El catálogo global vive en `$FENIX_HOME/categorias.json` y distingue contenido/estructura; una categoría nueva queda disponible en otros documentos. Las tarjetas de contenido tienen categoría de contenido y categoría estructural; las citas conservan su selector. Las categorías estructurales alimentan el experto de macroestructura y una feature `utilidad_contexto` aprendida solo con train (LODO/LOFO), sin hardcodear cátedras.
+
+## ADR-12 — Notas humanas separadas de features
+Las notas humanas viven en `verdad.notas` con qué vi/motivo/contenido demandado/referencia. No entran como features ni como texto de entrenamiento de expertos; un proceso aparte las convierte en incidencias/insumos para revisar y generar tests/reglas. La nota cruda se preserva.

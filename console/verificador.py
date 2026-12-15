@@ -48,15 +48,23 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "engine"))
 
 from fenix_engine import parse as modulo_parser  # noqa: E402
+from fenix_engine.categorias import (  # noqa: E402
+    clave_categoria,
+    etiquetas_categoria,
+    registrar_categoria,
+)
 from fenix_engine.formatos import ENTRADAS as EXTENSIONES  # noqa: E402
 from fenix_engine.parse import PARSER_HASH, PARSER_VERSION  # noqa: E402
 from fenix_engine.paths import home as fenix_home  # noqa: E402
 from fenix_engine.paths import slug as fenix_slug  # noqa: E402
 from fenix_engine.verdad import (  # noqa: E402
     NIVELES_ESTRUCTURALES,
+    PLANTILLA_VERSION,
     etiqueta_nivel_estructural,
     normalizar_nivel_estructural,
+    normalizar_notas,
 )
+from fenix_engine.verdad import normalizar as normalizar_verdad  # noqa: E402
 
 TITULO = "Fénix · Verificación"
 RUTA_PARSER = Path(modulo_parser.__file__).resolve()
@@ -83,11 +91,13 @@ def listar_documentos(carpeta: Path) -> list[Path]:
 # guardada (verdad/verdad.json válida y con contenido); un borrador automático
 # todavía no cuenta como plantilla terminada.
 ESTADO_COMPLETA = "completa"
+ESTADO_ANTERIOR = "version_anterior"
 ESTADO_INCOMPLETA = "incompleta"
 ESTADO_BORRADOR = "borrador"
 ESTADO_SIN_PLANTILLA = "sin_plantilla"
 ETIQUETA_ESTADO = {
     ESTADO_SIN_PLANTILLA: "SIN PLANTILLA",
+    ESTADO_ANTERIOR: "VERSIÓN ANTERIOR",
     ESTADO_INCOMPLETA: "DATOS INCOMPLETOS",
     ESTADO_BORRADOR: "BORRADOR",
     ESTADO_COMPLETA: "CON PLANTILLA",
@@ -95,6 +105,7 @@ ETIQUETA_ESTADO = {
 # Colores de fila del selector de archivos (fondo, texto, borde).
 COLORES_ESTADO = {
     ESTADO_SIN_PLANTILLA: ("#fff3d1", "#6b4a00", "#e0b44c"),
+    ESTADO_ANTERIOR: ("#eee1fa", "#4c2a78", "#b28bd8"),
     ESTADO_INCOMPLETA: ("#ffe8d2", "#7a3b00", "#e09a55"),
     ESTADO_BORRADOR: ("#e1f0fc", "#0b4d78", "#7fb4dd"),
     ESTADO_COMPLETA: ("#e2f5e9", "#155c39", "#7cc49b"),
@@ -132,11 +143,21 @@ def estado_plantilla_en_verdad(carpeta_verdad: Path) -> str:
         except (OSError, ValueError):
             return ESTADO_BORRADOR
         if isinstance(datos, dict) and (
-            datos.get("nodos") or datos.get("citas_generales")
+            datos.get("nodos")
+            or datos.get("citas_generales")
+            or datos.get("tarjetas_ui")
         ):
-            # Plantillas anteriores a las funciones nuevas (orden_corpus /
-            # anti_ejemplos) o sin el orden del corpus cargado quedan visibles
-            # como datos incompletos para completarlas más adelante.
+            # Las plantillas anteriores a la UI unificada (versión 3) se
+            # conservan intactas pero se marcan para rehacerlas/versionarlas.
+            if PLANTILLA_VERSION > 2:
+                version = datos.get("plantilla_version")
+                if (
+                    isinstance(version, bool)
+                    or not isinstance(version, int)
+                    or version < PLANTILLA_VERSION
+                ):
+                    return ESTADO_ANTERIOR
+            # Plantillas viejas sin campos de corpus quedan incompletas.
             orden = datos.get("orden_corpus")
             anti = datos.get("anti_ejemplos")
             if (
@@ -274,7 +295,7 @@ class _SelectorProgramas(tk.Toplevel):
             controles,
             text=(
                 "Solo programas sin plantilla completa "
-                "(sin plantilla, borrador o datos incompletos)"
+                "(sin plantilla, versión anterior, borrador o incompletos)"
             ),
             variable=self.var_solo,
             command=self._poblar,
@@ -368,10 +389,16 @@ class _SelectorProgramas(tk.Toplevel):
             for fila in self._filas
             if fila["estado"] == ESTADO_INCOMPLETA
         )
+        anteriores = sum(
+            1
+            for fila in self._filas
+            if fila["estado"] == ESTADO_ANTERIOR
+        )
         completas = total - pendientes
         self.var_resumen.set(
             f"{visibles} visibles de {total} · {pendientes} sin plantilla completa"
-            f" ({incompletas} con datos incompletos) · {completas} con plantilla"
+            f" ({incompletas} incompletas · {anteriores} versión anterior)"
+            f" · {completas} con plantilla"
         )
         if visibles:
             primero = "0"
@@ -2155,7 +2182,7 @@ def tipo_por_etiqueta(etiqueta: str) -> str:
 # se compara contra esa plantilla. Todo lo de este bloque es puro y sin Tk.
 MODOS = ("Plantilla", "Auditoría", "Tarjetas")
 
-TIPOS_TARJETA = ("unidad", "punto", "subpunto", "cita", "nodo")
+TIPOS_TARJETA = ("unidad", "punto", "subpunto", "cita", "nodo", "estructura")
 # Destinos sin nodo del desplegable «Pertenece a». Se guardan como texto en
 # ``padre`` porque los nodos se identifican con números: ``raiz`` es el
 # documento entero y ``general`` la bibliografía general.
@@ -2378,6 +2405,7 @@ def normalizar_orden_corpus(valores: object) -> list[dict]:
     for valor in valores:
         anti = False
         nivel = ""
+        extra: dict = {}
         if isinstance(valor, str):
             texto = valor.strip()
             pertenencia = ""
@@ -2393,6 +2421,19 @@ def normalizar_orden_corpus(valores: object) -> list[dict]:
             nivel = (
                 normalizar_nivel_estructural(bruto_nivel) or bruto_nivel
             )
+            for campo in (
+                "categoria_estructura",
+                "categoria_contenido",
+                "tarjeta_id",
+                "anti_tipo",
+            ):
+                valor_campo = str(valor.get(campo) or "").strip()
+                if valor_campo:
+                    extra[campo] = valor_campo
+            if "padre_id" in valor and isinstance(valor.get("padre_id"), (int, str)):
+                extra["padre_id"] = valor["padre_id"]
+            if "profundidad" in valor and isinstance(valor.get("profundidad"), (int, str)):
+                extra["profundidad"] = valor["profundidad"]
         else:
             continue
         if texto:
@@ -2407,6 +2448,7 @@ def normalizar_orden_corpus(valores: object) -> list[dict]:
                 item["nota"] = nota
             if anti:
                 item["anti"] = True
+            item.update(extra)
             salida.append(item)
     return salida
 
@@ -2451,6 +2493,11 @@ def titulo_anti_ejemplos(abierto: bool, cantidad: int) -> str:
 
 def titulo_tarjetas_estructura(cantidad: int) -> str:
     return f"Tarjetas estructurales · orden del documento ({cantidad})"
+
+
+def titulo_notas(abierto: bool, cantidad: int) -> str:
+    flecha = "▾" if abierto else "▸"
+    return f"Notas del documento {flecha} ({cantidad})"
 
 
 def clave_revision(hallazgo: dict) -> str:
@@ -2754,6 +2801,11 @@ def nueva_tarjeta(
     texto: str = "",
     categoria: str = "",
     padre: int | str | None = None,
+    *,
+    categoria_estructura: str = "",
+    pagina: object = "",
+    anti: bool = False,
+    anti_tipo: str = "",
 ) -> dict:
     """Tarjeta de la plantilla. ``ident`` la identifica en la UI y en los tests.
 
@@ -2767,6 +2819,14 @@ def nueva_tarjeta(
     tarjeta = {"ident": ident, "tipo": tipo, "texto": texto, "categoria": categoria}
     if padre is not None:
         tarjeta["padre"] = padre
+    if categoria_estructura:
+        tarjeta["categoria_estructura"] = categoria_estructura
+    if pagina not in ("", None):
+        tarjeta["pagina"] = _pagina_corpus(pagina)
+    if anti:
+        tarjeta["anti"] = True
+    if anti_tipo:
+        tarjeta["anti_tipo"] = anti_tipo
     return tarjeta
 
 
@@ -2789,6 +2849,8 @@ def tipo_efectivo(tarjeta: dict) -> str:
     """
     if tarjeta.get("tipo") == "nodo":
         return str(tarjeta.get("categoria") or "").strip().lower()
+    if tarjeta.get("tipo") == "estructura":
+        return "estructura"
     return str(tarjeta.get("tipo") or "").strip().lower()
 
 
@@ -2800,6 +2862,8 @@ def tipo_hijo_sugerido(tipo_padre: object) -> str:
     porque los tipos son texto libre.
     """
     tipo = _texto_limpio(tipo_padre).lower()
+    if tipo == "estructura":
+        return "estructura"
     if tipo in ("punto", "subpunto"):
         return "subpunto"
     if tipo in ("bloque", "bloque temático", "capítulo", "capítulo temático", "guía"):
@@ -2832,6 +2896,24 @@ def destino_tarjeta(tarjetas: list[dict], tipo: str) -> str | None:
     return None
 
 
+def autoparentar_estructura(tarjetas: list[dict]) -> None:
+    """Regla de orden: los SUBTÍTULO sin padre cuelgan del TÍTULO vigente.
+
+    Si la humana ya fijó un padre con hijo/padre/tío/hermano o el desplegable,
+    se respeta. ENCABEZADO, PIE DE PÁGINA y categorías libres no se inventan.
+    """
+    ultimo_titulo: dict | None = None
+    for tarjeta in tarjetas:
+        if tarjeta.get("tipo") != "estructura":
+            continue
+        clave = clave_categoria(tarjeta.get("categoria_estructura"))
+        if clave == "subtitulo" and tarjeta.get("padre") is None:
+            if ultimo_titulo is not None:
+                tarjeta["padre"] = ultimo_titulo.get("ident")
+        elif clave == "titulo":
+            ultimo_titulo = tarjeta
+
+
 def armar_arbol(tarjetas: list[dict]) -> dict:
     """Arma el árbol de nodos y citas respetando padres explícitos y orden.
 
@@ -2849,6 +2931,7 @@ def armar_arbol(tarjetas: list[dict]) -> dict:
     se infiere por orden aunque sea un punto. Una cita cuyo ``padre`` ya no
     existe va a la bibliografía general en lugar de perderse.
     """
+    autoparentar_estructura(tarjetas)
     arbol: dict = {
         "nodos": [],
         "citas_raiz": [],
@@ -3140,6 +3223,8 @@ def tipo_padre_sugerido(tipo_hijo: object) -> str:
     texto libre: el combobox de la tarjeta lo puede cambiar.
     """
     tipo = _texto_limpio(tipo_hijo).lower()
+    if tipo == "estructura":
+        return "estructura"
     if tipo == "punto":
         return "unidad"
     if tipo == "subpunto":
@@ -3180,7 +3265,23 @@ def insertar_padre(
     if categoria is None:
         categoria = tipo_padre_sugerido(tipo_efectivo(objetivo))
     padre_objetivo = objetivo.get("padre")
-    nuevo = nueva_tarjeta("nodo", ident, "", categoria, padre=padre_objetivo)
+    es_estructura = (
+        tarjeta.get("tipo") == "estructura"
+        or objetivo.get("tipo") == "estructura"
+    )
+    if es_estructura:
+        nuevo = nueva_tarjeta(
+            "estructura",
+            ident,
+            "",
+            "",
+            padre=padre_objetivo,
+            categoria_estructura=_texto_limpio(
+                objetivo.get("categoria_estructura")
+            ),
+        )
+    else:
+        nuevo = nueva_tarjeta("nodo", ident, "", categoria, padre=padre_objetivo)
     if padre_objetivo is None:
         nuevo.pop("padre", None)
     objetivo["padre"] = ident
@@ -3398,6 +3499,14 @@ def _ruta_sin_titulo(etiqueta: str | None) -> str:
     return (etiqueta or "").split(" — ")[0].strip()
 
 
+def _tipo_visible(tarjeta: dict) -> str:
+    if tarjeta.get("tipo") == "estructura":
+        return _texto_limpio(tarjeta.get("categoria_estructura")) or "estructura"
+    return _texto_limpio(tarjeta.get("categoria")) or _texto_limpio(
+        tarjeta.get("tipo")
+    )
+
+
 def titulo_tarjeta_plantilla(
     orden: int,
     tarjeta: dict,
@@ -3409,6 +3518,10 @@ def titulo_tarjeta_plantilla(
     """Texto del encabezado de una tarjeta (orden, tipo, ruta y avisos)."""
     tipo = tarjeta.get("tipo")
     titulo = f"{orden} · {tipo}"
+    if tipo == "estructura":
+        cat_est = _texto_limpio(tarjeta.get("categoria_estructura"))
+        if cat_est:
+            titulo += f" · {cat_est}"
     if revisor:
         ruta = ruta_de_tarjeta(tarjeta, etiquetas_id or {})
         if ruta:
@@ -3833,7 +3946,202 @@ def _nodo_json(nodo: dict, profundidad: int) -> dict:
     nota = _nota_limpia(tarjeta)
     if nota:
         datos["nota"] = nota
+    categoria_estructura = _texto_limpio(tarjeta.get("categoria_estructura"))
+    if categoria_estructura:
+        datos["categoria_estructura"] = categoria_estructura
     return datos
+
+
+def _categoria_estructura_de(tarjeta: dict) -> str:
+    categoria = _texto_limpio(tarjeta.get("categoria_estructura"))
+    if not categoria and tarjeta.get("tipo") == "estructura":
+        categoria = _texto_limpio(tarjeta.get("categoria"))
+    return categoria
+
+
+def _exporta_estructura(tarjeta: dict) -> bool:
+    if tarjeta.get("solo_anti"):
+        return False
+    if tarjeta.get("tipo") == "cita":
+        return False
+    if tarjeta.get("tipo") == "estructura":
+        return True
+    return bool(_categoria_estructura_de(tarjeta))
+
+
+_BASE_NIVEL_ESTRUCTURAL = {
+    "titulo": "titulo_principal",
+    "subtitulo": "subtitulo",
+    "encabezado": "encabezado",
+    "pie de pagina": "pie_pagina",
+    "seccion": "seccion",
+    "subseccion": "subseccion",
+    "apartado": "apartado",
+    "subapartado": "subapartado",
+    "epigrafe": "epigrafe",
+    "subepigrafe": "subepigrafe",
+    "inciso": "inciso",
+    "subinciso": "subinciso",
+    "parrafo": "parrafo",
+    "subparrafo": "subparrafo",
+}
+
+
+def _nivel_de_categoria_estructural(categoria: str) -> str:
+    if not categoria:
+        return ""
+    canonico = normalizar_nivel_estructural(categoria)
+    if canonico:
+        return canonico
+    return _BASE_NIVEL_ESTRUCTURAL.get(clave_categoria(categoria), "")
+
+
+def _estructura_desde_tarjetas(tarjetas: list[dict]) -> list[dict]:
+    """Deriva ``orden_corpus`` de las tarjetas estructurales/dobles."""
+    exportables: dict[int, dict] = {}
+    for tarjeta in tarjetas:
+        if _exporta_estructura(tarjeta):
+            exportables[_ident(tarjeta)] = tarjeta
+    if not exportables:
+        return []
+    por_ident = {_ident(tarjeta): tarjeta for tarjeta in tarjetas}
+    ids_por_ident = ids_nodos(tarjetas)
+
+    def padre_estructural(tarjeta: dict) -> tuple[str | None, int]:
+        actual = tarjeta.get("padre")
+        vistos: set[int] = set()
+        profundidad = 0
+        while True:
+            padre_id = _padre_ident(actual)
+            if padre_id is None or padre_id in vistos:
+                return None, profundidad
+            vistos.add(padre_id)
+            ancestro = por_ident.get(padre_id)
+            if ancestro is None:
+                return None, profundidad
+            if padre_id in exportables:
+                profundidad += 1
+                return (
+                    _texto_limpio(ancestro.get("id"))
+                    or ids_por_ident.get(padre_id)
+                    or f"t{padre_id}",
+                    profundidad,
+                )
+            actual = ancestro.get("padre")
+
+    salida: list[dict] = []
+    for tarjeta in tarjetas:
+        if not _exporta_estructura(tarjeta):
+            continue
+        cat_est = _categoria_estructura_de(tarjeta)
+        tipo = tarjeta.get("tipo")
+        cat_cont = _texto_limpio(tarjeta.get("categoria"))
+        padre_id, profundidad = padre_estructural(tarjeta)
+        item: dict = {
+            "texto": _texto_limpio(tarjeta.get("texto")),
+            "pertenencia": cat_cont if tipo != "estructura" else cat_est,
+            "pagina": _pagina_corpus(tarjeta.get("pagina")),
+        }
+        nivel = _nivel_de_categoria_estructural(cat_est)
+        if nivel:
+            item["nivel"] = nivel
+        if cat_est:
+            item["categoria_estructura"] = cat_est
+        if cat_cont and tipo != "estructura":
+            item["categoria_contenido"] = cat_cont
+        tarjeta_id = (
+            _texto_limpio(tarjeta.get("id"))
+            or ids_por_ident.get(_ident(tarjeta))
+            or f"t{_ident(tarjeta)}"
+        )
+        item["tarjeta_id"] = tarjeta_id
+        item["profundidad"] = profundidad
+        if padre_id:
+            item["padre_id"] = padre_id
+        if tarjeta.get("anti"):
+            item["anti"] = True
+            anti_tipo = _texto_limpio(tarjeta.get("anti_tipo"))
+            if anti_tipo:
+                item["anti_tipo"] = anti_tipo
+        if tarjeta.get("nota"):
+            item["nota"] = _texto_limpio(tarjeta.get("nota"))
+        salida.append(item)
+    return salida
+
+
+def _anti_desde_tarjetas(tarjetas: list[dict]) -> list[dict]:
+    salida: list[dict] = []
+    for tarjeta in tarjetas:
+        if not (tarjeta.get("anti") or tarjeta.get("solo_anti")):
+            continue
+        texto = _texto_limpio(tarjeta.get("texto"))
+        if not texto:
+            continue
+        tipo = _texto_limpio(tarjeta.get("anti_tipo"))
+        if not tipo:
+            if tarjeta.get("tipo") == "cita":
+                tipo = "cita"
+            elif tarjeta.get("tipo") != "estructura":
+                tipo = _texto_limpio(tarjeta.get("categoria")) or "otro"
+            else:
+                tipo = "otro"
+        item: dict = {"tipo": tipo, "texto": texto}
+        nota = _nota_limpia(tarjeta)
+        if nota:
+            item["nota"] = nota
+        salida.append(item)
+    return salida
+
+
+def _tarjetas_contenido_para_arbol(tarjetas: list[dict]) -> list[dict]:
+    """Copia las tarjetas de contenido remapeando padres que cuelgan de estructura."""
+    if not any(
+        tarjeta.get("tipo") == "estructura" or tarjeta.get("solo_anti")
+        for tarjeta in tarjetas
+    ):
+        return tarjetas
+    por_ident = {_ident(tarjeta): tarjeta for tarjeta in tarjetas}
+
+    def es_contenido(tarjeta: dict | None) -> bool:
+        return bool(
+            tarjeta
+            and not tarjeta.get("solo_anti")
+            and tarjeta.get("tipo") in ("unidad", "punto", "subpunto", "nodo", "cita")
+        )
+
+    def padre_contenido(tarjeta: dict) -> object:
+        actual = tarjeta.get("padre")
+        if actual is None:
+            return None
+        if actual in (PADRE_RAIZ, PADRE_GENERAL):
+            return actual
+        vistos: set[int] = set()
+        while True:
+            pid = _padre_ident(actual)
+            if pid is None:
+                return actual
+            if pid in vistos:
+                return PADRE_RAIZ
+            vistos.add(pid)
+            ancestro = por_ident.get(pid)
+            if ancestro is None:
+                return PADRE_RAIZ if tarjeta.get("tipo") != "cita" else PADRE_GENERAL
+            if es_contenido(ancestro):
+                return pid
+            actual = ancestro.get("padre")
+
+    copias: list[dict] = []
+    for tarjeta in tarjetas:
+        if not es_contenido(tarjeta):
+            continue
+        copia = copy.deepcopy(tarjeta)
+        padre = padre_contenido(tarjeta)
+        if padre is None:
+            copia.pop("padre", None)
+        else:
+            copia["padre"] = padre
+        copias.append(copia)
+    return copias
 
 
 def construir_verdad(
@@ -3847,23 +4155,29 @@ def construir_verdad(
     observaciones: str = "",
     orden_corpus: list[str] | None = None,
     anti_ejemplos: list[dict] | None = None,
+    notas: list[dict] | None = None,
+    tarjetas_ui: list[dict] | None = None,
 ) -> dict:
     """Plantilla en el esquema v2 de ``engine/fenix_engine/verdad.py``.
 
-    Lleva el árbol editable (``nodos`` → ``hijos`` con sus ``citas``) a la
-    forma que valida el motor. ``tipo`` es el que escribió la usuaria; si la
-    tarjeta lo dejó vacío se completa con el nivel. Cada nodo lleva un ``id``
-    estable y cada cita su lista ``pertenece_a``: la cita se guarda una sola
-    vez, dentro del primer nodo referenciado. Además agrega ``esperado``: la
-    misma información aplanada con rutas (``1``, ``1.2``, ``1.2.1``), cómoda
-    para revisar a ojo. El módulo de verdad ignora ``esperado``.
+    Desde la UI unificada las tarjetas son la fuente única: las de contenido
+    alimentan ``nodos``/``citas``, las estructurales (y la categoría
+    estructural doble de las de contenido) derivan ``orden_corpus``, las
+    marcadas anti derivan ``anti_ejemplos`` y las notas van a ``notas``. Se
+    mantienen los parámetros viejos para compatibilidad con pruebas y
+    plantillas previas.
     """
     migrar_pertenece(tarjetas)
-    arbol = armar_arbol(tarjetas)
+    ids_nodos(tarjetas)
+    contenido = _tarjetas_contenido_para_arbol(tarjetas)
+    if contenido is not tarjetas:
+        migrar_pertenece(contenido)
+    arbol = armar_arbol(contenido)
     completar_pertenece(arbol)
     verdad: dict = dict(base) if isinstance(base, dict) else {}
     verdad.pop("unidades", None)
     verdad["esquema"] = 2
+    verdad["plantilla_version"] = PLANTILLA_VERSION
     verdad["documento"] = documento
     verdad["proyecto"] = proyecto
     verdad["metadatos"] = {
@@ -3874,12 +4188,30 @@ def construir_verdad(
         formato = formato.get("unidad")
     verdad["formato"] = _texto_limpio(formato) or "unidad"
     verdad["observaciones"] = _texto_limpio(observaciones)
-    verdad["orden_corpus"] = normalizar_orden_corpus(
-        orden_corpus if orden_corpus is not None else verdad.get("orden_corpus")
-    )
-    verdad["anti_ejemplos"] = normalizar_anti_ejemplos(
+    estructura = _estructura_desde_tarjetas(tarjetas)
+    if estructura:
+        verdad["orden_corpus"] = normalizar_orden_corpus(estructura)
+    else:
+        verdad["orden_corpus"] = normalizar_orden_corpus(
+            orden_corpus if orden_corpus is not None else verdad.get("orden_corpus")
+        )
+    anti_base = normalizar_anti_ejemplos(
         anti_ejemplos if anti_ejemplos is not None else verdad.get("anti_ejemplos")
     )
+    anti_tarjetas = _anti_desde_tarjetas(tarjetas)
+    vistos_anti = {(item["tipo"], item["texto"]) for item in anti_base}
+    for item in anti_tarjetas:
+        clave_anti = (item["tipo"], item["texto"])
+        if clave_anti in vistos_anti:
+            continue
+        vistos_anti.add(clave_anti)
+        anti_base.append(item)
+    verdad["anti_ejemplos"] = normalizar_anti_ejemplos(anti_base)
+    verdad["notas"] = normalizar_notas(
+        notas if notas is not None else verdad.get("notas")
+    )
+    if tarjetas_ui is not None:
+        verdad["tarjetas_ui"] = copy.deepcopy(tarjetas_ui)
     verdad["nodos"] = [_nodo_json(nodo, 0) for nodo in arbol["nodos"]]
     verdad["citas_generales"] = [
         _cita_json(cita)
@@ -3890,7 +4222,6 @@ def construir_verdad(
     )
     verdad["esperado"] = aplanar_arbol(arbol)
     return verdad
-
 
 def _nodos_desde_v1(datos: dict) -> list[dict]:
     """Convierte en memoria una plantilla v1 a ``nodos`` (por si llega cruda)."""
@@ -3988,9 +4319,15 @@ def tarjetas_desde_verdad(
         id_nodo: str = "",
         pertenece: list[str] | None = None,
         nota: object = "",
+        categoria_estructura: object = "",
     ) -> dict:
         tarjeta = nueva_tarjeta(
-            tipo, len(tarjetas) + 1, _texto_limpio(texto), _texto_limpio(categoria), padre
+            tipo,
+            len(tarjetas) + 1,
+            _texto_limpio(texto),
+            _texto_limpio(categoria),
+            padre,
+            categoria_estructura=_texto_limpio(categoria_estructura),
         )
         if id_nodo:
             tarjeta["id"] = id_nodo
@@ -4021,6 +4358,7 @@ def tarjetas_desde_verdad(
                 padre,
                 id_nodo=_texto_limpio(nodo.get("id")),
                 nota=nodo.get("nota"),
+                categoria_estructura=nodo.get("categoria_estructura"),
             )
             for cita in nodo.get("citas") or []:
                 if isinstance(cita, dict):
@@ -4062,6 +4400,190 @@ def tarjetas_desde_verdad(
         agregar(tipo, item.get("texto"), item.get("categoria") or "")
     migrar_pertenece(tarjetas)
     return tarjetas, metadatos, formato
+
+
+def unificar_tarjetas_ui(
+    datos: dict, tarjetas_base: list[dict]
+) -> tuple[list[dict], list[dict]]:
+    """Reconstruye la lista única de tarjetas y notas desde verdad v2/v3.
+
+    Si la plantilla ya trae ``tarjetas_ui`` se usa tal cual. Si es una
+    plantilla anterior, se migra en memoria: contenido + ``orden_corpus`` +
+    ``anti_ejemplos`` + notas inline/observaciones, sin modificar el archivo.
+    """
+    datos = datos if isinstance(datos, dict) else {}
+    notas_directas = normalizar_notas(datos.get("notas"))
+    if isinstance(datos.get("tarjetas_ui"), list) and datos["tarjetas_ui"]:
+        tarjetas: list[dict] = []
+        for posicion, bruto in enumerate(datos["tarjetas_ui"], 1):
+            if not isinstance(bruto, dict):
+                continue
+            tarjeta = copy.deepcopy(bruto)
+            ident = tarjeta.get("ident")
+            if isinstance(ident, bool) or not isinstance(ident, int):
+                tarjeta["ident"] = posicion
+                ident = posicion
+            if not _texto_limpio(tarjeta.get("tipo")):
+                tarjeta["tipo"] = "nodo"
+            if not isinstance(tarjeta.get("texto"), str):
+                tarjeta["texto"] = str(tarjeta.get("texto") or "")
+            if not isinstance(tarjeta.get("categoria"), str):
+                tarjeta["categoria"] = str(tarjeta.get("categoria") or "")
+            tarjetas.append(tarjeta)
+        return tarjetas, notas_directas
+
+    tarjetas = copy.deepcopy(tarjetas_base)
+    notas = list(notas_directas)
+    next_ident = max((_ident(t) for t in tarjetas), default=0) + 1
+    contador_nota = len(notas)
+
+    def agregar_nota(texto: object, referencia: dict | None = None) -> None:
+        nonlocal contador_nota
+        limpio = _texto_limpio(texto)
+        if not limpio:
+            return
+        contador_nota += 1
+        nota = {
+            "id": f"nota-{contador_nota}",
+            "que_vi": limpio,
+        }
+        if isinstance(referencia, dict) and referencia:
+            nota["referencia"] = {
+                clave: valor
+                for clave, valor in referencia.items()
+                if valor not in ("", None)
+            }
+        notas.append(nota)
+
+    # Notas inline viejas de las tarjetas de contenido.
+    for tarjeta in tarjetas:
+        nota_vieja = _texto_limpio(tarjeta.get("nota"))
+        if nota_vieja:
+            referencia = {
+                "tarjeta_id": _texto_limpio(tarjeta.get("id"))
+                or f"t{_ident(tarjeta)}",
+                "texto": _texto_limpio(tarjeta.get("texto"))[:120],
+            }
+            agregar_nota(nota_vieja, referencia)
+            tarjeta.pop("nota", None)
+
+    # orden_corpus: engancharlo a la tarjeta de contenido si coincide, si no
+    # crear una tarjeta estructural; también migrar su nota vieja.
+    for bruto in datos.get("orden_corpus") or []:
+        normalizado = normalizar_orden_corpus([bruto])
+        if not normalizado:
+            continue
+        entrada = normalizado[0]
+        texto = entrada["texto"]
+        cat_est = _texto_limpio(entrada.get("categoria_estructura"))
+        if not cat_est:
+            cat_est = etiqueta_nivel_estructural(entrada.get("nivel"))
+        if not cat_est:
+            cat_est = _texto_limpio(entrada.get("pertenencia"))
+        tarjeta_id = _texto_limpio(entrada.get("tarjeta_id"))
+        objetivo = None
+        if tarjeta_id:
+            objetivo = next(
+                (
+                    t
+                    for t in tarjetas
+                    if _texto_limpio(t.get("id")) == tarjeta_id
+                ),
+                None,
+            )
+        if objetivo is None:
+            clave_texto = normalizar_verdad(texto)
+            objetivo = next(
+                (
+                    t
+                    for t in tarjetas
+                    if t.get("tipo") != "estructura"
+                    and normalizar_verdad(t.get("texto")) == clave_texto
+                    and not _texto_limpio(t.get("categoria_estructura"))
+                ),
+                None,
+            )
+        if entrada.get("nota"):
+            agregar_nota(
+                entrada["nota"],
+                {
+                    "tarjeta_id": tarjeta_id
+                    or (
+                        _texto_limpio(objetivo.get("id"))
+                        if objetivo is not None
+                        else ""
+                    ),
+                    "texto": texto[:120],
+                    "pagina": entrada.get("pagina"),
+                },
+            )
+        if objetivo is not None:
+            if cat_est:
+                objetivo["categoria_estructura"] = cat_est
+            if entrada.get("pagina") not in ("", None):
+                objetivo["pagina"] = entrada["pagina"]
+            if entrada.get("anti"):
+                objetivo["anti"] = True
+                objetivo["anti_tipo"] = (
+                    _texto_limpio(entrada.get("anti_tipo"))
+                    or _texto_limpio(objetivo.get("categoria"))
+                    or "otro"
+                )
+            continue
+        tarjeta = nueva_tarjeta(
+            "estructura",
+            next_ident,
+            texto,
+            "",
+            categoria_estructura=cat_est,
+            pagina=entrada.get("pagina", ""),
+            anti=bool(entrada.get("anti")),
+            anti_tipo=_texto_limpio(entrada.get("anti_tipo")),
+        )
+        if tarjeta_id:
+            tarjeta["id"] = tarjeta_id
+        if entrada.get("anti") and not _texto_limpio(tarjeta.get("anti_tipo")):
+            tarjeta["anti_tipo"] = "otro"
+        tarjetas.append(tarjeta)
+        next_ident += 1
+
+    # anti_ejemplos viejos: marcar la tarjeta con el mismo texto o crear una
+    # tarjeta solo-anti (no se exporta a estructura/contenido).
+    for anti in normalizar_anti_ejemplos(datos.get("anti_ejemplos")):
+        texto = anti["texto"]
+        if anti.get("nota"):
+            agregar_nota(anti["nota"], {"texto": texto[:120]})
+        clave_texto = normalizar_verdad(texto)
+        objetivo = next(
+            (
+                t
+                for t in tarjetas
+                if t.get("tipo") != "cita"
+                and normalizar_verdad(t.get("texto")) == clave_texto
+            ),
+            None,
+        )
+        if objetivo is not None:
+            objetivo["anti"] = True
+            if not _texto_limpio(objetivo.get("anti_tipo")):
+                objetivo["anti_tipo"] = anti["tipo"]
+            continue
+        tarjeta = nueva_tarjeta(
+            "estructura",
+            next_ident,
+            texto,
+            "",
+            anti=True,
+            anti_tipo=anti["tipo"],
+        )
+        tarjeta["solo_anti"] = True
+        tarjetas.append(tarjeta)
+        next_ident += 1
+
+    observaciones = _texto_limpio(datos.get("observaciones"))
+    if observaciones:
+        agregar_nota(observaciones, {"texto": _texto_limpio(datos.get("documento"))[:120]})
+    return tarjetas, normalizar_notas(notas)
 
 
 def filas_auditoria(difs: list[dict] | None) -> list[dict]:
@@ -4449,6 +4971,18 @@ class Verificador(tk.Tk):
         self._pl_cabecera_observaciones: tk.Frame | None = None
         self._boton_observaciones: tk.Button | None = None
         self._pl_observaciones_abierto = False
+        # Notas globales del documento: anotaciones humanas separadas del
+        # contenido y de la estructura (nunca entran como features).
+        self._pl_notas_entradas: list[dict] = []
+        self._pl_notas_abierto = False
+        self.var_pl_notas_titulo = tk.StringVar(
+            value=titulo_notas(False, 0)
+        )
+        self._pl_cabecera_notas: tk.Frame | None = None
+        self._pl_marco_notas: tk.Frame | None = None
+        self._pl_notas_canvas: tk.Canvas | None = None
+        self._pl_notas_interior: tk.Frame | None = None
+        self._pl_notas_ventana: int | None = None
         # Formulario de formato del corpus (títulos/subtítulos ordenados) y
         # anti-ejemplos (lo que NO debe tomarse como unidad/punto/cita/etc.).
         self.var_pl_orden_corpus_titulo = tk.StringVar(
@@ -5283,6 +5817,7 @@ class Verificador(tk.Tk):
             ("S\np", "subpunto", "subpunto"),
             ("B", "cita", "bibliografía"),
             ("N", "nodo", "nodo libre"),
+            ("E", "estructura", "estructura"),
         ):
             boton = tk.Button(
                 riel,
@@ -5343,59 +5878,11 @@ class Verificador(tk.Tk):
         ).pack(side="right", padx=(6, 0))
         tk.Label(
             barra_formato,
-            text="U unidad · P punto · Sp subpunto · B bibliografía · N nodo libre",
+            text="U unidad · P punto · Sp subpunto · B cita · N nodo · E estructura",
             bg=BG,
             fg=MUTED,
             font=("DejaVu Sans", 7),
         ).pack(side="left")
-
-        # Modo de tarjetas: contenido (nodos/citas del parser) o estructura
-        # (jerarquía documental en orden, incluyendo encabezados y pies).
-        self._pl_barra_modo_tarjetas = tk.Frame(columna, bg=BG)
-        self._pl_barra_modo_tarjetas.pack(fill="x", pady=(2, 2))
-        tk.Label(
-            self._pl_barra_modo_tarjetas,
-            text="tarjetas:",
-            bg=BG,
-            fg=MUTED,
-            font=("DejaVu Sans", 7),
-        ).pack(side="left", padx=(0, 4))
-        self._pl_boton_modo_contenido = tk.Button(
-            self._pl_barra_modo_tarjetas,
-            text="contenido",
-            relief="flat",
-            bd=0,
-            bg=BG_HUE,
-            fg=FG,
-            activebackground=ACCENT,
-            activeforeground="#ffffff",
-            cursor="hand2",
-            font=("DejaVu Sans", 8),
-            command=lambda: self._pl_cambiar_modo_tarjetas("contenido"),
-        )
-        self._pl_boton_modo_contenido.pack(side="left", padx=(0, 3))
-        self._pl_boton_modo_estructura = tk.Button(
-            self._pl_barra_modo_tarjetas,
-            text="estructura",
-            relief="flat",
-            bd=0,
-            bg=BG_HUE,
-            fg=FG,
-            activebackground=ACCENT,
-            activeforeground="#ffffff",
-            cursor="hand2",
-            font=("DejaVu Sans", 8),
-            command=lambda: self._pl_cambiar_modo_tarjetas("estructura"),
-        )
-        self._pl_boton_modo_estructura.pack(side="left", padx=(0, 3))
-        tk.Label(
-            self._pl_barra_modo_tarjetas,
-            text="contenido: nodos/citas · estructura: jerarquía",
-            bg=BG,
-            fg=MUTED,
-            font=("DejaVu Sans", 7),
-        ).pack(side="left", padx=(4, 0))
-        self._pl_actualizar_botones_modo_tarjetas()
 
         # Metadatos colapsables: una línea; cerrado no come alto de las tarjetas.
         self._pl_cabecera_meta = tk.Frame(columna, bg=BG)
@@ -5417,46 +5904,12 @@ class Verificador(tk.Tk):
         self._pl_marco_metadatos = tk.Frame(columna, bg=BG)
         self._pl_campos_metadatos(self._pl_marco_metadatos)
 
-        # Observaciones globales: una línea colapsable; el texto va al JSON y
-        # se le puede pasar al sistema/agente como contexto libre.
-        self._pl_cabecera_observaciones = tk.Frame(columna, bg=BG)
-        self._pl_cabecera_observaciones.pack(fill="x")
-        self._boton_observaciones = tk.Button(
-            self._pl_cabecera_observaciones,
-            textvariable=self.var_pl_observaciones_titulo,
-            relief="flat",
-            bd=0,
-            bg=BG,
-            fg=FG,
-            activebackground=BG_HUE,
-            anchor="w",
-            cursor="hand2",
-            font=("DejaVu Sans", 9, "bold"),
-            command=self._pl_alternar_observaciones,
-        )
-        self._boton_observaciones.pack(fill="x")
-        self._pl_marco_observaciones = tk.Frame(columna, bg=BG)
-        self._pl_observaciones = tk.Text(
-            self._pl_marco_observaciones,
-            height=3,
-            wrap="word",
-            font=("DejaVu Sans", 10),
-            bg="#ffffff",
-            fg=FG,
-            relief="solid",
-            bd=1,
-            padx=5,
-            pady=2,
-            undo=True,
-            highlightthickness=0,
-        )
-        self._pl_observaciones.pack(fill="x", padx=(0, 4), pady=(2, 4))
-        for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            self._pl_observaciones.bind(
-                secuencia, lambda e, w=self._pl_observaciones: self._rueda_texto(e, w)
-            )
-        self._pl_construir_orden_corpus(columna)
-        self._pl_construir_anti(columna)
+        # Notas globales del documento: una sola sección para todo lo que la
+        # humana observa (no se mezcla con contenido, estructura ni expertos).
+        self._pl_observaciones = None
+        self._pl_marco_observaciones = None
+        self._pl_cabecera_observaciones = None
+        self._pl_construir_notas(columna)
 
         # Revisor previo: submodo de la misma columna. No cambia el tamaño de
         # la consola ni del visor: reemplaza la lista de tarjetas por grupos.
@@ -5646,6 +6099,298 @@ class Verificador(tk.Tk):
             return widget.get("1.0", "end-1c")
         except (AttributeError, tk.TclError):
             return ""
+
+    # ------------------------------------------------------- notas globales
+    def _pl_construir_notas(self, columna: tk.Frame) -> None:
+        self._pl_cabecera_notas = tk.Frame(columna, bg=BG)
+        self._pl_cabecera_notas.pack(fill="x")
+        self._boton_notas = tk.Button(
+            self._pl_cabecera_notas,
+            textvariable=self.var_pl_notas_titulo,
+            relief="flat",
+            bd=0,
+            bg=BG,
+            fg=FG,
+            activebackground=BG_HUE,
+            anchor="w",
+            cursor="hand2",
+            font=("DejaVu Sans", 9, "bold"),
+            command=self._pl_alternar_notas,
+        )
+        self._boton_notas.pack(fill="x")
+        marco = tk.Frame(columna, bg=BG)
+        self._pl_marco_notas = marco
+        barra = tk.Frame(marco, bg=BG)
+        barra.pack(fill="x", pady=(2, 2))
+        ttk.Button(
+            barra,
+            text="+ nota",
+            width=8,
+            command=lambda: self._pl_notas_agregar(),
+        ).pack(side="left")
+        tk.Label(
+            barra,
+            text="qué vi · motivo · contenido que demanda (anotación humana)",
+            bg=BG,
+            fg=MUTED,
+            font=("DejaVu Sans", 7),
+        ).pack(side="left", padx=(6, 0))
+        caja = tk.Frame(marco, bg=BG)
+        caja.pack(fill="both", expand=True)
+        canvas = tk.Canvas(caja, bg=BG, height=170, highlightthickness=0)
+        barra_scroll = ttk.Scrollbar(
+            caja, orient="vertical", command=canvas.yview
+        )
+        canvas.configure(yscrollcommand=barra_scroll.set)
+        barra_scroll.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        interior = tk.Frame(canvas, bg=BG)
+        ventana = canvas.create_window((0, 0), window=interior, anchor="nw")
+        interior.bind(
+            "<Configure>",
+            lambda _e, c=canvas: c.configure(scrollregion=c.bbox("all")),
+        )
+        canvas.bind(
+            "<Configure>",
+            lambda e, c=canvas, w=ventana: c.itemconfigure(
+                w, width=max(1, e.width)
+            ),
+        )
+        for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            canvas.bind(
+                secuencia,
+                lambda e, c=canvas: self._rueda_canvas(e, c),
+            )
+        self._pl_notas_canvas = canvas
+        self._pl_notas_interior = interior
+        self._pl_notas_ventana = ventana
+        self._pl_notas_entradas = []
+
+    def _pl_alternar_notas(self) -> None:
+        marco = self.__dict__.get("_pl_marco_notas")
+        if marco is None:
+            return
+        self._pl_notas_abierto = not self.__dict__.get(
+            "_pl_notas_abierto", False
+        )
+        if self._pl_notas_abierto:
+            antes = self.__dict__.get("_pl_barra_revisor")
+            try:
+                if antes is not None:
+                    marco.pack(side="top", fill="x", pady=(2, 4), before=antes)
+                else:
+                    marco.pack(side="top", fill="x", pady=(2, 4))
+            except tk.TclError:
+                pass
+        else:
+            try:
+                marco.pack_forget()
+            except tk.TclError:
+                pass
+        self._pl_actualizar_titulo_notas()
+        self.after(30, self._pl_reubicar)
+
+    def _pl_actualizar_titulo_notas(self) -> None:
+        variable = self.__dict__.get("var_pl_notas_titulo")
+        if variable is None:
+            return
+        cantidad = len(self.__dict__.get("_pl_notas_entradas") or [])
+        variable.set(
+            titulo_notas(self.__dict__.get("_pl_notas_abierto", False), cantidad)
+        )
+
+    def _pl_notas_reempacar(self) -> None:
+        for entrada in self.__dict__.get("_pl_notas_entradas") or []:
+            try:
+                entrada["frame"].pack_forget()
+            except tk.TclError:
+                pass
+        for numero, entrada in enumerate(
+            self.__dict__.get("_pl_notas_entradas") or [], 1
+        ):
+            try:
+                entrada["numero"].configure(text=f"Nota {numero}")
+                entrada["frame"].pack(fill="x", pady=(0, 5))
+            except tk.TclError:
+                pass
+        self._pl_actualizar_titulo_notas()
+
+    def _pl_notas_agregar(
+        self, nota: dict | None = None, *, enfocar: bool = True
+    ) -> dict | None:
+        interior = self.__dict__.get("_pl_notas_interior")
+        if interior is None:
+            return None
+        datos = nota if isinstance(nota, dict) else {}
+        referencia = datos.get("referencia")
+        if not isinstance(referencia, dict):
+            referencia = (
+                {"texto": str(referencia)}
+                if isinstance(referencia, str) and referencia.strip()
+                else {}
+            )
+        contenedor = tk.Frame(
+            interior,
+            bg=BG_HUE,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+        )
+        cabecera = tk.Frame(contenedor, bg=BG_HUE)
+        cabecera.pack(fill="x", padx=4, pady=(3, 1))
+        numero = tk.Label(
+            cabecera,
+            text="",
+            bg=BG_HUE,
+            fg=FG,
+            anchor="w",
+            font=("DejaVu Sans", 8, "bold"),
+        )
+        numero.pack(side="left")
+        ref_txt = _texto_limpio(referencia.get("texto"))
+        if ref_txt:
+            tk.Label(
+                cabecera,
+                text=f" · ref: {ref_txt[:45]}",
+                bg=BG_HUE,
+                fg=MUTED,
+                anchor="w",
+                font=("DejaVu Sans", 7),
+            ).pack(side="left", padx=(2, 0))
+        entrada: dict = {"frame": contenedor, "numero": numero, "referencia": referencia}
+        tk.Button(
+            cabecera,
+            text="×",
+            width=2,
+            relief="flat",
+            bd=0,
+            bg=BG_HUE,
+            fg=FG,
+            command=lambda e=entrada: self._pl_notas_quitar(e),
+        ).pack(side="right")
+        entrada["id"] = _texto_limpio(datos.get("id"))
+        entrada["campos"] = {}
+        for clave, etiqueta, alto in (
+            ("que_vi", "qué vi", 2),
+            ("motivo", "motivo / por qué", 2),
+            ("contenido_demandado", "contenido que demanda", 2),
+        ):
+            tk.Label(
+                contenedor,
+                text=etiqueta,
+                bg=BG_HUE,
+                fg=MUTED,
+                anchor="w",
+                font=("DejaVu Sans", 7, "bold"),
+            ).pack(fill="x", padx=4)
+            texto = tk.Text(
+                contenedor,
+                height=alto,
+                wrap="word",
+                font=("DejaVu Sans", 9),
+                bg="#ffffff",
+                fg=FG,
+                relief="solid",
+                bd=1,
+                padx=4,
+                pady=2,
+                undo=True,
+                highlightthickness=0,
+            )
+            valor = datos.get(clave)
+            if isinstance(valor, str) and valor:
+                texto.insert("1.0", valor)
+            texto.pack(fill="x", padx=4, pady=(0, 3))
+            for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                texto.bind(
+                    secuencia, lambda e, w=texto: self._rueda_texto(e, w)
+                )
+            entrada["campos"][clave] = texto
+        self._pl_notas_entradas.append(entrada)
+        self._pl_notas_reempacar()
+        if self.__dict__.get("_pl_notas_interior") is not None:
+            try:
+                self._pl_notas_interior.update_idletasks()
+                canvas = self.__dict__.get("_pl_notas_canvas")
+                if canvas is not None:
+                    canvas.configure(scrollregion=canvas.bbox("all"))
+            except tk.TclError:
+                pass
+        if enfocar:
+            try:
+                entrada["campos"]["que_vi"].focus_set()
+            except tk.TclError:
+                pass
+        return entrada
+
+    def _pl_notas_quitar(self, entrada: dict) -> None:
+        try:
+            self._pl_notas_entradas.remove(entrada)
+        except ValueError:
+            return
+        try:
+            entrada["frame"].destroy()
+        except tk.TclError:
+            pass
+        self._pl_notas_reempacar()
+
+    def _pl_notas_valores(self) -> list[dict]:
+        salida: list[dict] = []
+        for indice, entrada in enumerate(
+            self.__dict__.get("_pl_notas_entradas") or [], 1
+        ):
+            datos: dict = {}
+            if entrada.get("id"):
+                datos["id"] = entrada["id"]
+            else:
+                datos["id"] = f"nota-{indice}"
+            if isinstance(entrada.get("referencia"), dict) and entrada["referencia"]:
+                datos["referencia"] = dict(entrada["referencia"])
+            for clave, widget in (entrada.get("campos") or {}).items():
+                try:
+                    texto = widget.get("1.0", "end-1c").strip()
+                except (AttributeError, tk.TclError):
+                    texto = ""
+                if texto:
+                    datos[clave] = texto
+            salida.append(datos)
+        return normalizar_notas(salida)
+
+    def _pl_notas_cargar(self, notas: object) -> None:
+        filas = self.__dict__.get("_pl_notas_entradas")
+        if filas is None:
+            return
+        for entrada in list(filas):
+            try:
+                entrada["frame"].destroy()
+            except tk.TclError:
+                pass
+        self._pl_notas_entradas = []
+        for nota in normalizar_notas(notas):
+            self._pl_notas_agregar(nota, enfocar=False)
+        self._pl_actualizar_titulo_notas()
+
+    def _pl_agregar_nota(self, tarjeta: dict) -> None:
+        """Crea una tarjeta de nota global referida a la tarjeta actual."""
+        referencia: dict = {
+            "tarjeta_id": _texto_limpio(tarjeta.get("id"))
+            or f"t{tarjeta.get('ident')}",
+        }
+        texto = _texto_limpio(tarjeta.get("texto"))
+        if texto:
+            referencia["texto"] = texto[:180]
+        if tarjeta.get("pagina") not in ("", None):
+            referencia["pagina"] = _pagina_corpus(tarjeta.get("pagina"))
+        entrada = self._pl_notas_agregar({"referencia": referencia})
+        if entrada is not None and not self.__dict__.get("_pl_notas_abierto", False):
+            self._pl_alternar_notas()
+        if entrada is not None:
+            try:
+                entrada["campos"]["que_vi"].focus_set()
+            except tk.TclError:
+                pass
+        self._pl_avisar(
+            f"Nota creada para la tarjeta {tarjeta.get('ident')} (sección Notas)"
+        )
 
     # ------------------------------- formato del corpus y anti-ejemplos
     def _pl_construir_orden_corpus(self, columna: tk.Frame) -> None:
@@ -7786,6 +8531,14 @@ class Verificador(tk.Tk):
                 pass
 
     def _pl_agregar(self, tipo: str) -> None:
+        if tipo == "estructura":
+            self._pl_ident += 1
+            tarjeta = nueva_tarjeta("estructura", self._pl_ident, "", "")
+            self._pl_tarjetas.append(tarjeta)
+            ids_nodos(self._pl_tarjetas)
+            self._pl_avisar(f"+ estructura ({self._pl_ident})")
+            self._pl_mostrar(tarjeta)
+            return
         destino = destino_tarjeta(self._pl_tarjetas, tipo)
         if destino is None:
             faltante = "una unidad" if tipo == "punto" else "un punto"
@@ -7808,7 +8561,19 @@ class Verificador(tk.Tk):
             padre = _ultimo_por_tipo(self._pl_tarjetas, ("unidad",))
         elif tipo == "subpunto":
             padre = _ultimo_por_tipo(self._pl_tarjetas, ("punto",))
-        tarjeta = nueva_tarjeta(tipo, self._pl_ident, "", categoria, padre=padre)
+        categoria_estructura = ""
+        if tipo == "unidad":
+            categoria_estructura = "TÍTULO"
+        elif tipo in ("punto", "subpunto"):
+            categoria_estructura = "SUBTÍTULO"
+        tarjeta = nueva_tarjeta(
+            tipo,
+            self._pl_ident,
+            "",
+            categoria,
+            padre=padre,
+            categoria_estructura=categoria_estructura,
+        )
         if tipo == "cita":
             asignar_pertenece(self._pl_tarjetas, tarjeta, refs)
         self._pl_tarjetas.append(tarjeta)
@@ -7856,14 +8621,30 @@ class Verificador(tk.Tk):
         if tarjeta.get("tipo") == "cita":
             return
         self._pl_ident += 1
-        categoria = tipo_hijo_sugerido(tipo_efectivo(tarjeta))
-        hijo = nueva_tarjeta(
-            "nodo", self._pl_ident, "", categoria, padre=tarjeta.get("ident")
-        )
+        if tarjeta.get("tipo") == "estructura":
+            cat_padre = _texto_limpio(tarjeta.get("categoria_estructura"))
+            cat_hijo = (
+                "SUBTÍTULO"
+                if clave_categoria(cat_padre) == "titulo"
+                else cat_padre
+            )
+            hijo = nueva_tarjeta(
+                "estructura",
+                self._pl_ident,
+                "",
+                "",
+                padre=tarjeta.get("ident"),
+                categoria_estructura=cat_hijo,
+            )
+        else:
+            categoria = tipo_hijo_sugerido(tipo_efectivo(tarjeta))
+            hijo = nueva_tarjeta(
+                "nodo", self._pl_ident, "", categoria, padre=tarjeta.get("ident")
+            )
         self._pl_tarjetas.insert(self._pl_fin_subarbol(tarjeta), hijo)
         ids_nodos(self._pl_tarjetas)
         self._pl_avisar(
-            f"+ {categoria or 'nodo'} como hijo de la tarjeta {tarjeta.get('ident')}"
+            f"+ {_tipo_visible(hijo)} como hijo de la tarjeta {tarjeta.get('ident')}"
         )
         self._pl_mostrar(hijo)
 
@@ -7924,7 +8705,14 @@ class Verificador(tk.Tk):
             categoria = categoria if categoria in CATEGORIAS_CITA else CATEGORIAS_CITA[0]
         self._pl_ident += 1
         hermana = nueva_tarjeta(
-            str(tipo), self._pl_ident, "", categoria, padre=tarjeta.get("padre")
+            str(tipo),
+            self._pl_ident,
+            "",
+            categoria,
+            padre=tarjeta.get("padre"),
+            categoria_estructura=_texto_limpio(
+                tarjeta.get("categoria_estructura")
+            ),
         )
         if tipo == "cita":
             # «Hermano» es la excepción explícita: misma categoría, mismo
@@ -7961,7 +8749,14 @@ class Verificador(tk.Tk):
         categoria = _texto_limpio(padre.get("categoria"))
         self._pl_ident += 1
         tio = nueva_tarjeta(
-            str(tipo), self._pl_ident, "", categoria, padre=padre.get("padre")
+            str(tipo),
+            self._pl_ident,
+            "",
+            categoria,
+            padre=padre.get("padre"),
+            categoria_estructura=_texto_limpio(
+                padre.get("categoria_estructura")
+            ),
         )
         self._pl_tarjetas.insert(self._pl_fin_subarbol(padre), tio)
         ids_nodos(self._pl_tarjetas)
@@ -8015,10 +8810,61 @@ class Verificador(tk.Tk):
         self._pl_contar()
         self._pl_programar_recalculo()
 
-    def _pl_categoria(self, tarjeta: dict, valor: str) -> None:
-        tarjeta["categoria"] = valor
+    def _pl_categoria(
+        self, tarjeta: dict, valor: str, *, registrar: bool = False
+    ) -> None:
+        limpio = _texto_limpio(valor)
+        tarjeta["categoria"] = limpio
+        if registrar and limpio and tarjeta.get("tipo") != "cita":
+            registrar_categoria(limpio, "contenido")
         self._pl_avisar("")
         self._pl_programar_recalculo()
+
+    def _pl_categoria_estructura(
+        self, tarjeta: dict, valor: str, *, registrar: bool = False
+    ) -> None:
+        limpio = _texto_limpio(valor)
+        if limpio:
+            tarjeta["categoria_estructura"] = limpio
+        else:
+            tarjeta.pop("categoria_estructura", None)
+        if registrar and limpio:
+            registrar_categoria(limpio, "estructura")
+        self._pl_avisar("")
+        self._pl_programar_recalculo()
+
+    def _pl_marcar_anti(self, tarjeta: dict, activo: bool) -> None:
+        if activo:
+            tarjeta["anti"] = True
+            if not _texto_limpio(tarjeta.get("anti_tipo")):
+                tarjeta["anti_tipo"] = (
+                    "cita"
+                    if tarjeta.get("tipo") == "cita"
+                    else _texto_limpio(tarjeta.get("categoria")) or "otro"
+                )
+        else:
+            tarjeta.pop("anti", None)
+            tarjeta.pop("anti_tipo", None)
+        self._pl_programar_recalculo()
+
+    def _pl_anti_tipo(self, tarjeta: dict, valor: str) -> None:
+        limpio = _texto_limpio(valor)
+        if limpio:
+            tarjeta["anti_tipo"] = limpio
+        else:
+            tarjeta.pop("anti_tipo", None)
+        self._pl_programar_recalculo()
+
+    def _pl_registrar_categorias(self) -> None:
+        for tarjeta in self._pl_tarjetas:
+            if tarjeta.get("tipo") == "cita":
+                continue
+            contenido = _texto_limpio(tarjeta.get("categoria"))
+            if contenido:
+                registrar_categoria(contenido, "contenido")
+            estructura = _texto_limpio(tarjeta.get("categoria_estructura"))
+            if estructura:
+                registrar_categoria(estructura, "estructura")
 
     def _pl_pertenece(
         self,
@@ -8438,8 +9284,6 @@ class Verificador(tk.Tk):
     ) -> None:
         ident = tarjeta.get("ident")
         activa = ident == self.__dict__.get("_pl_activa")
-        # Borde de 2 px siempre: el color marca la activa sin cambiar el tamaño
-        # de la tarjeta ni provocar saltos al hacer clic.
         frame = tk.Frame(
             canvas,
             bg=BG_ROW,
@@ -8462,8 +9306,6 @@ class Verificador(tk.Tk):
             font=("DejaVu Sans", 9, "bold"),
         )
         etiqueta.pack(side="left")
-        # Un clic en la tarjeta (borde, título o encabezado) la vuelve activa:
-        # es la que usa «B» para ubicar la cita nueva.
         for widget in (frame, cabecera, etiqueta):
             widget.bind(
                 "<Button-1>", lambda _e, t=tarjeta: self._pl_marcar_activa(t)
@@ -8485,14 +9327,21 @@ class Verificador(tk.Tk):
                     else (lambda t=tarjeta, p=paso: self._pl_mover(t, p))
                 ),
             ).pack(side="right", padx=(6, 0))
-        # Relaciones en su propia fila: no compiten con el título. En el
-        # revisor no se ofrecen porque crearían tarjetas fuera de los grupos.
+        # Relaciones en su propia fila; la nota también se crea desde aquí,
+        # pero vive en la sección global de notas (no se duplica texto).
         if not revisor:
             fila_rel = tk.Frame(frame, bg=BG_ROW)
             fila_rel.pack(fill="x", padx=8, pady=(0, 2))
             if tipo == "cita":
-                # La «prima»: otra cita de la misma unidad.
                 relaciones = [("hermano", self._pl_agregar_hermano)]
+            elif tipo == "estructura":
+                relaciones = [
+                    ("hijo", self._pl_agregar_hijo),
+                    ("padre", self._pl_agregar_padre),
+                ]
+                if tarjeta.get("padre") is not None:
+                    relaciones.append(("tío", self._pl_agregar_tio))
+                relaciones.append(("hermano", self._pl_agregar_hermano))
             else:
                 relaciones = [
                     ("hijo", self._pl_agregar_hijo),
@@ -8501,6 +9350,7 @@ class Verificador(tk.Tk):
                 if tarjeta.get("padre") is not None:
                     relaciones.append(("tío", self._pl_agregar_tio))
                 relaciones.append(("hermano", self._pl_agregar_hermano))
+            relaciones.append(("nota", self._pl_agregar_nota))
             for texto, accion in relaciones:
                 tk.Button(
                     fila_rel,
@@ -8514,6 +9364,8 @@ class Verificador(tk.Tk):
                     font=("DejaVu Sans", 8),
                     command=lambda t=tarjeta, a=accion: a(t),
                 ).pack(side="left", padx=(0, 6))
+        # Categorías: contenido y estructura (doble categoría en unidad, punto,
+        # subpunto y nodo). La cita conserva su selector propio.
         if tipo in ("unidad", "punto", "subpunto", "nodo"):
             defecto = tipo_libre or {
                 "unidad": "unidad",
@@ -8521,28 +9373,38 @@ class Verificador(tk.Tk):
                 "subpunto": "subpunto",
             }.get(tipo, "")
             variable = tk.StringVar(value=defecto)
-            # En su propia fila: el formulario puede ser angosto y el selector
-            # no debe empujar el título fuera del canvas.
             fila_categoria = tk.Frame(frame, bg=BG_ROW)
             fila_categoria.pack(fill="x", padx=8, pady=(0, 2))
             selector = ttk.Combobox(
                 fila_categoria,
                 textvariable=variable,
-                values=TIPOS_NODO_SUGERIDOS,
+                values=etiquetas_categoria("contenido"),
                 width=22,
             )
-            selector.pack(anchor="w")
+            selector.pack(side="left")
             selector.bind(
                 "<<ComboboxSelected>>",
-                lambda _e, t=tarjeta, v=variable: self._pl_categoria(t, v.get()),
+                lambda _e, t=tarjeta, v=variable: self._pl_categoria(
+                    t, v.get(), registrar=True
+                ),
             )
             selector.bind(
                 "<KeyRelease>",
-                lambda _e, t=tarjeta, v=variable: self._pl_categoria(t, v.get()),
+                lambda _e, t=tarjeta, v=variable: self._pl_categoria(
+                    t, v.get(), registrar=False
+                ),
             )
             selector.bind(
                 "<FocusOut>",
-                lambda _e, t=tarjeta, v=variable: self._pl_categoria(t, v.get()),
+                lambda _e, t=tarjeta, v=variable: self._pl_categoria(
+                    t, v.get(), registrar=True
+                ),
+            )
+            selector.bind(
+                "<Return>",
+                lambda _e, t=tarjeta, v=variable: self._pl_categoria(
+                    t, v.get(), registrar=True
+                ),
             )
         elif tipo == "cita":
             defecto = tarjeta.get("categoria") or CATEGORIAS_CITA[0]
@@ -8559,11 +9421,117 @@ class Verificador(tk.Tk):
             selector.pack(anchor="w")
             selector.bind(
                 "<<ComboboxSelected>>",
-                lambda _e, t=tarjeta, v=variable: self._pl_categoria(t, v.get()),
+                lambda _e, t=tarjeta, v=variable: self._pl_categoria(
+                    t, v.get(), registrar=False
+                ),
             )
-        # «Pertenece a» en toda tarjeta. En una cita abre un selector múltiple
-        # (varios nodos o bibliografía general); en un nodo es un desplegable
-        # de un solo destino para mover su rama.
+        if tipo in ("unidad", "punto", "subpunto", "nodo", "estructura"):
+            estructura_actual = _texto_limpio(
+                tarjeta.get("categoria_estructura")
+            )
+            var_est = tk.StringVar(value=estructura_actual)
+            fila_est = tk.Frame(frame, bg=BG_ROW)
+            fila_est.pack(fill="x", padx=8, pady=(0, 2))
+            tk.Label(
+                fila_est,
+                text="estructura",
+                bg=BG_ROW,
+                fg=MUTED,
+                font=("DejaVu Sans", 8),
+            ).pack(side="left", padx=(0, 4))
+            combo_est = ttk.Combobox(
+                fila_est,
+                textvariable=var_est,
+                values=etiquetas_categoria("estructura"),
+                width=26,
+            )
+            combo_est.pack(side="left", fill="x", expand=True)
+            combo_est.bind(
+                "<<ComboboxSelected>>",
+                lambda _e, t=tarjeta, v=var_est: self._pl_categoria_estructura(
+                    t, v.get(), registrar=True
+                ),
+            )
+            combo_est.bind(
+                "<KeyRelease>",
+                lambda _e, t=tarjeta, v=var_est: self._pl_categoria_estructura(
+                    t, v.get(), registrar=False
+                ),
+            )
+            combo_est.bind(
+                "<FocusOut>",
+                lambda _e, t=tarjeta, v=var_est: self._pl_categoria_estructura(
+                    t, v.get(), registrar=True
+                ),
+            )
+            combo_est.bind(
+                "<Return>",
+                lambda _e, t=tarjeta, v=var_est: self._pl_categoria_estructura(
+                    t, v.get(), registrar=True
+                ),
+            )
+        # Marca anti en la misma tarjeta, con el tipo que NO es.
+        if not revisor:
+            fila_anti = tk.Frame(frame, bg=BG_ROW)
+            fila_anti.pack(fill="x", padx=8, pady=(0, 2))
+            var_anti = tk.BooleanVar(value=bool(tarjeta.get("anti")))
+            check_anti = tk.Checkbutton(
+                fila_anti,
+                text="anti: no es",
+                variable=var_anti,
+                bg=BG_ROW,
+                fg=MUTED,
+                activebackground=BG_ROW,
+                activeforeground=FG,
+                selectcolor="#ffffff",
+                highlightthickness=0,
+                bd=0,
+                cursor="hand2",
+                font=("DejaVu Sans", 8),
+                command=lambda t=tarjeta, v=var_anti: self._pl_marcar_anti(
+                    t, bool(v.get())
+                ),
+            )
+            check_anti.pack(side="left")
+            valores_anti = list(ANTI_TIPOS)
+            for extra in etiquetas_categoria("contenido"):
+                if extra not in valores_anti:
+                    valores_anti.append(extra)
+            anti_defecto = _texto_limpio(tarjeta.get("anti_tipo"))
+            if not anti_defecto and tarjeta.get("anti"):
+                anti_defecto = (
+                    "cita"
+                    if tipo == "cita"
+                    else _texto_limpio(tarjeta.get("categoria"))
+                    or "otro"
+                )
+            var_anti_tipo = tk.StringVar(value=anti_defecto)
+            combo_anti = ttk.Combobox(
+                fila_anti,
+                textvariable=var_anti_tipo,
+                values=valores_anti,
+                width=18,
+            )
+            combo_anti.pack(side="left", padx=(6, 0))
+            combo_anti.bind(
+                "<<ComboboxSelected>>",
+                lambda _e, t=tarjeta, v=var_anti_tipo: self._pl_anti_tipo(
+                    t, v.get()
+                ),
+            )
+            combo_anti.bind(
+                "<KeyRelease>",
+                lambda _e, t=tarjeta, v=var_anti_tipo: self._pl_anti_tipo(
+                    t, v.get()
+                ),
+            )
+            combo_anti.bind(
+                "<FocusOut>",
+                lambda _e, t=tarjeta, v=var_anti_tipo: self._pl_anti_tipo(
+                    t, v.get()
+                ),
+            )
+        # «Pertenece a» en toda tarjeta.
         fila_pertenece = tk.Frame(frame, bg=BG_ROW)
         fila_pertenece.pack(fill="x", padx=8, pady=(0, 2))
         boton_pertenece = None
@@ -8636,8 +9604,6 @@ class Verificador(tk.Tk):
         alto = max(2, lineas if revisor else min(9, lineas))
         editor.configure(height=alto)
         editor.pack(fill="x", padx=8, pady=(0, 8))
-        # El cursor queda al final después de insertar: mostramos el comienzo
-        # para que la tarjeta no aparezca «recortada» por abajo.
         editor.mark_set("insert", "1.0")
         editor.see("1.0")
         editor.bind(
@@ -8659,79 +9625,12 @@ class Verificador(tk.Tk):
         )
         for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             editor.bind(secuencia, lambda e, w=editor: self._rueda_texto(e, w))
-        # Nota opcional de la tarjeta (nodo o cita): resumen de una línea y,
-        # al pulsarlo, un Text de dos líneas que autoguarda sin redibujar.
-        fila_nota = tk.Frame(frame, bg=BG_ROW)
-        fila_nota.pack(fill="x", padx=8, pady=(0, 6))
-        nota_actual = _texto_limpio(tarjeta.get("nota"))
-        boton_nota = tk.Button(
-            fila_nota,
-            text=(
-                f"nota: {resumen_nota(nota_actual)}"
-                if nota_actual
-                else "+ nota"
-            ),
-            relief="flat",
-            bd=0,
-            bg=BG_ROW,
-            fg=MUTED,
-            activebackground=BG_HUE,
-            cursor="hand2",
-            anchor="w",
-            justify="left",
-            wraplength=420,
-            font=("DejaVu Sans", 8),
-        )
-        boton_nota.pack(fill="x", anchor="w")
-        nota_editor = tk.Text(
-            fila_nota,
-            height=2,
-            wrap="word",
-            font=("DejaVu Sans", 9),
-            bg="#ffffff",
-            fg=FG,
-            relief="solid",
-            bd=1,
-            padx=5,
-            pady=2,
-            undo=True,
-            highlightthickness=0,
-        )
-        if nota_actual:
-            nota_editor.insert("1.0", nota_actual)
-        nota_editor.bind(
-            "<KeyRelease>",
-            lambda _e, t=tarjeta, w=nota_editor, b=boton_nota: self._pl_nota(
-                t, w, b
-            ),
-        )
-        nota_editor.bind(
-            "<<Paste>>",
-            lambda _e, t=tarjeta, w=nota_editor, b=boton_nota: self.after(
-                10, lambda: self._pl_nota(t, w, b)
-            ),
-        )
-        nota_editor.bind(
-            "<<Cut>>",
-            lambda _e, t=tarjeta, w=nota_editor, b=boton_nota: self.after(
-                10, lambda: self._pl_nota(t, w, b)
-            ),
-        )
-        for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            nota_editor.bind(
-                secuencia, lambda e, w=nota_editor: self._rueda_texto(e, w)
-            )
-        boton_nota.configure(
-            command=lambda b=boton_nota, w=nota_editor: self._pl_abrir_nota(b, w)
-        )
         item = canvas.create_window((0, 0), window=frame, anchor="nw")
         self._pl_items.append(item)
         self._pl_frames[ident] = {
             "frame": frame,
             "item": item,
             "editor": editor,
-            "nota_editor": nota_editor,
-            "nota_boton": boton_nota,
             "titulo_label": etiqueta,
             "boton_pertenece": boton_pertenece,
             "selector_padre": selector_padre,
@@ -8817,8 +9716,10 @@ class Verificador(tk.Tk):
             proyecto=self.proyecto,
             base=base if isinstance(base, dict) else None,
             observaciones=self._pl_observaciones_texto(),
-            orden_corpus=self._pl_orden_corpus_valores(),
-            anti_ejemplos=self._pl_anti_valores(),
+            orden_corpus=None,
+            anti_ejemplos=None,
+            notas=self._pl_notas_valores(),
+            tarjetas_ui=self._pl_tarjetas,
         )
         # Las marcas del revisor viajan con la plantilla; el resto del JSON las
         # ignora (son claves de trabajo humano, no de estructura).
@@ -8828,6 +9729,7 @@ class Verificador(tk.Tk):
 
     def _pl_guardar(self) -> None:
         self._pl_sincronizar()
+        self._pl_registrar_categorias()
         errores = validar_tarjetas(self._pl_tarjetas)
         modulo = cargar_modulo_verdad()
         if modulo is None:
@@ -8851,6 +9753,19 @@ class Verificador(tk.Tk):
             )
             return
         destino = ruta_verdad(self.proyecto)
+        # Preservar la plantilla anterior al crear la primera versión nueva.
+        if destino.is_file():
+            try:
+                anterior = modulo.cargar(destino)
+                if modulo.version_plantilla(anterior) < PLANTILLA_VERSION:
+                    marca = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+                    respaldo = destino.with_name(
+                        f"verdad.v{modulo.version_plantilla(anterior)}-{marca}.json"
+                    )
+                    if not respaldo.exists():
+                        respaldo.write_bytes(destino.read_bytes())
+            except Exception:  # noqa: BLE001 - el respaldo no bloquea guardar
+                pass
         try:
             guardado = modulo.guardar(verdad, destino)
         except Exception as exc:  # noqa: BLE001
@@ -8920,7 +9835,8 @@ class Verificador(tk.Tk):
         except Exception as exc:  # noqa: BLE001
             self._pl_avisar(f"No se pudo leer la plantilla: {exc}", error=True)
             return
-        tarjetas, metadatos, formato = tarjetas_desde_verdad(datos)
+        tarjetas_base, metadatos, formato = tarjetas_desde_verdad(datos)
+        tarjetas, notas_cargadas = unificar_tarjetas_ui(datos, tarjetas_base)
         self._pl_tarjetas = tarjetas
         self._pl_ident = max((tarjeta["ident"] for tarjeta in tarjetas), default=0)
         self._pl_activa = None
@@ -8939,9 +9855,7 @@ class Verificador(tk.Tk):
         self.var_pl_observaciones_titulo.set(
             titulo_observaciones(self.__dict__.get("_pl_observaciones_abierto", False))
         )
-        self._pl_orden_corpus_cargar(datos.get("orden_corpus") or [])
-        self._pl_anti_cargar(datos.get("anti_ejemplos") or [])
-        self._pl_vincular_antis_orden()
+        self._pl_notas_cargar(notas_cargadas)
         self._pl_actualizar_titulos_corpus()
         self._pl_revision = _revision_de(datos)
         self._pl_hallazgos = []
@@ -9696,6 +10610,7 @@ class Verificador(tk.Tk):
             return
         simbolos = {
             ESTADO_SIN_PLANTILLA: "●",
+            ESTADO_ANTERIOR: "↻",
             ESTADO_INCOMPLETA: "!",
             ESTADO_BORRADOR: "◐",
             ESTADO_COMPLETA: "✓",

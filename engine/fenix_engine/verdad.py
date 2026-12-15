@@ -59,6 +59,10 @@ from pathlib import Path
 from typing import Any
 
 ESQUEMA_VERSION = 2
+# Versión de la plantilla humana. La 3 es la UI unificada de tarjetas
+# (doble categoría + notas globales); las anteriores se conservan legibles y
+# el selector las marca para rehacerlas/versionarlas.
+PLANTILLA_VERSION = 3
 
 # Jerarquía estructural del documento para las tarjetas de estructura. El orden
 # de esta tupla es de mayor a menor jerarquía; las claves se guardan en
@@ -98,6 +102,69 @@ _NIVELES_ESTRUCTURALES_ALIAS = {
 _NIVEL_ESTRUCTURAL_ETIQUETA = {
     clave: etiqueta for clave, etiqueta in NIVELES_ESTRUCTURALES
 }
+
+
+def version_plantilla(datos: object) -> int:
+    """Versión de plantilla; los archivos viejos sin campo son versión 2."""
+    if not isinstance(datos, dict):
+        return 2
+    valor = datos.get("plantilla_version")
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+        return 2
+    return max(2, int(valor))
+
+
+def normalizar_notas(notas: object) -> list[dict]:
+    """Notas globales del documento (anotaciones humanas, no contenido).
+
+    Campos: ``que_vi``, ``motivo`` y ``contenido_demandado``; ``referencia``
+    asocia la nota a una tarjeta/página. Se conservan también las claves
+    extra conocidas para no perder datos de versiones previas.
+    """
+    if not isinstance(notas, (list, tuple)):
+        return []
+    salida: list[dict] = []
+    for indice, nota in enumerate(notas):
+        if not isinstance(nota, dict):
+            continue
+        limpia: dict = {}
+        for campo in (
+            "id",
+            "documento",
+            "proyecto",
+            "que_vi",
+            "motivo",
+            "contenido_demandado",
+            "estado",
+            "fecha",
+            "tipo",
+        ):
+            if campo in nota and isinstance(nota.get(campo), str):
+                valor = nota.get(campo).strip()
+                if valor:
+                    limpia[campo] = valor
+        if not limpia.get("id"):
+            limpia["id"] = f"nota-{indice + 1}"
+        referencia = nota.get("referencia")
+        if isinstance(referencia, dict):
+            ref_limpia = {}
+            for clave, valor in referencia.items():
+                if isinstance(valor, (str, int, float)) and not isinstance(valor, bool):
+                    if isinstance(valor, str):
+                        valor = valor.strip()
+                        if not valor:
+                            continue
+                    ref_limpia[str(clave)] = valor
+            if ref_limpia:
+                limpia["referencia"] = ref_limpia
+        elif isinstance(referencia, str) and referencia.strip():
+            limpia["referencia"] = referencia.strip()
+        if any(
+            limpia.get(campo)
+            for campo in ("que_vi", "motivo", "contenido_demandado")
+        ):
+            salida.append(limpia)
+    return salida
 
 
 def normalizar_nivel_estructural(valor: object) -> str:
@@ -253,8 +320,10 @@ def verdad_vacia(documento: str, proyecto: str = "") -> dict[str, Any]:
         "nodos": [],
         "citas_generales": [],
         # Aditivos para enseñar formato/estructura al sistema sin romper v2.
+        "plantilla_version": PLANTILLA_VERSION,
         "orden_corpus": [],
         "anti_ejemplos": [],
+        "notas": [],
         "provenance": {
             "fecha": datetime.now(UTC).isoformat(timespec="seconds"),
             "autor": "SOVEREIGN",
@@ -517,6 +586,10 @@ def validar(v: dict) -> list[str]:
         return errores
 
     datos = _desde_v1(v) if _es_v1(v) else v
+    if "plantilla_version" in datos:
+        pv = datos.get("plantilla_version")
+        if isinstance(pv, bool) or not isinstance(pv, int) or pv < 2:
+            errores.append("plantilla_version: debe ser un entero >= 2")
     if datos.get("esquema") != ESQUEMA_VERSION:
         errores.append(
             f"esquema: debe ser {ESQUEMA_VERSION} (encontrado {datos.get('esquema')!r})"
@@ -552,7 +625,16 @@ def validar(v: dict) -> list[str]:
                     "{texto, nivel, pertenencia, pagina}"
                 )
                 continue
-            for campo in ("texto", "pertenencia", "nota", "nivel"):
+            for campo in (
+                "texto",
+                "pertenencia",
+                "nota",
+                "nivel",
+                "categoria_estructura",
+                "categoria_contenido",
+                "tarjeta_id",
+                "anti_tipo",
+            ):
                 if campo in linea and not isinstance(linea.get(campo), str):
                     errores.append(
                         f"orden_corpus[{indice}].{campo}: debe ser texto"
@@ -567,6 +649,56 @@ def validar(v: dict) -> list[str]:
                 errores.append(
                     f"orden_corpus[{indice}].anti: debe ser booleano"
                 )
+            if "profundidad" in linea and not isinstance(
+                linea.get("profundidad"), (int, str)
+            ):
+                errores.append(
+                    f"orden_corpus[{indice}].profundidad: debe ser número o texto"
+                )
+            if "padre_id" in linea and not isinstance(
+                linea.get("padre_id"), (int, str)
+            ):
+                errores.append(
+                    f"orden_corpus[{indice}].padre_id: debe ser número o texto"
+                )
+    notas = datos.get("notas", [])
+    if not isinstance(notas, list):
+        errores.append("notas: debe ser una lista")
+    else:
+        for indice, nota in enumerate(notas):
+            if not isinstance(nota, dict):
+                errores.append(f"notas[{indice}]: debe ser un objeto")
+                continue
+            for campo in (
+                "id",
+                "documento",
+                "proyecto",
+                "que_vi",
+                "motivo",
+                "contenido_demandado",
+                "estado",
+                "fecha",
+                "tipo",
+            ):
+                if campo in nota and not isinstance(nota.get(campo), str):
+                    errores.append(f"notas[{indice}].{campo}: debe ser texto")
+            referencia = nota.get("referencia")
+            if (
+                referencia is not None
+                and not isinstance(referencia, (dict, str))
+            ):
+                errores.append(
+                    f"notas[{indice}].referencia: debe ser objeto o texto"
+                )
+            elif isinstance(referencia, dict):
+                for clave, valor in referencia.items():
+                    if not isinstance(valor, (str, int, float)) or isinstance(
+                        valor, bool
+                    ):
+                        errores.append(
+                            f"notas[{indice}].referencia.{clave}: "
+                            "debe ser texto o número"
+                        )
     anti_ejemplos = datos.get("anti_ejemplos", [])
     if not isinstance(anti_ejemplos, list):
         errores.append("anti_ejemplos: debe ser una lista")

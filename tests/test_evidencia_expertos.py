@@ -449,3 +449,75 @@ def test_orden_corpus_con_nivel_estructural_alimenta_macroestructura():
     ]
     assert positivos
     assert positivos[0]["clase_elemento"] == "seccion"
+
+
+def test_contexto_estructural_aprende_utilidad_y_ajusta_prediccion():
+    base = {clave: 0.5 for clave in FEATURES}
+    base["numeral"] = 0.0
+    base["negrita"] = 0.2
+    registros = []
+    for i in range(6):
+        registros.append(
+            {
+                "id": f"f{i}",
+                "doc_id": "d1",
+                "experto": "contenidos",
+                "polaridad": "negativa",
+                "origen": "verdad",
+                "estado_alineacion": "ok",
+                "split": "train",
+                "contexto_estructura": "fundamentos",
+                "caracteristicas": dict(base),
+            }
+        )
+        registros.append(
+            {
+                "id": f"c{i}",
+                "doc_id": "d1",
+                "experto": "contenidos",
+                "polaridad": "positiva",
+                "origen": "verdad",
+                "estado_alineacion": "ok",
+                "split": "train",
+                "contexto_estructura": "objetivos específicos",
+                "caracteristicas": dict(base),
+            }
+        )
+        registros.append(
+            {
+                "id": f"t{i}",
+                "doc_id": "d1",
+                "experto": "contenidos",
+                "polaridad": "negativa",
+                "origen": "verdad",
+                "estado_alineacion": "ok",
+                "split": "train",
+                "contexto_estructura": "contenidos",
+                "caracteristicas": dict(base),
+            }
+        )
+        registros.append(
+            {
+                "id": f"p{i}",
+                "doc_id": "d1",
+                "experto": "contenidos",
+                "polaridad": "positiva",
+                "origen": "verdad",
+                "estado_alineacion": "ok",
+                "split": "train",
+                "contexto_estructura": "contenidos",
+                "caracteristicas": dict(base),
+            }
+        )
+    modelo = entrenar_experto(registros, "contenidos")
+    assert modelo is not None
+    utilidades = modelo["categorias_utilidad"]["categorias"]
+    assert utilidades["fundamentos"]["utilidad"] < utilidades["contenidos"]["utilidad"]
+    assert utilidades["objetivos especificos"]["utilidad"] > 0.8
+    prob_fund = predecir_vector(
+        modelo, base, contexto_estructura="fundamentos"
+    )["prediccion"]["probabilidad"]
+    prob_cont = predecir_vector(
+        modelo, base, contexto_estructura="contenidos"
+    )["prediccion"]["probabilidad"]
+    assert prob_fund < prob_cont

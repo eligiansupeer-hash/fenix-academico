@@ -14,11 +14,12 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from .categorias import clave_categoria
 from .fuentes import fuente_de_extraido
 from .paths import escribir_json
 from .verdad import normalizar_nivel_estructural
 
-FEATURES_VERSION = 1
+FEATURES_VERSION = 2
 FEATURES = (
     "tamano_rel",
     "negrita",
@@ -40,6 +41,7 @@ FEATURES = (
     "salto_pagina_previo",
     "cambio_estilo_previo",
     "linea_larga",
+    "utilidad_contexto",
 )
 EXPERTOS = ("citas", "contenidos", "macroestructura")
 TIPOS_CONTENIDO = {"punto", "subpunto", "contenido"}
@@ -200,6 +202,9 @@ def features_documento(lineas: list[dict]) -> list[dict[str, float]]:
             "salto_pagina_previo": salto_pagina,
             "cambio_estilo_previo": cambio_estilo,
             "linea_larga": 1.0 if len(texto) > 80 else 0.0,
+            # La utilidad del contexto se completa en el experto con la
+            # categoría estructural aprendida; 0.5 es neutro.
+            "utilidad_contexto": 0.5,
         }
         salida.append({clave: round(float(valores[clave]), 4) for clave in FEATURES})
     return salida
@@ -327,6 +332,9 @@ def aplanar_nodos(verdad: dict) -> list[dict]:
                     "tipo": tipo_efectivo(nodo.get("tipo")),
                     "titulo": titulo,
                     "padre": padre,
+                    "categoria_estructura": str(
+                        nodo.get("categoria_estructura") or ""
+                    ).strip(),
                 }
             )
             recorrer(nodo.get("hijos") or [], str(nodo.get("id") or titulo))
@@ -388,6 +396,7 @@ def construir_ejemplos_documento(
     positivos_meta: dict[str, dict[int, dict]] = defaultdict(dict)
     no_alineados: list[dict] = []
     conflictos: list[dict] = []
+    contextos_estructura: list[tuple[int, str]] = []
 
     def _agregar_positivo(
         experto: str,
@@ -413,6 +422,11 @@ def construir_ejemplos_documento(
                 "texto": texto[:240],
             }
 
+    def _registrar_contexto(span: dict | None, categoria: str) -> None:
+        if span is None or not categoria:
+            return
+        contextos_estructura.append((span["pos_inicio"], clave_categoria(categoria)))
+
     # Positivos desde nodos de verdad.
     for nodo in aplanar_nodos(verdad):
         titulo = nodo["titulo"]
@@ -434,6 +448,18 @@ def construir_ejemplos_documento(
             origen="verdad",
             texto=titulo,
         )
+        cat_est = str(nodo.get("categoria_estructura") or "").strip()
+        if cat_est:
+            # Doble categoría: la misma tarjeta también alimenta estructura.
+            _agregar_positivo(
+                "macroestructura",
+                span,
+                item_id=nodo.get("id"),
+                clase=clave_categoria(cat_est),
+                origen="verdad_estructura",
+                texto=titulo,
+            )
+            _registrar_contexto(span, cat_est)
 
     # Positivos desde citas.
     for cita in _texto_citas(verdad):
@@ -462,7 +488,13 @@ def construir_ejemplos_documento(
         elif isinstance(item, dict):
             texto = str(item.get("texto") or "").strip()
             pertenencia = normalizar(item.get("pertenencia"))
-            nivel = normalizar_nivel_estructural(item.get("nivel"))
+            categoria_estructural = str(
+                item.get("categoria_estructura") or ""
+            ).strip()
+            nivel = (
+                categoria_estructural
+                or normalizar_nivel_estructural(item.get("nivel"))
+            )
         else:
             continue
         if not texto:
@@ -482,9 +514,10 @@ def construir_ejemplos_documento(
             continue
         if nivel:
             # Las tarjetas estructurales alimentan el experto de
-            # macroestructura con su nivel jerárquico como clase.
+            # macroestructura con su categoría/nivel como clase.
             experto = "macroestructura"
-            clase = nivel
+            clase = clave_categoria(nivel) if categoria_estructural else nivel
+            _registrar_contexto(span, nivel)
         else:
             experto = (
                 "contenidos"
@@ -552,6 +585,18 @@ def construir_ejemplos_documento(
             )
         anti_registros.append(registro)
 
+    # Contexto estructural por posición: la última categoría estructural
+    # vigente en orden de lectura (para aprender utilidad de secciones).
+    contexto_por_pos: list[str] = [""] * len(lineas)
+    eventos = sorted(contextos_estructura, key=lambda par: par[0])
+    indice_evento = 0
+    contexto_actual = ""
+    for pos in range(len(lineas)):
+        while indice_evento < len(eventos) and eventos[indice_evento][0] <= pos:
+            contexto_actual = eventos[indice_evento][1]
+            indice_evento += 1
+        contexto_por_pos[pos] = contexto_actual
+
     # Ejemplos por línea y experto: positivos + negativos de muestra no
     # etiquetados como positivos, más los anti-ejemplos alineados.
     anti_por_experto_linea = {
@@ -587,6 +632,7 @@ def construir_ejemplos_documento(
                         "pos_inicio": pos,
                         "pos_fin": pos,
                         "caracteristicas": feature,
+                        "contexto_estructura": contexto_por_pos[pos],
                     }
                 )
             else:
@@ -612,6 +658,7 @@ def construir_ejemplos_documento(
                             "pos_inicio": pos,
                             "pos_fin": pos,
                             "caracteristicas": feature,
+                        "contexto_estructura": contexto_por_pos[pos],
                         }
                     )
                 else:
@@ -635,6 +682,7 @@ def construir_ejemplos_documento(
                             "pos_inicio": pos,
                             "pos_fin": pos,
                             "caracteristicas": feature,
+                        "contexto_estructura": contexto_por_pos[pos],
                         }
                     )
 

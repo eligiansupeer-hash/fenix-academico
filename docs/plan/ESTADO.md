@@ -29,9 +29,9 @@ pérdidas: la literal sigue siendo la oficial.
 | F1 Aceptación y triage P0 | En curso | 18 fallos clasificados en TAREAS.md; 4+ bloqueados por verdad humana; correcciones de parser acotadas |
 | F2 Contabilidad textual | Hecha | `cobertura.py` compartido sin umbral de 20, descartado con índice/motivo, reporte `tools/cobertura.py` |
 | F3 Fidelidad/fuente/líneas/versión | Hecha | `fuentes.py` único; `fidelity` y `--fidelidad` sin reingesta; gate rota/dudosa/sin_fidelidad; `lineas` por defecto + `--sin-lineas` + backfill; hashes de dependencias |
-| F4 Verdad v2 | Hecha | `orden_corpus` con `{texto, pertenencia, pagina, nivel?, nota?, anti?}`; niveles estructurales (título principal a encabezado); `anti_ejemplos` con `{tipo, texto, nota?}`; esquema 2 |
-| F5 UI plantilla | Parcial | Selector por estado, inserción incremental, casilla anti sincronizada, notas adjuntas, modo enfoque y conmutador **contenido / estructura** con tarjetas estructurales, 14 niveles jerárquicos y color propio por nivel; falta prellenado/pegado múltiple y anti desde revisor |
-| F6 Evidencia y expertos | Hecha (experimental) | Corpus 10 docs/10.131 ejemplos; alineación; 3 expertos LODO/LOFO; sidecar `work/expertos.json`; todos experimentales porque no superan baseline sin caer en peor doc |
+| F4 Verdad v2/v3 | Hecha | `plantilla_version: 3` aditiva; `orden_corpus` derivado con `categoria_estructura`, `profundidad`, `padre_id`; `notas` globales; doble categoría en contenido; esquema 2 compatible |
+| F5 UI plantilla | Hecha (unificada) | Una sola lista de tarjetas: contenido + estructura (`E`), doble categoría contenido/estructura en unidad/punto/subpunto/nodo, citas como antes, anti en la tarjeta, nota global referenciada, catálogo global de categorías libres; versión anterior marcada para rehacer |
+| F6 Evidencia y expertos | Hecha (experimental) | Corpus y expertos; ahora features v2 con `utilidad_contexto` aprendida de categorías estructurales; las notas/metadatos no entran a features |
 | F7 Calibración | Evaluada sin cambios | `calibrar_senales`: LODO no mejora todas las clases ni peor caso; `pesos.json`/`bosque.json` siguen `calibrado:false`; bosque pospuesto (4 docs, sin split estable) |
 | F10 Proveedores | Parcial | Circuit breaker/cooldown por proveedor y `probar_proveedores` con HTTP real; layout/OCR condicional queda pendiente |
 | F11 Aprendizaje/lab | Parcial | `lab/neuro/perfiles.py` rechaza aprendizaje in-sample cuando hay verdad del mismo documento (`sin_holdout`); inducir/`--escribir`, ranking y errores.jsonl quedan pendientes |

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .categorias import clave_categoria
 from .evidencia import (
     EXPERTOS,
     FEATURES,
@@ -43,16 +44,83 @@ def _sigmoid(valores):
     return salida
 
 
-def _matriz(registros: list[dict]) -> tuple[np.ndarray, np.ndarray]:
+def _prior_categorias(registros: list[dict]) -> dict:
+    """Utilidad aprendida de cada categoría estructural (solo train)."""
+    if not registros:
+        return {"global": 0.5, "categorias": {}}
+    total = len(registros)
+    positivos = sum(1 for r in registros if r.get("polaridad") == "positiva")
+    base = positivos / total
+    cuentas: dict[str, list[int]] = {}
+    for registro in registros:
+        contexto = str(registro.get("contexto_estructura") or "").strip()
+        if not contexto:
+            continue
+        clave = clave_categoria(contexto)
+        if not clave:
+            continue
+        par = cuentas.setdefault(clave, [0, 0])
+        par[0] += 1
+        if registro.get("polaridad") == "positiva":
+            par[1] += 1
+    alpha = 2.0
+    categorias = {}
+    for clave, (n, pos) in sorted(cuentas.items()):
+        utilidad = (pos + alpha * base) / (n + alpha)
+        categorias[clave] = {
+            "n": n,
+            "positivos": pos,
+            "utilidad": round(utilidad, 4),
+        }
+    return {"global": round(base, 4), "categorias": categorias}
+
+
+def _utilidad_contexto(prior: dict | None, contexto: object) -> float:
+    """Utilidad esperada del contexto; generaliza por tokens de la categoría."""
+    if not isinstance(prior, dict):
+        return 0.5
+    base = float(prior.get("global", 0.5))
+    texto = str(contexto or "").strip()
+    if not texto:
+        return base
+    categorias = prior.get("categorias") or {}
+    clave = clave_categoria(texto)
+    if clave in categorias:
+        return float(categorias[clave].get("utilidad", base))
+    tokens = {tok.rstrip("s") for tok in clave.split() if tok}
+    if not tokens:
+        return base
+    candidatos: list[tuple[float, float]] = []
+    for categoria, info in categorias.items():
+        otros = {tok.rstrip("s") for tok in categoria.split() if tok}
+        if not otros:
+            continue
+        comunes = tokens & otros
+        if comunes:
+            union = tokens | otros
+            score = len(comunes) / max(1, len(union))
+            candidatos.append((score, float(info.get("utilidad", base))))
+    if not candidatos:
+        return base
+    mejor = max(score for score, _ in candidatos)
+    valores = [util for score, util in candidatos if score == mejor]
+    return sum(valores) / len(valores)
+
+
+def _matriz(
+    registros: list[dict], prior: dict | None = None
+) -> tuple[np.ndarray, np.ndarray]:
     if not registros:
         return np.zeros((0, len(FEATURES))), np.zeros(0)
-    x = np.array(
-        [
-            [float((r.get("caracteristicas") or {}).get(f, 0.0)) for f in FEATURES]
-            for r in registros
-        ],
-        dtype=float,
-    )
+    filas = []
+    for r in registros:
+        caracteristicas = dict(r.get("caracteristicas") or {})
+        if "utilidad_contexto" in FEATURES:
+            caracteristicas["utilidad_contexto"] = _utilidad_contexto(
+                prior, r.get("contexto_estructura")
+            )
+        filas.append([float(caracteristicas.get(f, 0.0)) for f in FEATURES])
+    x = np.array(filas, dtype=float)
     y = np.array([1.0 if r.get("polaridad") == "positiva" else 0.0 for r in registros])
     return x, y
 
@@ -132,7 +200,8 @@ def entrenar_experto(
     ]
     if not datos:
         return None
-    x, y = _matriz(datos)
+    prior = _prior_categorias(datos)
+    x, y = _matriz(datos, prior)
     if len(set(y.tolist())) < 2:
         return None
     media = x.mean(axis=0)
@@ -180,6 +249,7 @@ def entrenar_experto(
         "calibracion": cal,
         "calibracion_interna": cal_info,
         "umbral_abstencion": umbrales,
+        "categorias_utilidad": prior,
         "rangos_entrenamiento": rangos,
         "provenance": {
             "fecha": (provenance or {}).get("fecha", "2026-12-15"),
@@ -202,11 +272,20 @@ def entrenar_experto(
 
 
 def predecir_vector(
-    modelo: dict, caracteristicas: dict[str, float] | list[float]
+    modelo: dict,
+    caracteristicas: dict[str, float] | list[float],
+    *,
+    contexto_estructura: str | None = None,
 ) -> dict:
     """Predice una línea con explicación y abstención. No lanza si falta feature."""
     if isinstance(caracteristicas, dict):
-        x = np.array([float(caracteristicas.get(f, 0.0)) for f in modelo["features"]])
+        valores = dict(caracteristicas)
+        prior = modelo.get("categorias_utilidad")
+        if "utilidad_contexto" in modelo["features"] and prior is not None:
+            valores["utilidad_contexto"] = _utilidad_contexto(
+                prior, contexto_estructura
+            )
+        x = np.array([float(valores.get(f, 0.0)) for f in modelo["features"]])
     else:
         x = np.array([float(v) for v in caracteristicas], dtype=float)
     media = np.array(modelo["media"], dtype=float)
@@ -316,6 +395,31 @@ def evidencias_cercanas(
     return salida
 
 
+def _inferir_contextos_modelo(
+    modelo: dict, lineas: list[dict]
+) -> list[str]:
+    """Detecta contexto de sección desde el texto original y las categorías
+    aprendidas (sin usar verdad ni nombres de cátedra)."""
+    prior = modelo.get("categorias_utilidad") or {}
+    categorias = sorted(
+        (prior.get("categorias") or {}).keys(),
+        key=len,
+        reverse=True,
+    )
+    contexto_actual = ""
+    salida: list[str] = []
+    for linea in lineas:
+        normalizada = clave_categoria(linea.get("texto"))
+        for categoria in categorias:
+            if not categoria or not normalizada:
+                continue
+            if normalizada == categoria or normalizada.startswith(categoria + " "):
+                contexto_actual = categoria
+                break
+        salida.append(contexto_actual)
+    return salida
+
+
 def aplicar_modelos(
     modelos: dict[str, dict],
     lineas: list[dict],
@@ -327,6 +431,11 @@ def aplicar_modelos(
     """Genera el sidecar de predicciones por línea (solo lectura de verdad)."""
     matrices = features_documento(lineas)
     seleccion = range(len(lineas)) if max_lineas is None else range(min(max_lineas, len(lineas)))
+    contextos_por_modelo = {
+        experto: _inferir_contextos_modelo(modelo, lineas)
+        for experto, modelo in modelos.items()
+        if modelo
+    }
     predicciones: list[dict] = []
     for pos in seleccion:
         linea = lineas[pos]
@@ -335,7 +444,10 @@ def aplicar_modelos(
             modelo = modelos.get(experto)
             if not modelo:
                 continue
-            salida = predecir_vector(modelo, caracteristicas)
+            contexto = (contextos_por_modelo.get(experto) or [""] * len(lineas))[pos]
+            salida = predecir_vector(
+                modelo, caracteristicas, contexto_estructura=contexto or None
+            )
             if ejemplos:
                 salida["evidencia"].update(
                     evidencias_cercanas(modelo, caracteristicas, ejemplos)

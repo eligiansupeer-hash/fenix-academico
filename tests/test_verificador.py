@@ -10,6 +10,7 @@ import verificador  # noqa: E402
 from verificador import (  # noqa: E402
     ACTIVA_BG,
     COINCIDENCIA_BG,
+    ESTADO_ANTERIOR,
     ESTADO_BORRADOR,
     ESTADO_COMPLETA,
     ESTADO_INCOMPLETA,
@@ -115,6 +116,7 @@ from verificador import (  # noqa: E402
     titulo_metadatos,
     titulo_tarjeta_plantilla,
     titulo_tarjetas_estructura,
+    unificar_tarjetas_ui,
     validar_tarjetas,
     ventana_por_pid,
     ventana_por_titulo,
@@ -2892,11 +2894,23 @@ def test_estado_plantilla_distingue_completa_borrador_y_sin(tmp_path, monkeypatc
         json.dumps({"esquema": 2, "nodos": [{"id": "n1", "titulo": "U1"}]}),
         encoding="utf-8",
     )
+    assert estado_plantilla_en_verdad(verdad) == ESTADO_ANTERIOR
+    (verdad / "verdad.json").write_text(
+        json.dumps(
+            {
+                "esquema": 2,
+                "plantilla_version": 3,
+                "nodos": [{"id": "n1", "titulo": "U1"}],
+            }
+        ),
+        encoding="utf-8",
+    )
     assert estado_plantilla_en_verdad(verdad) == ESTADO_INCOMPLETA
     (verdad / "verdad.json").write_text(
         json.dumps(
             {
                 "esquema": 2,
+                "plantilla_version": 3,
                 "nodos": [{"id": "n1", "titulo": "U1"}],
                 "orden_corpus": [
                     {"texto": "Unidad 1", "pertenencia": "unidad", "pagina": 1}
@@ -2927,6 +2941,7 @@ def test_selector_filtra_sin_plantilla_y_se_actualiza_al_completar(
         json.dumps(
             {
                 "esquema": 2,
+                "plantilla_version": 3,
                 "nodos": [{"id": "n1", "titulo": "U1"}],
                 "orden_corpus": [
                     {"texto": "Unidad 1", "pertenencia": "unidad", "pagina": 1}
@@ -2966,6 +2981,7 @@ def test_selector_filtra_sin_plantilla_y_se_actualiza_al_completar(
         json.dumps(
             {
                 "esquema": 2,
+                "plantilla_version": 3,
                 "nodos": [{"id": "n1", "titulo": "U1"}],
                 "orden_corpus": [
                     {"texto": "Unidad 1", "pertenencia": "unidad", "pagina": 1}
@@ -2996,9 +3012,9 @@ def test_selector_muestra_plantilla_vieja_como_datos_incompletos(tmp_path, monke
     filas = programas_para_selector(
         [documento], estado_plantilla_documento, solo_pendientes=True
     )
-    assert filas[0]["estado"] == ESTADO_INCOMPLETA
+    assert filas[0]["estado"] == ESTADO_ANTERIOR
     assert filas[0]["visible"] is True
-    assert filas[0]["etiqueta"] == "DATOS INCOMPLETOS"
+    assert filas[0]["etiqueta"] == "VERSIÓN ANTERIOR"
 
 
 # ------------------------------ inserción incremental de tarjetas en Plantilla
@@ -3387,3 +3403,164 @@ def test_cada_nivel_estructural_tiene_color_propio_y_distinto():
     assert color_nivel_estructural("SECCIÓN") == colores["seccion"]
     assert color_nivel_estructural("") == color_nivel_estructural("nivel raro")
     assert color_nivel_estructural("seccion")[2] == "#ffffff"
+
+
+def test_construir_verdad_unificada_deriva_estructura_contenido_anti_notas():
+    from fenix_engine import verdad as modulo_verdad
+
+    tarjetas = [
+        nueva_tarjeta(
+            "estructura", 1, "CONTENIDO", "", categoria_estructura="contenido"
+        ),
+        nueva_tarjeta(
+            "estructura",
+            2,
+            "OBJETIVOS",
+            "",
+            categoria_estructura="objetivos específicos",
+        ),
+        nueva_tarjeta(
+            "unidad",
+            3,
+            "Unidad 1",
+            "unidad",
+            categoria_estructura="TÍTULO",
+        ),
+        nueva_tarjeta(
+            "punto",
+            4,
+            "1.1 Tema",
+            "punto",
+            padre=3,
+            categoria_estructura="SUBTÍTULO",
+        ),
+        nueva_tarjeta("cita", 5, "AUTOR (2020). Obra.", "obligatoria"),
+    ]
+    tarjetas[3]["anti"] = True
+    tarjetas[3]["anti_tipo"] = "cita"
+    verdad = construir_verdad(
+        tarjetas,
+        documento="programa.pdf",
+        proyecto="demo",
+        notas=[
+            {
+                "que_vi": "La cita está cortada",
+                "motivo": "La línea siguiente continúa la misma cita",
+                "contenido_demandado": "Cita completa",
+                "referencia": {"tarjeta_id": "t5", "texto": "AUTOR"},
+            },
+            {"id": "vacia", "que_vi": "   "},
+        ],
+        tarjetas_ui=tarjetas,
+    )
+    assert modulo_verdad.validar(verdad) == []
+    assert verdad["plantilla_version"] == modulo_verdad.PLANTILLA_VERSION == 3
+    assert [item["texto"] for item in verdad["orden_corpus"]] == [
+        "CONTENIDO",
+        "OBJETIVOS",
+        "Unidad 1",
+        "1.1 Tema",
+    ]
+    estructura = {item["texto"]: item for item in verdad["orden_corpus"]}
+    assert estructura["CONTENIDO"]["categoria_estructura"] == "contenido"
+    assert estructura["Unidad 1"]["categoria_estructura"] == "TÍTULO"
+    assert estructura["Unidad 1"]["categoria_contenido"] == "unidad"
+    assert estructura["1.1 Tema"]["padre_id"] == "n3"
+    assert estructura["1.1 Tema"]["profundidad"] == 1
+    assert verdad["nodos"][0]["titulo"] == "Unidad 1"
+    assert verdad["nodos"][0]["categoria_estructura"] == "TÍTULO"
+    assert verdad["nodos"][0]["hijos"][0]["categoria_estructura"] == "SUBTÍTULO"
+    assert verdad["anti_ejemplos"] == [{"tipo": "cita", "texto": "1.1 Tema"}]
+    assert len(verdad["notas"]) == 1
+    assert verdad["notas"][0]["que_vi"] == "La cita está cortada"
+    assert verdad["notas"][0]["contenido_demandado"] == "Cita completa"
+    assert len(verdad["tarjetas_ui"]) == 5
+
+
+def test_notas_globales_validar_y_guardar_roundtrip(tmp_path):
+    from fenix_engine import verdad as modulo_verdad
+
+    verdad = modulo_verdad.verdad_vacia("programa.pdf", "demo")
+    verdad["notas"] = [
+        {
+            "id": "nota-1",
+            "que_vi": "La cita actual está cortada",
+            "motivo": "La siguiente línea es continuación",
+            "contenido_demandado": "AUTOR (2020). Obra completa.",
+            "referencia": {"tarjeta_id": "n3", "pagina": 2},
+        }
+    ]
+    assert modulo_verdad.validar(verdad) == []
+    ruta = tmp_path / "verdad.json"
+    modulo_verdad.guardar(verdad, ruta)
+    vuelta = modulo_verdad.cargar(ruta)
+    assert vuelta["notas"] == verdad["notas"]
+    assert vuelta["plantilla_version"] == 3
+
+    rota = dict(verdad)
+    rota["notas"] = [{"que_vi": 5, "referencia": {"pagina": []}}]
+    errores = modulo_verdad.validar(rota)
+    assert any("notas[0].que_vi" in e for e in errores)
+    assert any("notas[0].referencia.pagina" in e for e in errores)
+
+
+def test_unificar_tarjetas_ui_migra_plantilla_vieja_sin_duplicar(tmp_path):
+    datos = {
+        "esquema": 2,
+        "documento": "viejo.pdf",
+        "observaciones": "Observación vieja del sistema",
+        "nodos": [
+            {
+                "id": "n1",
+                "tipo": "unidad",
+                "titulo": "Unidad 1",
+                "nota": "nota inline vieja",
+                "hijos": [],
+                "citas": [],
+            }
+        ],
+        "citas_generales": [],
+        "orden_corpus": [
+            {
+                "texto": "Unidad 1",
+                "pertenencia": "unidad",
+                "pagina": 1,
+                "nota": "nota de orden vieja",
+            },
+            {
+                "texto": "FUNDAMENTOS",
+                "pertenencia": "fundamentos",
+                "pagina": 1,
+            },
+        ],
+        "anti_ejemplos": [
+            {"tipo": "unidad", "texto": "Unidad 1", "nota": "no es unidad"}
+        ],
+        "notas": [],
+    }
+    # Construir por la misma vía que verdad.cargar: canoniza el árbol.
+    import json
+
+    from fenix_engine.verdad import cargar
+
+    ruta = tmp_path / "verdad_migracion_test.json"
+    ruta.write_text(json.dumps(datos), encoding="utf-8")
+    datos_cargados = cargar(ruta)
+    tarjetas_base, _metadatos, _formato = tarjetas_desde_verdad(datos_cargados)
+    tarjetas, notas = unificar_tarjetas_ui(datos_cargados, tarjetas_base)
+
+    unidades = [t for t in tarjetas if t.get("tipo") == "unidad"]
+    assert len(unidades) == 1
+    assert unidades[0]["categoria_estructura"] == "unidad"
+    assert unidades[0]["anti"] is True
+    assert unidades[0]["anti_tipo"] == "unidad"
+    assert "nota" not in unidades[0]
+    estructuras = [t for t in tarjetas if t.get("tipo") == "estructura"]
+    assert [t["texto"] for t in estructuras] == ["FUNDAMENTOS"]
+    motivos = {nota["que_vi"] for nota in notas}
+    assert motivos == {
+        "nota inline vieja",
+        "nota de orden vieja",
+        "no es unidad",
+        "Observación vieja del sistema",
+    }
