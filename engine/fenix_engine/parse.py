@@ -214,7 +214,8 @@ _OBJETIVOS = re.compile(
 _CIERRE_BIB = re.compile(
     r"^\s*(?:\d+[\.\)\-]\s*)?(?:CRONOGRAMA|DICTADO\s+DE\s+CLASES|MODALIDAD|EVALUACI[OÓ]N"
     r"|METODOLOG[IÍ]A|R[EÉ]GIMEN|FIRMAS?|ACREDITACI[OÓ]N|ANEXO|AP[EÉ]NDICE"
-    r"|OBJETIVOS?|FUNDAMENTACI[OÓ]N|PROP[OÓ]SITOS?|CARGA\s+HORARIA)\b",
+    r"|OBJETIVOS?|FUNDAMENTACI[OÓ]N|PROP[OÓ]SITOS?|CARGA\s+HORARIA"
+    r"|CORRELATIVAS?|REQUISITOS?|FECHAS?\s+(?:DE|E)\s+INSTANCIAS?)\b",
     re.IGNORECASE,
 )
 
@@ -246,6 +247,7 @@ _CIERRE_ITEM = re.compile(
     r"|EVALUACI[OÓ]N|METODOLOG[IÍ]A(?:\s+DE\s+(?:EVALUACI[OÓ]N|TRABAJO))?|R[EÉ]GIMEN|FIRMAS?"
     r"|ACREDITACI[OÓ]N|ANEXO|AP[EÉ]NDICE|OBJETIVOS?(?:\s+(?:GENERALES|ESPEC[IÍ]FICOS|PARTICULARES|DE\s+APRENDIZAJE))?"
     r"|FUNDAMENTACI[OÓ]N|PROP[OÓ]SITOS?|CARGA\s+HORARIA|HORAS?\s+(?:TOTALES|SEMANALES)"
+    r"|CORRELATIVAS?|REQUISITOS?"
     r"|CONTENIDOS?(?:\s+M[IÍ]NIMOS)?)\s*:?\s*$",
     re.IGNORECASE,
 )
@@ -256,7 +258,8 @@ _VINETA = re.compile(r"^\s*[-–—•*]\s+(.+)$")
 # cita, el parser la corta en dos. Se descarta al armar la lista de líneas.
 _PIE_PAGINA = re.compile(
     r"^\s*(?:[-–—_=]{3,}|Firma\s+Profesor/?a|Titular\s+y/?\s*responsable"
-    r"|\.|EX-\d{4}-\S+(?:\s+\S+)*)\s*$",
+    r"|\.|EX-\d{4}-\S+(?:\s+\S+)*"
+    r"|(?:Lic|Prof|Mgter|Dr|Dra)\.?\s+[A-ZÁÉÍÓÚÑ][^\n]{2,80})\s*$",
     re.IGNORECASE,
 )
 # Conteo de viñetas del documento (incluye las que el FSM no usa como límite).
@@ -1395,7 +1398,7 @@ _ABRE_CONTINUACION = ",;:)]}»”’-–—/"
 _ABREVIATURAS_CORTE = {
     "art", "arts", "av", "cap", "cfr", "cit", "dr", "dra", "ed", "ej", "etc",
     "inc", "ing", "lic", "loc", "n", "num", "op", "p", "pp", "sr", "sra",
-    "tit", "vol",
+    "tit", "vol", "edit", "editorial", "comp", "trad", "coord", "dir",
 }
 
 
