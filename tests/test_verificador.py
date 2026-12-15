@@ -109,6 +109,7 @@ from verificador import (  # noqa: E402
     tipo_hijo_sugerido,
     tipo_por_etiqueta,
     titulo_metadatos,
+    titulo_tarjeta_plantilla,
     validar_tarjetas,
     ventana_por_pid,
     ventana_por_titulo,
@@ -2903,3 +2904,152 @@ def test_selector_filtra_sin_plantilla_y_se_actualiza_al_completar(
     )
     visibles = [fila["documento"].name for fila in despues if fila["visible"]]
     assert visibles == ["programa-b.pdf"]
+
+
+# ------------------------------ inserción incremental de tarjetas en Plantilla
+class _FrameFalso:
+    def __init__(self) -> None:
+        self.config = {}
+
+    def configure(self, **kwargs) -> None:
+        self.config.update(kwargs)
+
+
+class _WidgetFalso:
+    def __init__(self) -> None:
+        self.config = {}
+
+    def configure(self, **kwargs) -> None:
+        self.config.update(kwargs)
+
+    def focus_set(self) -> None:
+        return None
+
+    def see(self, _posicion: str) -> None:
+        return None
+
+
+class _VarFalsa:
+    def __init__(self, valor: str = "") -> None:
+        self.valor = valor
+
+    def set(self, valor: str) -> None:
+        self.valor = valor
+
+    def get(self) -> str:
+        return self.valor
+
+
+class _CanvasIncremental:
+    def __init__(self) -> None:
+        self.fraccion = 0.0
+        self.movimientos: list[float] = []
+
+    def yview(self) -> tuple[float, float]:
+        return (self.fraccion, self.fraccion)
+
+    def yview_moveto(self, fraccion: float) -> None:
+        self.movimientos.append(fraccion)
+        self.fraccion = fraccion
+
+    def winfo_height(self) -> int:
+        return 300
+
+
+def test_mostrar_tarjeta_nueva_no_recrea_frames_existentes(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("cita", 2, "Obra A", "obligatoria", padre=1),
+        nueva_tarjeta("unidad", 3, "Unidad II", "unidad"),
+    ]
+    app = _app_plantilla(tarjetas)
+    app._pl_canvas = _CanvasIncremental()
+    app._pl_revisor_activo = False
+    app._pl_activa = 3
+    app.var_pl_conteo = _VarFalsa()
+    frames = {}
+    for ident, orden, tarjeta in ((1, 1, tarjetas[0]), (2, 2, tarjetas[1]), (3, 3, tarjetas[2])):
+        frame = _FrameFalso()
+        titulo = _WidgetFalso()
+        titulo.configure(
+            text=titulo_tarjeta_plantilla(
+                orden, tarjeta, ident, set(), dict(rutas_nodos(tarjetas))
+            )
+        )
+        frames[ident] = {
+            "frame": frame,
+            "item": ident,
+            "editor": _WidgetFalso(),
+            "titulo_label": titulo,
+            "boton_pertenece": _WidgetFalso() if ident == 2 else None,
+            "selector_padre": _WidgetFalso() if ident != 2 else None,
+            "variable_padre": _VarFalsa("raíz") if ident != 2 else None,
+        }
+    app._pl_frames = frames
+    app._pl_orden = [1, 2, 3]
+    app._pl_prof = {1: 0, 2: 1, 3: 0}
+    existentes = {ident: datos["frame"] for ident, datos in frames.items()}
+    creadas: list[int] = []
+
+    def crear(canvas, orden, tarjeta, sin_ubicar, rutas=None, etiquetas_id=None, revisor=False):
+        ident = tarjeta["ident"]
+        creadas.append(ident)
+        datos = frames.get(ident)
+        if datos is None:
+            frames[ident] = {
+                "frame": _FrameFalso(),
+                "item": ident,
+                "editor": _WidgetFalso(),
+                "titulo_label": _WidgetFalso(),
+                "boton_pertenece": _WidgetFalso() if tarjeta.get("tipo") == "cita" else None,
+                "selector_padre": _WidgetFalso() if tarjeta.get("tipo") != "cita" else None,
+                "variable_padre": _VarFalsa("raíz") if tarjeta.get("tipo") != "cita" else None,
+            }
+            frames[ident]["frame"].config["creada"] = True
+
+    app._pl_crear_tarjeta = crear
+    app._enlazar_rueda_canvas = lambda *_a, **_k: None
+    app._pl_contar = lambda: None
+    app._pl_reubicar = lambda: None
+    app._pl_restaurar_scroll = lambda *_a, **_k: None
+    app._pl_redibujar = lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("redibujo completo"))
+
+    # Insertar una cita en el medio (después de la tarjeta 1): sólo se crea la
+    # nueva; los frames existentes son los mismos objetos y se actualizan sus
+    # números de orden/rutas.
+    nueva = nueva_tarjeta("cita", 4, "Obra B", "general", padre=1)
+    app._pl_tarjetas.insert(1, nueva)
+    app._pl_mostrar(nueva)
+    assert creadas == [4]
+    assert all(frames[ident]["frame"] is existentes[ident] for ident in (1, 2, 3))
+    assert frames[1]["titulo_label"].config["text"] == "1 · unidad · unidad"
+    assert frames[2]["titulo_label"].config["text"] == "3 · cita"
+    assert frames[3]["titulo_label"].config["text"] == "4 · unidad · unidad"
+    assert frames[4]["frame"].config.get("creada") is True
+    assert app._pl_orden == [1, 4, 2, 3]
+    assert frames[1]["frame"].config["highlightbackground"] == verificador.BORDER
+    assert frames[2]["frame"].config["highlightbackground"] == verificador.BORDER
+
+
+def test_mostrar_tarjeta_nueva_cae_a_redibujar_si_falta_un_frame(tmp_path, monkeypatch):
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    tarjetas = [
+        nueva_tarjeta("unidad", 1, "Unidad I", "unidad"),
+        nueva_tarjeta("unidad", 2, "Unidad II", "unidad"),
+    ]
+    app = _app_plantilla(tarjetas)
+    app._pl_canvas = _CanvasIncremental()
+    app._pl_revisor_activo = False
+    app._pl_activa = 1
+    app._pl_orden = [1, 2]
+    app._pl_prof = {1: 0, 2: 0}
+    app._pl_frames = {1: {"frame": _FrameFalso(), "item": 1}}
+    llamadas = []
+    app._pl_redibujar = lambda enfocar=None: llamadas.append(enfocar)
+    nueva = nueva_tarjeta("unidad", 3, "Unidad III", "unidad")
+    tarjetas.append(nueva)
+    app._pl_mostrar(nueva)
+    assert llamadas == [nueva]

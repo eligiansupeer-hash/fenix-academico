@@ -3206,6 +3206,33 @@ def _ruta_sin_titulo(etiqueta: str | None) -> str:
     return (etiqueta or "").split(" — ")[0].strip()
 
 
+def titulo_tarjeta_plantilla(
+    orden: int,
+    tarjeta: dict,
+    ident: int,
+    sin_ubicar: set[int],
+    etiquetas_id: dict[str, str] | None = None,
+    revisor: bool = False,
+) -> str:
+    """Texto del encabezado de una tarjeta (orden, tipo, ruta y avisos)."""
+    tipo = tarjeta.get("tipo")
+    titulo = f"{orden} · {tipo}"
+    if revisor:
+        ruta = ruta_de_tarjeta(tarjeta, etiquetas_id or {})
+        if ruta:
+            titulo += f" · {ruta}"
+    tipo_libre = _texto_limpio(tarjeta.get("categoria"))
+    if tipo in ("unidad", "nodo") and tipo_libre:
+        titulo += f" · {tipo_libre}"
+    if ident in sin_ubicar:
+        titulo += "  ⚠ sin contenedor"
+    if tipo == "cita":
+        marcas = len(referencias_cita(tarjeta))
+        if marcas > 1:
+            titulo += f"  +{marcas - 1}"
+    return titulo
+
+
 def ruta_de_tarjeta(tarjeta: dict, etiquetas_id: dict[str, str]) -> str:
     """Ruta completa desde la raíz de una tarjeta de nodo o de cita."""
     if tarjeta.get("tipo") == "cita":
@@ -6746,17 +6773,152 @@ class Verificador(tk.Tk):
         except tk.TclError:
             pass
 
-    def _pl_mostrar(self, tarjeta: dict) -> None:
-        """Redibuja dejando la tarjeta nueva a la vista, sin perder el scroll.
+    def _pl_actualizar_tarjetas_existentes(
+        self,
+        ident_nueva: int,
+        sin_ubicar: set[int],
+        rutas: list[tuple[int, str]],
+        etiquetas_id: dict[str, str],
+        por_ident: dict[int, dict],
+    ) -> None:
+        """Refresca sólo textos/opciones de tarjetas vivas, sin recrearlas.
 
-        La tarjeta mostrada queda activa: la próxima «B» hereda su pertenencia.
+        Se usa al insertar una tarjeta nueva: los widgets existentes conservan
+        su editor, su foco y su contenido; únicamente se corrige el número de
+        orden, la ruta de «Pertenece a» y las opciones que ahora incluyen a la
+        tarjeta nueva.
         """
-        self._pl_activa = tarjeta.get("ident")
+        for orden, ident in enumerate(self.__dict__.get("_pl_orden", []), 1):
+            datos = self._pl_frames.get(ident)
+            if datos is None or ident == ident_nueva:
+                continue
+            tarjeta = por_ident.get(ident)
+            if tarjeta is None:
+                continue
+            etiqueta = datos.get("titulo_label")
+            if etiqueta is not None:
+                try:
+                    etiqueta.configure(
+                        text=titulo_tarjeta_plantilla(
+                            orden, tarjeta, ident, sin_ubicar, etiquetas_id
+                        )
+                    )
+                except tk.TclError:
+                    pass
+            boton_pertenece = datos.get("boton_pertenece")
+            if boton_pertenece is not None:
+                try:
+                    boton_pertenece.configure(
+                        text="Pertenece a: "
+                        + resumen_etiquetas(
+                            etiquetas_id, referencias_cita(tarjeta)
+                        )
+                    )
+                except tk.TclError:
+                    pass
+            selector_padre = datos.get("selector_padre")
+            variable_padre = datos.get("variable_padre")
+            if selector_padre is not None and variable_padre is not None:
+                opciones = opciones_pertenece(
+                    self._pl_tarjetas, tarjeta, rutas
+                )
+                try:
+                    selector_padre.configure(
+                        values=[etiqueta for _valor, etiqueta in opciones]
+                    )
+                    variable_padre.set(
+                        etiqueta_pertenece(tarjeta, opciones)
+                    )
+                except tk.TclError:
+                    pass
+            try:
+                datos["frame"].configure(highlightbackground=BORDER)
+            except tk.TclError:
+                pass
+
+    def _pl_anadir_tarjeta_visible(self, tarjeta: dict) -> bool:
+        """Crea sólo la tarjeta nueva y reubica las existentes sin destruirlas.
+
+        Devuelve True si completó la inserción incremental; False obliga a un
+        redibujado completo (por ejemplo si falta algún frame o está activo el
+        revisor). Es la ruta normal al agregar una tarjeta con los botones.
+        """
+        canvas = self.__dict__.get("_pl_canvas")
+        if canvas is None or self.__dict__.get("_pl_revisor_activo", False):
+            return False
+        ident = _ident(tarjeta)
+        if ident in self._pl_frames:
+            return False
+        if not any(_ident(actual) == ident for actual in self._pl_tarjetas):
+            return False
+        visibles = orden_visible(self._pl_tarjetas)
+        if any(
+            _ident(actual) != ident
+            and _ident(actual) not in self._pl_frames
+            for actual in visibles
+        ):
+            return False
+        try:
+            scroll_previo = canvas.yview()[0]
+        except tk.TclError:
+            scroll_previo = 0.0
+        arbol = armar_arbol(self._pl_tarjetas)
+        self._pl_prof = profundidad_tarjetas(arbol)
+        sin_ubicar = {_ident(actual) for actual in arbol["sin_ubicar"]}
+        ids = ids_nodos(self._pl_tarjetas)
+        rutas = rutas_nodos(self._pl_tarjetas)
+        etiquetas_id = {
+            ids[otro]: etiqueta for otro, etiqueta in rutas if otro in ids
+        }
+        self._pl_orden = [_ident(actual) for actual in visibles]
+        posicion = self._pl_orden.index(ident)
+        self._pl_crear_tarjeta(
+            canvas,
+            posicion + 1,
+            tarjeta,
+            sin_ubicar,
+            rutas,
+            etiquetas_id,
+        )
+        datos = self._pl_frames.get(ident)
+        if datos is None:
+            return False
+        por_ident = {_ident(actual): actual for actual in visibles}
+        self._pl_actualizar_tarjetas_existentes(
+            ident, sin_ubicar, rutas, etiquetas_id, por_ident
+        )
+        self._enlazar_rueda_canvas(datos["frame"], canvas)
+        self._pl_contar()
+        self._pl_reubicar()
+        self._pl_restaurar_scroll(scroll_previo, tarjeta)
+        return True
+
+    def _pl_mostrar(self, tarjeta: dict) -> None:
+        """Muestra la tarjeta nueva sin recrear las anteriores.
+
+        Si la tarjeta ya existía (mover, cambiar pertenencia) o el estado no
+        permite inserción incremental, cae al redibujado completo. Al crear una
+        tarjeta, sólo se construye su widget y se reubican los existentes.
+        """
+        ident = tarjeta.get("ident")
+        self._pl_activa = ident
+        if ident is not None and self._pl_anadir_tarjeta_visible(tarjeta):
+            datos = self._pl_frames.get(ident)
+            if datos is not None:
+                try:
+                    datos["editor"].focus_set()
+                    datos["editor"].see("1.0")
+                except tk.TclError:
+                    pass
+            return
         self._pl_redibujar(tarjeta)
-        datos = self._pl_frames.get(tarjeta.get("ident"))
+        datos = self._pl_frames.get(ident)
         if datos is not None:
-            datos["editor"].focus_set()
-            datos["editor"].see("1.0")
+            try:
+                datos["editor"].focus_set()
+                datos["editor"].see("1.0")
+            except tk.TclError:
+                pass
 
     def _pl_restaurar_scroll(
         self, previo: float, tarjeta: dict | None = None
@@ -6803,21 +6965,10 @@ class Verificador(tk.Tk):
         cabecera = tk.Frame(frame, bg=BG_ROW)
         cabecera.pack(fill="x", padx=8, pady=(6, 2))
         tipo = tarjeta.get("tipo")
-        titulo = f"{orden} · {tipo}"
-        if revisor:
-            ruta = ruta_de_tarjeta(tarjeta, etiquetas_id or {})
-            if ruta:
-                titulo += f" · {ruta}"
         tipo_libre = _texto_limpio(tarjeta.get("categoria"))
-        if tipo in ("unidad", "nodo") and tipo_libre:
-            titulo += f" · {tipo_libre}"
-        if ident in sin_ubicar:
-            titulo += "  ⚠ sin contenedor"
-        if tipo == "cita":
-            marcas = len(referencias_cita(tarjeta))
-            if marcas > 1:
-                # La cita se dibuja bajo el primer nodo y avisa cuántos más.
-                titulo += f"  +{marcas - 1}"
+        titulo = titulo_tarjeta_plantilla(
+            orden, tarjeta, ident, sin_ubicar, etiquetas_id, revisor=revisor
+        )
         etiqueta = tk.Label(
             cabecera,
             text=titulo,
@@ -6931,11 +7082,14 @@ class Verificador(tk.Tk):
         # de un solo destino para mover su rama.
         fila_pertenece = tk.Frame(frame, bg=BG_ROW)
         fila_pertenece.pack(fill="x", padx=8, pady=(0, 2))
+        boton_pertenece = None
+        selector_padre = None
+        variable_padre = None
         if tipo == "cita":
             resumen = resumen_etiquetas(
                 etiquetas_id or {}, referencias_cita(tarjeta)
             )
-            tk.Button(
+            boton_pertenece = tk.Button(
                 fila_pertenece,
                 text=f"Pertenece a: {resumen}",
                 relief="flat",
@@ -6948,7 +7102,8 @@ class Verificador(tk.Tk):
                 anchor="w",
                 font=("DejaVu Sans", 8),
                 command=lambda t=tarjeta: self._pl_elegir_pertenece(t),
-            ).pack(side="left", fill="x", expand=True)
+            )
+            boton_pertenece.pack(side="left", fill="x", expand=True)
         else:
             opciones = opciones_pertenece(self._pl_tarjetas, tarjeta, rutas)
             tk.Label(
@@ -7093,6 +7248,10 @@ class Verificador(tk.Tk):
             "editor": editor,
             "nota_editor": nota_editor,
             "nota_boton": boton_nota,
+            "titulo_label": etiqueta,
+            "boton_pertenece": boton_pertenece,
+            "selector_padre": selector_padre,
+            "variable_padre": variable_padre,
         }
 
     def _pl_reubicar(self) -> None:
