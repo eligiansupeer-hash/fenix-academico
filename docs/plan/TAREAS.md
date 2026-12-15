@@ -1,0 +1,53 @@
+# Tareas y triage F1
+
+## Fallos de aceptación (18 de 334 filas humanas)
+
+Comando de reproducción: `python tools/aceptacion.py --aceptacion --detalle`.
+
+### 04-comunicacion-comunitaria-facso (4 fallos) — BLOQUEADO POR VERDAD HUMANA
+
+- `punto 1.1`, `2.1`, `3.1`: `parser_corto`. La verdad firmada concatenaba dos
+  viñetas; la ola .10 corrigió el parser (P11) y dejó la propuesta de re-firma en
+  `~/Desktop/verificacion-04-comunicacion-comunitaria-facso.json.propuesta_ola10`.
+- `cita B5`: `difiere`; la propuesta separa BADENES de RICCAP (P6).
+- **Acción:** no editar la verdad ni bajar el umbral. Requiere re-firma humana de
+  4 filas; documentado en `docs/VERDADES_SUPERADAS.md`.
+
+### 01-teoria-intervencion-iii-unsj (10 fallos)
+
+- Falsos aún presentes: `unidad 3` (`difiere`), `punto 1.1`, `punto 4.1`.
+- Etiquetas/rótulos: `unidad 4` (la verdad incluye «UNIDAD TEMÁTICA IV:» y el
+  parser guarda el título sin el rótulo), `punto 2.1` (diferencia de mayúsculas
+  y artículo inicial: «Cuestión Social…» vs «La Cuestión Social…»).
+- Citas: `B10`, `B11` (orden/identidad distinta), `B39`, `B61`, `B70`
+  (colas de bibliografía cortadas por el parser).
+- **Acción:** separar casos de verdad obsoleta (posible `.pasada1` con estado
+  `falso` discutible) de bugs de cola de cita; no tocar verdad sin firma.
+
+### 08-economia-politica-2026-unsj (4 fallos)
+
+- `punto 4.b` `parser_corto`, `cita B17` cola cortada.
+- `punto 5.2` falso aún presente.
+- `punto 8.f` `difiere`: la verdad conserva la letra «F- » inicial; el parser la
+  normaliza.
+- **Acción:** evaluar si son verdades con formato de etiqueta o bugs reales;
+  cualquier cambio de parser debe probar regresión en las 101 filas que pasan.
+
+### Sin filas / documento faltante (deuda de datos, no bug)
+
+- `01-anatomia-y-fisiologia`, `06-anatomia-fisiologia.docx`,
+  `02-politica-social-2026`, `03-planificacion-economia-politica-2026`.
+- No cuentan como fallo de parser; requieren completar/ubicar la verdad humana.
+
+## Tareas de implementación
+
+- [x] F0: docs/plan, tag, manifiesto de partición, evaluador aditivo.
+- [ ] F1: ficha por bug, test mínimo sin datos personales, corrección conservadora.
+- [ ] F2: `linea_con_contenido` único, contabilidad por categoría, reporte CLI.
+- [ ] F3: fuente rectora única; `--fidelidad` sin reingesta; gate; backfill líneas;
+      hashes del parser.
+- [x] F4: verdad v2 con orden_corpus/anti_ejemplos/nota/anti.
+- [ ] F5: prellenar orden desde árbol, pegado múltiple, anti-ejemplo desde revisor.
+- [ ] F6: corpus de evidencia y expertos LODO/LOFO.
+- [ ] F7: medir calibración de señales/bosque sin escribir sin mejora LODO.
+- [ ] F8–F13: según roadmap consolidado.

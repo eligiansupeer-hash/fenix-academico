@@ -1,0 +1,1 @@
+{"id":"E-001","fecha":"2026-12-15","commit_base":"ecbd7a2","parser_version":"2026-12-14.13","tests":816,"ruff":"limpio","aceptacion":{"humanas":334,"ok":316,"fallan":18,"cobertura":0.48},"evaluar_parser":{"nodos_plantilla":284,"nodos_enteros":71,"nodos_exacto_normalizado":181,"citas_plantilla":516,"citas_enteras":416},"validar_todos":{"proyectos":10,"hallazgos":0}}

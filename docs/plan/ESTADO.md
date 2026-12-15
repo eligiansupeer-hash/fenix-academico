@@ -1,0 +1,44 @@
+# Estado del roadmap Fénix Académico
+
+Actualizado: 2026-12-15. Base: commit `ecbd7a2` (tag `baseline-2026-12-15`) + cambios de esta ola.
+Gobernanza única: esta carpeta `docs/plan/`. No se usa `.fenix_roadmap/`.
+
+## Línea base F0
+
+| Medición | Valor base |
+|---|---|
+| Tests | 816 verdes |
+| Ruff | limpio |
+| Parser | `2026-12-14.13` |
+| Aceptación humana (`tools/aceptacion.py --aceptacion`) | 316 ok / 18 fallan de 334 filas humanas; cobertura 334/702 (48 %); muestra insuficiente |
+| Evaluador de nodos (`tools/evaluar_parser.py`) | 71/284 exacto literal (25 %); 181/284 exacto normalizado por marcadores (63,7 %); citas 416/516 literales |
+| Validador (`tools/validar.py --todos`) | 10 proyectos auditados, 0 hallazgos |
+| Runtime | 33 proyectos, 10 verdades humanas, 0 `lineas.json`, 11 `fidelidad.json` |
+| Partición | 8 train / 2 holdout congelados en `MANIFIESTO_PARTICION.json` |
+
+La diferencia entre literal y normalizado es diagnóstica: la plantilla escribe
+«UNIDAD TEMÁTICA I: …», «1.1. …» y el parser a veces guarda el rótulo por
+separado o sin numeración. No se usa la métrica normalizada para ocultar
+pérdidas: la literal sigue siendo la oficial.
+
+## Fases
+
+| Fase | Estado | Notas |
+|---|---|---|
+| F0 Línea base y gobernanza | Hecha | Tag, docs/plan, manifiesto, evaluador aditivo con P/R/F1 y jerarquía |
+| F1 Aceptación y triage P0 | En curso | 18 fallos clasificados en TAREAS.md; 4+ bloqueados por verdad humana; correcciones de parser acotadas |
+| F2 Contabilidad textual | En curso | `cobertura.py` compartido, contabilidad sin umbral de 20, reporte de categorías |
+| F3 Fidelidad/fuente/líneas/versión | En curso | Fuente rectora única, gate de fidelidad, backfill de líneas, hashes del parser |
+| F4 Verdad v2 | Hecha | `orden_corpus` con `{texto, pertenencia, pagina, nota?, anti?}`; `anti_ejemplos` con `{tipo, texto, nota?}`; esquema 2 |
+| F5 UI plantilla | Parcial | Selector por estado, inserción incremental, casilla anti sincronizada, notas adjuntas; falta prellenado/pegado múltiple y anti desde revisor |
+| F6 Evidencia y expertos | Pendiente/en curso | CLI offline, corpus alineado, features, LODO/LOFO, sidecar; experimental sin tocar el parser |
+| F7 Calibración | Pendiente | No modificar pesos sin mejora LODO demostrada |
+| F8–F13 | Pendientes | Documentadas en el roadmap consolidado |
+
+## Reglas vigentes
+
+- Fallos = 0 en tests/ruff; no se ocultan fallos de aceptación ni se edita la verdad humana.
+- No hardcodear cátedras ni nombres de archivo para elegir fuente o resolver estructura.
+- Las plantillas humanas, borradores y `raw/` no se reescriben desde herramientas de medición.
+- Todo campo nuevo es aditivo; `parsed.json` y verdad v2 mantienen compatibilidad.
+- Los expertos y la fusión conexionista quedan detrás de sidecar/flag hasta validación ciega F12.

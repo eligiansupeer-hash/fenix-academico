@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sys
+import time
 import unicodedata
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -25,6 +26,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "engine"))
 
 from fenix_engine.verdad import cargar  # noqa: E402
+from fenix_engine.verdad import normalizar as normalizar_verdad  # noqa: E402
 
 TIPOS_NODO = ("parte", "unidad", "punto", "subpunto", "nodo", "contenido")
 _VINETA = re.compile(r"^[\s\-–—•●○◦*▪▫·\u200b\ufeff]+")
@@ -38,6 +40,24 @@ def norm(texto: object) -> str:
     limpio = _VINETA.sub("", limpio.lower())
     limpio = re.sub(r"[^a-z0-9]+", " ", limpio)
     return " ".join(limpio.split())
+
+
+_ROTULO_NODO = re.compile(
+    r"^(?:parte|unidad(?:\s+tematic[ao])?|modulo|bolilla|eje(?:\s+tematic[ao])?"
+    r"|bloque(?:\s+tematico)?|capitulo|guia)\s+(?:[ivxlcdm]+|\d+)\s*:?\s*"
+)
+
+
+def normalizar_marcadores(texto: object) -> str:
+    """Normaliza como la plantilla y quita rótulos de nivel al inicio.
+
+    Es una métrica **diagnóstica**: compara títulos que significan lo mismo
+    aunque una fuente diga «UNIDAD TEMÁTICA I: …» y la otra «…» o cambien la
+    puntuación de la numeración. No reemplaza la coincidencia literal.
+    """
+    limpio = normalizar_verdad(str(texto or ""))
+    limpio = re.sub(r"\s+", " ", limpio).strip()
+    return _ROTULO_NODO.sub("", limpio).strip()
 
 
 def similitud(a: str, b: str) -> float:
@@ -103,20 +123,37 @@ def citas_plantilla(verdad: dict) -> list[dict]:
 def nodos_plantilla(verdad: dict) -> list[dict]:
     salida: list[dict] = []
 
-    def recorrer(nodos: list, ruta: str = "") -> None:
+    def recorrer_raiz(nodos: list, ruta: str = "") -> None:
         for indice, nodo in enumerate(nodos or [], 1):
             propia = f"{ruta}/{nodo.get('tipo') or '?'}{indice}"
+            titulo = nodo.get("titulo") or ""
             salida.append(
                 {
                     "tipo": _tipo_efectivo(nodo.get("tipo")),
-                    "titulo": nodo.get("titulo") or "",
+                    "titulo": titulo,
                     "ruta": propia,
                     "id": nodo.get("id"),
+                    "padre_titulo": "",
+                    "padre_tipo": "",
                 }
             )
-            recorrer(nodo.get("hijos") or [], propia)
-
-    recorrer(verdad.get("nodos") or [])
+            def hijos(lista: list, ruta_padre: str, titulo_padre: str, tipo_padre: str) -> None:
+                for j, h in enumerate(lista or [], 1):
+                    ruta_h = f"{ruta_padre}/{h.get('tipo') or '?'}{j}"
+                    t_h = h.get("titulo") or ""
+                    salida.append(
+                        {
+                            "tipo": _tipo_efectivo(h.get("tipo")),
+                            "titulo": t_h,
+                            "ruta": ruta_h,
+                            "id": h.get("id"),
+                            "padre_titulo": titulo_padre,
+                            "padre_tipo": tipo_padre,
+                        }
+                    )
+                    hijos(h.get("hijos") or [], ruta_h, t_h, _tipo_efectivo(h.get("tipo")))
+            hijos(nodo.get("hijos") or [], propia, titulo, _tipo_efectivo(nodo.get("tipo")))
+    recorrer_raiz(verdad.get("nodos") or [])
     return salida
 
 
@@ -128,19 +165,25 @@ def nodos_parser(parsed: dict) -> list[dict]:
             tipo = "unidad"
         etiqueta = unidad.get("etiqueta") or ""
         titulo = unidad.get("titulo") or ""
+        titulo_unidad = f"{etiqueta} {titulo}".strip()
         salida.append(
             {
                 "tipo": _tipo_efectivo(tipo),
-                "titulo": f"{etiqueta} {titulo}".strip(),
+                "titulo": titulo_unidad,
                 "ruta": str(unidad.get("numero") or ""),
+                "padre_titulo": "",
+                "padre_tipo": "",
             }
         )
         for punto in unidad.get("puntos") or []:
+            ptitulo = punto.get("titulo") or ""
             salida.append(
                 {
                     "tipo": "punto",
-                    "titulo": punto.get("titulo") or "",
+                    "titulo": ptitulo,
                     "ruta": str(punto.get("codigo") or ""),
+                    "padre_titulo": titulo_unidad,
+                    "padre_tipo": _tipo_efectivo(tipo),
                 }
             )
             for sub in punto.get("subpuntos") or []:
@@ -149,6 +192,8 @@ def nodos_parser(parsed: dict) -> list[dict]:
                         "tipo": "subpunto",
                         "titulo": sub.get("titulo") or "",
                         "ruta": str(sub.get("codigo") or ""),
+                        "padre_titulo": ptitulo,
+                        "padre_tipo": "punto",
                     }
                 )
     return salida
@@ -173,8 +218,10 @@ def emparejar(
     obtenidos: list[dict],
     campo: str = "texto",
     por_tipo: bool = False,
+    normalizador=None,
 ) -> dict:
     """Empareja por texto normalizado y mide coincidencia entera/parcial."""
+    normalizar = normalizador or norm
     libres = list(range(len(obtenidos)))
     exactos: list[tuple[int, int]] = []
     parciales: list[tuple[int, int]] = []
@@ -183,12 +230,13 @@ def emparejar(
         return not por_tipo or esperados[indice].get("tipo") == obtenidos[j].get("tipo")
 
     for indice, esperado in enumerate(esperados):
-        clave = norm(esperado[campo])
+        clave = normalizar(esperado[campo])
         candidato = next(
             (
                 j
                 for j in libres
-                if compatible(indice, j) and norm(obtenidos[j][campo]) == clave
+                if compatible(indice, j)
+                and normalizar(obtenidos[j][campo]) == clave
             ),
             None,
         )
@@ -196,7 +244,7 @@ def emparejar(
             for j in libres:
                 if not compatible(indice, j):
                     continue
-                otro = norm(obtenidos[j][campo])
+                otro = normalizar(obtenidos[j][campo])
                 if _contencion(clave, otro) or similitud(clave, otro) >= 0.93:
                     candidato = j
                     parciales.append((indice, j))
@@ -217,6 +265,59 @@ def emparejar(
         "esperados": esperados,
         "obtenidos": obtenidos,
     }
+
+
+def _metricas_emparejamiento(resultado: dict, por_tipo: bool = False) -> dict:
+    """Precisión, recall y F1 sobre lo emparejado (exacto o parcial)."""
+    total_esp = len(resultado["esperados"])
+    total_obs = len(resultado["obtenidos"])
+    tp = len(resultado["exactos"]) + len(resultado["parciales"])
+    precision = tp / total_obs if total_obs else 0.0
+    recall = tp / total_esp if total_esp else 0.0
+    f1 = (
+        2 * precision * recall / (precision + recall)
+        if precision + recall
+        else 0.0
+    )
+    exactos = len(resultado["exactos"])
+    precision_exacta = exactos / total_obs if total_obs else 0.0
+    recall_exacta = exactos / total_esp if total_esp else 0.0
+    f1_exacta = (
+        2 * precision_exacta * recall_exacta / (precision_exacta + recall_exacta)
+        if precision_exacta + recall_exacta
+        else 0.0
+    )
+    return {
+        "plantilla": total_esp,
+        "parser": total_obs,
+        "coinciden": tp,
+        "exactos": exactos,
+        "parciales": len(resultado["parciales"]),
+        "precision": round(precision, 4),
+        "recall": round(recall, 4),
+        "f1": round(f1, 4),
+        "precision_exacta": round(precision_exacta, 4),
+        "recall_exacta": round(recall_exacta, 4),
+        "f1_exacta": round(f1_exacta, 4),
+    }
+
+
+def _jerarquia(esperados: list[dict], obtenidos: list[dict], parejas, norm_fn) -> dict:
+    """Acierto de padre (mismo título normalizado) en los nodos emparejados."""
+    total = 0
+    coincide = 0
+    distinta = 0
+    for i, j in parejas:
+        esp_padre = str(esperados[i].get("padre_titulo") or "")
+        obs_padre = str(obtenidos[j].get("padre_titulo") or "")
+        if not esp_padre and not obs_padre:
+            continue
+        total += 1
+        if norm_fn(esp_padre) == norm_fn(obs_padre):
+            coincide += 1
+        else:
+            distinta += 1
+    return {"comparables": total, "coincide": coincide, "distinta": distinta}
 
 
 def sospechosos(parsed: dict) -> list[dict]:
@@ -308,23 +409,32 @@ def evaluar(home: Path, incluir_sospechosos: bool = False) -> dict:
         if not parsed_ruta.is_file():
             filas.append({"proyecto": proyecto, "error": "sin work/parsed.json"})
             continue
+        inicio = time.perf_counter()
         parsed = json.loads(parsed_ruta.read_text(encoding="utf-8"))
-        citas = emparejar(citas_plantilla(verdad), citas_parser(parsed))
+        plantilla_nodos = nodos_plantilla(verdad)
+        parser_nodos = nodos_parser(parsed)
+        plantilla_citas = citas_plantilla(verdad)
+        parser_citas = citas_parser(parsed)
+        citas = emparejar(plantilla_citas, parser_citas)
+        citas_norm = emparejar(plantilla_citas, parser_citas, normalizador=normalizar_marcadores)
         nodos = emparejar(
-            nodos_plantilla(verdad),
-            nodos_parser(parsed),
+            plantilla_nodos,
+            parser_nodos,
             campo="titulo",
             por_tipo=True,
         )
-        fila = {
-            "proyecto": proyecto,
-            "parser_version": parsed.get("parser_version"),
-            "calidad": (parsed.get("calidad") or {}).get("nivel"),
-            "citas": {
-                "plantilla": len(citas["esperados"]),
-                "parser": len(citas["obtenidos"]),
+        nodos_norm = emparejar(
+            plantilla_nodos,
+            parser_nodos,
+            campo="titulo",
+            por_tipo=True,
+            normalizador=normalizar_marcadores,
+        )
+        ficha_citas = _metricas_emparejamiento(citas)
+        ficha_citas.update(
+            {
                 "enteras": len(citas["exactos"]),
-                "parciales": len(citas["parciales"]),
+                "exacto_normalizado": len(citas_norm["exactos"]),
                 "faltan": len(citas["faltan"]),
                 "sobran": len(citas["sobran"]),
                 "ejemplos_faltan": [x["texto"][:180] for x in citas["faltan"][:8]],
@@ -336,35 +446,102 @@ def evaluar(home: Path, incluir_sospechosos: bool = False) -> dict:
                     for i, j in citas["parciales"][:8]
                 ],
                 "ejemplos_sobran": [x["texto"][:180] for x in citas["sobran"][:5]],
-            },
-            "nodos": {
-                "plantilla": len(nodos["esperados"]),
-                "parser": len(nodos["obtenidos"]),
+            }
+        )
+        # Se conservan los campos históricos y se agregan los nuevos.
+        ficha_citas.setdefault("plantilla", len(plantilla_citas))
+        ficha_nodos = _metricas_emparejamiento(nodos)
+        ficha_nodos.update(
+            {
+                "plantilla": len(plantilla_nodos),
+                "parser": len(parser_nodos),
                 "enteros": len(nodos["exactos"]),
-                "parciales": len(nodos["parciales"]),
+                "exacto_normalizado": len(nodos_norm["exactos"]),
                 "faltan": len(nodos["faltan"]),
                 "sobran": len(nodos["sobran"]),
                 "por_tipo": {},
-            },
+                "jerarquia": _jerarquia(
+                    plantilla_nodos,
+                    parser_nodos,
+                    nodos["exactos"] + nodos["parciales"],
+                    normalizar_marcadores,
+                ),
+            }
+        )
+        fila = {
+            "proyecto": proyecto,
+            "parser_version": parsed.get("parser_version"),
+            "calidad": (parsed.get("calidad") or {}).get("nivel"),
+            "tiempo_ms": round((time.perf_counter() - inicio) * 1000, 2),
+            "citas": ficha_citas,
+            "nodos": ficha_nodos,
             "sospechosos": sospechosos(parsed) if incluir_sospechosos else [],
         }
         for tipo in TIPOS_NODO:
-            esp = [x for x in nodos["esperados"] if x["tipo"] == tipo]
+            esp = [x for x in plantilla_nodos if x["tipo"] == tipo]
             if not esp:
                 continue
-            obs = [x for x in nodos["obtenidos"] if x["tipo"] == tipo]
+            obs = [x for x in parser_nodos if x["tipo"] == tipo]
             parejas = [
                 (i, j)
                 for i, j in nodos["exactos"] + nodos["parciales"]
-                if nodos["esperados"][i]["tipo"] == tipo
+                if plantilla_nodos[i]["tipo"] == tipo
             ]
+            parejas_norm = [
+                (i, j)
+                for i, j in nodos_norm["exactos"] + nodos_norm["parciales"]
+                if plantilla_nodos[i]["tipo"] == tipo
+            ]
+            precision = len(parejas) / len(obs) if obs else 0.0
+            recall = len(parejas) / len(esp) if esp else 0.0
+            f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+            precision_n = len(parejas_norm) / len(obs) if obs else 0.0
+            recall_n = len(parejas_norm) / len(esp) if esp else 0.0
+            f1_n = (
+                2 * precision_n * recall_n / (precision_n + recall_n)
+                if precision_n + recall_n
+                else 0.0
+            )
             fila["nodos"]["por_tipo"][tipo] = {
                 "plantilla": len(esp),
                 "parser": len(obs),
                 "coinciden": len(parejas),
+                "coinciden_normalizado": len(parejas_norm),
+                "precision": round(precision, 4),
+                "recall": round(recall, 4),
+                "f1": round(f1, 4),
+                "precision_normalizado": round(precision_n, 4),
+                "recall_normalizado": round(recall_n, 4),
+                "f1_normalizado": round(f1_n, 4),
             }
         filas.append(fila)
-    return {"filas": filas}
+    validas = [fila for fila in filas if "error" not in fila]
+    totales = {
+        "proyectos": len(validas),
+        "errores": len(filas) - len(validas),
+        "nodos_plantilla": sum(f["nodos"]["plantilla"] for f in validas),
+        "nodos_enteros": sum(f["nodos"]["enteros"] for f in validas),
+        "nodos_exacto_normalizado": sum(
+            f["nodos"]["exacto_normalizado"] for f in validas
+        ),
+        "nodos_coinciden": sum(
+            f["nodos"]["exactos"] + f["nodos"]["parciales"] for f in validas
+        ),
+        "citas_plantilla": sum(f["citas"]["plantilla"] for f in validas),
+        "citas_enteras": sum(f["citas"]["enteras"] for f in validas),
+        "citas_exacto_normalizado": sum(
+            f["citas"]["exacto_normalizado"] for f in validas
+        ),
+        "tiempo_ms": round(sum(f["tiempo_ms"] for f in validas), 2),
+    }
+    if totales["nodos_plantilla"]:
+        totales["cobertura"] = round(
+            totales["nodos_enteros"] / totales["nodos_plantilla"], 4
+        )
+        totales["cobertura_normalizada"] = round(
+            totales["nodos_exacto_normalizado"] / totales["nodos_plantilla"], 4
+        )
+    return {"filas": filas, "totales": totales}
 
 
 def imprimir(datos: dict) -> None:
@@ -393,8 +570,22 @@ def imprimir(datos: dict) -> None:
             print("   parciales:", c["ejemplos_parciales"][:1])
         if c["ejemplos_sobran"]:
             print("   sobran:", c["ejemplos_sobran"][:2])
+        print(
+            f"  normalizado: nodos {n.get('exacto_normalizado', 0)}/{n['plantilla']} · "
+            f"citas {c.get('exacto_normalizado', 0)}/{c['plantilla']} · "
+            f"jerarquía {n['jerarquia']['coincide']}/{n['jerarquia']['comparables']}"
+        )
         if fila["sospechosos"]:
             print(f"   sospechosos: {len(fila['sospechosos'])}")
+    totales = datos.get("totales") or {}
+    if totales:
+        print(
+            f"\nTOTAL proyectos {totales['proyectos']} · nodos literales "
+            f"{totales['nodos_enteros']}/{totales['nodos_plantilla']} · "
+            f"normalizados {totales['nodos_exacto_normalizado']}/"
+            f"{totales['nodos_plantilla']} · citas "
+            f"{totales['citas_enteras']}/{totales['citas_plantilla']}"
+        )
 
 
 def main(argv: list[str] | None = None) -> int:

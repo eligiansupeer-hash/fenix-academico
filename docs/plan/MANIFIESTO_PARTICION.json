@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "fecha": "2026-12-15",
+  "base_commit": "ecbd7a2e354e7ee150ec8b0093603f52f9b0f128",
+  "regla": "split por documento y familia; holdout congelado hasta F12; nunca se usa para entrenar ni ajustar",
+  "unidad_particion": "documento",
+  "holdout": [
+    "02-humanidades-una-sistema-educativo-2016",
+    "03-sociales-uba-luhmann-sociologia-2017"
+  ],
+  "train": [
+    "01-filosofia-social-2026-programa",
+    "01-humanidades-unlp-introduccion-filosofia-2023",
+    "02-programa-de-estudia-2026rsa",
+    "03-programa-de-estudio-y-de-examen-2026",
+    "04-programa-de-la-asignatura-2026",
+    "05-economicas-uncuyo-contabilidad-avanzada-2020",
+    "07-exactas-unc-fisica-general-2026",
+    "09-ingenieria-utn-simulacion-2023"
+  ],
+  "documentos": [
+    {
+      "proyecto": "01-filosofia-social-2026-programa",
+      "documento": "01-filosofia-social-2026-programa.pdf",
+      "familia": "universidad nacional de san juan|pdf",
+      "formato": "pdf",
+      "sha256_verdad": "d7d88f51f55a16cbe87bd877ab221b99d14d6622945b3c4dc42a0bceb88f1281",
+      "split": "train"
+    },
+    {
+      "proyecto": "01-humanidades-unlp-introduccion-filosofia-2023",
+      "documento": "01-humanidades-unlp-introduccion-filosofia-2023.pdf",
+      "familia": "universidad nacional de la plata|pdf",
+      "formato": "pdf",
+      "sha256_verdad": "4391d2035c436835ec06d671dcd28e62d62455e5e6dbf3fc630550fe6ac9347c",
+      "split": "train"
+    },
+    {
+      "proyecto": "02-humanidades-una-sistema-educativo-2016",
+      "documento": "02-humanidades-una-sistema-educativo-2016.docx",
+      "familia": "universidad nacional de las artes|docx",
+      "formato": "docx",
+      "sha256_verdad": "715facea3fe1905e810db2fd23a03be9bbe6d4a14b456bdabcd23ee8f6a5351d",
+      "split": "holdout"
+    },
+    {
+      "proyecto": "02-programa-de-estudia-2026rsa",
+      "documento": "02-programa-de-estudia-2026rsa.pdf",
+      "familia": "universidad nacional de san juan|pdf",
+      "formato": "pdf",
+      "sha256_verdad": "d4134c63538161af8760196adbbb8500c679b591f459b901dfcc00d9cd48fa98",
+      "split": "train"
+    },
+    {
+      "proyecto": "03-programa-de-estudio-y-de-examen-2026",
+      "documento": "03-programa-de-estudio-y-de-examen-2026.pdf",
+      "familia": "universidad nacional de san juan|pdf",
+      "formato": "pdf",
+      "sha256_verdad": "c260c17fd5794a10d4fc553f9018a0e3eb7ea7fbeb7d517b7830d6777b6ee71e",
+      "split": "train"
+    },
+    {
+      "proyecto": "03-sociales-uba-luhmann-sociologia-2017",
+      "documento": "03-sociales-uba-luhmann-sociologia-2017.pdf",
+      "familia": "nose|pdf",
+      "formato": "pdf",
+      "sha256_verdad": "b3072a012fa12c47c36d9782cf8edbba60f218f3d13e44579485f4105668b8ce",
+      "split": "holdout"
+    },
+    {
+      "proyecto": "04-programa-de-la-asignatura-2026",
+      "documento": "04-programa-de-la-asignatura-2026.pdf",
+      "familia": "universidad nacional de san juan|pdf",
+      "formato": "pdf",
+      "sha256_verdad": "e142e157034ff47d4471dd762d36ffff9aa14d766f567257101888a260fd889b",
+      "split": "train"
+    },
+    {
+      "proyecto": "05-economicas-uncuyo-contabilidad-avanzada-2020",
+      "documento": "05-economicas-uncuyo-contabilidad-avanzada-2020.pdf",
+      "familia": "universidad nacional de cuyo|pdf",
+      "formato": "pdf",
+      "sha256_verdad": "b56f79890ca3451770eba42ea3e34e053a9fee513c38e900abf182663da8c399",
+      "split": "train"
+    },
+    {
+      "proyecto": "07-exactas-unc-fisica-general-2026",
+      "documento": "07-exactas-unc-fisica-general-2026.pdf",
+      "familia": "universidad nacional de cordoba|pdf",
+      "formato": "pdf",
+      "sha256_verdad": "10e850b0bbe2a2ad44e4cbbd891457f1be424fe41e009c1d7e601adeb3cc155e",
+      "split": "train"
+    },
+    {
+      "proyecto": "09-ingenieria-utn-simulacion-2023",
+      "documento": "09-ingenieria-utn-simulacion-2023.pdf",
+      "familia": "universidad tecnologica nacional|pdf",
+      "formato": "pdf",
+      "sha256_verdad": "59b060c39c9e61ea27ea3d0494a9819c7790e19b1202a6a376c620c4ca86d555",
+      "split": "train"
+    }
+  ],
+  "gold_linea_separado": "~/Desktop/verificacion-*.json es gold de línea para F7; no se mezcla con verdad estructural"
+}

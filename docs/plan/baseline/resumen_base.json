@@ -1,0 +1,116 @@
+{
+  "fecha": "2026-12-15",
+  "commit_base": "ecbd7a2e354e7ee150ec8b0093603f52f9b0f128",
+  "parser_version": "2026-12-14.13",
+  "tests": "816 passed",
+  "ruff": "limpio",
+  "aceptacion": {
+    "filas_verdad_humana": 334,
+    "ok": 316,
+    "fallan": 18,
+    "cobertura": "334/702 (48%)",
+    "aviso": "muestra insuficiente"
+  },
+  "evaluar_parser": {
+    "proyectos": 10,
+    "errores": 0,
+    "nodos_plantilla": 284,
+    "nodos_enteros": 71,
+    "nodos_exacto_normalizado": 181,
+    "nodos_coinciden": 224,
+    "citas_plantilla": 516,
+    "citas_enteras": 416,
+    "citas_exacto_normalizado": 360,
+    "tiempo_ms": 7069.2,
+    "cobertura": 0.25,
+    "cobertura_normalizada": 0.6373
+  },
+  "validar_todos": {
+    "proyectos": 10,
+    "hallazgos": 0
+  },
+  "runtime": {
+    "proyectos": 33,
+    "verdades_humanas": 10,
+    "lineas_json": 0,
+    "fidelidad_json": 11,
+    "versiones_parser": {
+      "2026-12-14.13": 17,
+      "2026-12-14.12": 9,
+      "2026-12-13.10": 5,
+      "2026-12-13.11": 2
+    }
+  },
+  "proyectos": {
+    "01-filosofia-social-2026-programa": {
+      "nodos_enteros": 18,
+      "nodos_normalizados": 12,
+      "nodos_plantilla": 22,
+      "citas_enteras": 46,
+      "citas_plantilla": 47
+    },
+    "01-humanidades-unlp-introduccion-filosofia-2023": {
+      "nodos_enteros": 0,
+      "nodos_normalizados": 0,
+      "nodos_plantilla": 9,
+      "citas_enteras": 48,
+      "citas_plantilla": 73
+    },
+    "02-humanidades-una-sistema-educativo-2016": {
+      "nodos_enteros": 10,
+      "nodos_normalizados": 0,
+      "nodos_plantilla": 17,
+      "citas_enteras": 47,
+      "citas_plantilla": 61
+    },
+    "02-programa-de-estudia-2026rsa": {
+      "nodos_enteros": 8,
+      "nodos_normalizados": 8,
+      "nodos_plantilla": 18,
+      "citas_enteras": 50,
+      "citas_plantilla": 57
+    },
+    "03-programa-de-estudio-y-de-examen-2026": {
+      "nodos_enteros": 10,
+      "nodos_normalizados": 9,
+      "nodos_plantilla": 17,
+      "citas_enteras": 45,
+      "citas_plantilla": 49
+    },
+    "03-sociales-uba-luhmann-sociologia-2017": {
+      "nodos_enteros": 0,
+      "nodos_normalizados": 12,
+      "nodos_plantilla": 13,
+      "citas_enteras": 88,
+      "citas_plantilla": 134
+    },
+    "04-programa-de-la-asignatura-2026": {
+      "nodos_enteros": 6,
+      "nodos_normalizados": 92,
+      "nodos_plantilla": 92,
+      "citas_enteras": 56,
+      "citas_plantilla": 58
+    },
+    "05-economicas-uncuyo-contabilidad-avanzada-2020": {
+      "nodos_enteros": 14,
+      "nodos_normalizados": 48,
+      "nodos_plantilla": 68,
+      "citas_enteras": 22,
+      "citas_plantilla": 22
+    },
+    "07-exactas-unc-fisica-general-2026": {
+      "nodos_enteros": 0,
+      "nodos_normalizados": 0,
+      "nodos_plantilla": 18,
+      "citas_enteras": 5,
+      "citas_plantilla": 6
+    },
+    "09-ingenieria-utn-simulacion-2023": {
+      "nodos_enteros": 5,
+      "nodos_normalizados": 0,
+      "nodos_plantilla": 10,
+      "citas_enteras": 9,
+      "citas_plantilla": 9
+    }
+  }
+}
