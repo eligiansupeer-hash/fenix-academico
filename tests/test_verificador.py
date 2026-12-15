@@ -3263,3 +3263,73 @@ def test_validar_rechaza_corpus_o_anti_mal_tipados(tmp_path, monkeypatch):
     assert any("orden_corpus[3].anti" in e for e in errores)
     assert any("anti_ejemplos[0].texto" in e for e in errores)
     assert any("anti_ejemplos[0].nota" in e for e in errores)
+
+
+def test_enfoque_formato_tapa_tarjetas_y_restaura_layout():
+    class WidgetFalso:
+        def __init__(self):
+            self.llamadas = []
+
+        def pack(self, **opciones):
+            self.llamadas.append(("pack", opciones))
+
+        def pack_forget(self):
+            self.llamadas.append(("forget", {}))
+
+    app = Verificador.__new__(Verificador)
+    widgets = {}
+    for nombre in (
+        "_pl_cabecera_meta",
+        "_pl_marco_metadatos",
+        "_pl_cabecera_observaciones",
+        "_pl_marco_observaciones",
+        "_pl_barra_revisor",
+        "_pl_cabecera_tarjetas",
+        "_pl_caja_tarjetas",
+        "_pl_aviso",
+        "_pl_cabecera_orden_corpus",
+        "_pl_cabecera_anti",
+        "_pl_marco_orden_corpus",
+        "_pl_marco_anti",
+    ):
+        widget = WidgetFalso()
+        widgets[nombre] = widget
+        setattr(app, nombre, widget)
+    app._pl_enfoque_activo = False
+    app._pl_geometria_antes_enfoque = ""
+    app._pl_orden_corpus_abierto = True
+    app._pl_anti_abierto = False
+    app._pl_metadatos_abierto = False
+    app._pl_observaciones_abierto = False
+    geometrias = []
+    app.geometry = lambda valor: geometrias.append(valor)
+
+    app._pl_actualizar_enfoque_corpus()
+    assert app._pl_enfoque_activo is True
+    assert geometrias == [], "no debe cambiar el tamaño de la ventana"
+    assert ("forget", {}) in widgets["_pl_caja_tarjetas"].llamadas
+    assert any(
+        llamada[0] == "pack" and llamada[1].get("expand") is True
+        for llamada in widgets["_pl_marco_orden_corpus"].llamadas
+    )
+
+    # Cambiar a Anti mantiene el enfoque sin volver a tocar la ventana.
+    app._pl_orden_corpus_abierto = False
+    app._pl_anti_abierto = True
+    app._pl_actualizar_enfoque_corpus()
+    assert app._pl_enfoque_activo is True
+    assert geometrias == []
+    assert any(
+        llamada[0] == "pack" and llamada[1].get("expand") is True
+        for llamada in widgets["_pl_marco_anti"].llamadas
+    )
+
+    # Cerrar restaura tarjetas y el layout del panel.
+    app._pl_anti_abierto = False
+    app._pl_actualizar_enfoque_corpus()
+    assert app._pl_enfoque_activo is False
+    assert geometrias == []
+    assert any(
+        llamada[0] == "pack" and llamada[1].get("expand") is True
+        for llamada in widgets["_pl_caja_tarjetas"].llamadas
+    )

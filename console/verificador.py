@@ -4411,6 +4411,11 @@ class Verificador(tk.Tk):
         )
         self._pl_orden_corpus_abierto = False
         self._pl_anti_abierto = False
+        # Modo enfoque: al abrir Formato/Anti se tapan las tarjetas y el panel
+        # usa toda la ventana; al cerrar se restaura el layout y la geometría.
+        self._pl_enfoque_activo = False
+        self._pl_geometria_antes_enfoque = ""
+        self._pl_caja_tarjetas: ttk.Frame | None = None
         self._pl_marco_orden_corpus: tk.Frame | None = None
         self._pl_marco_anti: tk.Frame | None = None
         self._pl_orden_corpus_interior: tk.Frame | None = None
@@ -5151,8 +5156,11 @@ class Verificador(tk.Tk):
             return
         self.modo_actual = nombre
         self.var_modo.set("")
-        if nombre != "Plantilla" and self.__dict__.get("_pl_revisor_activo"):
-            self._pl_desactivar_revisor()
+        if nombre != "Plantilla":
+            if self.__dict__.get("_pl_enfoque_activo"):
+                self._pl_salir_enfoque_corpus()
+            if self.__dict__.get("_pl_revisor_activo"):
+                self._pl_desactivar_revisor()
         for modo, boton in self._botones_modo.items():
             activo = modo == nombre
             boton.configure(
@@ -5440,6 +5448,7 @@ class Verificador(tk.Tk):
 
         caja = ttk.Frame(columna)
         caja.pack(fill="both", expand=True)
+        self._pl_caja_tarjetas = caja
         self._pl_canvas = tk.Canvas(caja, bg=BG, highlightthickness=0)
         self._pl_alto_total = 0
         self._pl_orden: list[int] = []
@@ -5570,15 +5579,27 @@ class Verificador(tk.Tk):
             width=8,
             command=self._pl_orden_corpus_agregar,
         ).pack(side="left")
+        tk.Button(
+            barra,
+            text="← Volver",
+            relief="flat",
+            bd=0,
+            bg=BG_HUE,
+            fg=FG,
+            activebackground=ACCENT,
+            activeforeground="#ffffff",
+            cursor="hand2",
+            command=self._pl_alternar_orden_corpus,
+        ).pack(side="right", padx=(4, 0))
         tk.Label(
             barra,
-            text="título/subtítulo · pertenencia · pág. — en orden del documento",
+            text="título · pertenencia · pág. — orden del documento",
             bg=BG,
             fg=MUTED,
             font=("DejaVu Sans", 7),
         ).pack(side="left", padx=(6, 0))
         caja = tk.Frame(marco, bg=BG)
-        caja.pack(fill="x")
+        caja.pack(fill="both", expand=True)
         canvas = tk.Canvas(
             caja, bg=BG, height=124, highlightthickness=0
         )
@@ -5638,15 +5659,27 @@ class Verificador(tk.Tk):
             width=8,
             command=self._pl_anti_agregar,
         ).pack(side="left")
+        tk.Button(
+            barra,
+            text="← Volver",
+            relief="flat",
+            bd=0,
+            bg=BG_HUE,
+            fg=FG,
+            activebackground=ACCENT,
+            activeforeground="#ffffff",
+            cursor="hand2",
+            command=self._pl_alternar_anti,
+        ).pack(side="right", padx=(4, 0))
         tk.Label(
             barra,
-            text="ejemplo negativo: texto que NO es del tipo indicado",
+            text="texto que NO es del tipo indicado",
             bg=BG,
             fg=MUTED,
             font=("DejaVu Sans", 7),
         ).pack(side="left", padx=(6, 0))
         caja = tk.Frame(marco, bg=BG)
-        caja.pack(fill="x")
+        caja.pack(fill="both", expand=True)
         canvas = tk.Canvas(
             caja, bg=BG, height=144, highlightthickness=0
         )
@@ -5678,22 +5711,174 @@ class Verificador(tk.Tk):
         self._pl_anti_ventana = ventana
         self._pl_anti_entradas = []
 
+    def _pl_ocultar_para_enfoque(self) -> None:
+        """Tapa las tarjetas y todo lo que no hace falta al editar corpus."""
+        for atributo in (
+            "_pl_cabecera_meta",
+            "_pl_marco_metadatos",
+            "_pl_cabecera_observaciones",
+            "_pl_marco_observaciones",
+            "_pl_barra_revisor",
+            "_pl_cabecera_tarjetas",
+            "_pl_caja_tarjetas",
+            "_pl_aviso",
+        ):
+            widget = self.__dict__.get(atributo)
+            if widget is None:
+                continue
+            try:
+                widget.pack_forget()
+            except tk.TclError:
+                pass
+
+    def _pl_restaurar_layout_plantilla(self) -> None:
+        """Vuelve a mostrar tarjetas y controles en su orden habitual."""
+        meta_hdr = self.__dict__.get("_pl_cabecera_meta")
+        obs_hdr = self.__dict__.get("_pl_cabecera_observaciones")
+        orden_hdr = self.__dict__.get("_pl_cabecera_orden_corpus")
+        barra_revisor = self.__dict__.get("_pl_barra_revisor")
+        cabecera_tarjetas = self.__dict__.get("_pl_cabecera_tarjetas")
+        caja = self.__dict__.get("_pl_caja_tarjetas")
+        aviso = self.__dict__.get("_pl_aviso")
+        for widget in (meta_hdr, obs_hdr):
+            if widget is None:
+                continue
+            try:
+                if orden_hdr is not None:
+                    widget.pack(fill="x", before=orden_hdr)
+                else:
+                    widget.pack(fill="x")
+            except tk.TclError:
+                pass
+        if cabecera_tarjetas is not None:
+            try:
+                cabecera_tarjetas.pack(side="top", fill="x", pady=(4, 2))
+            except tk.TclError:
+                pass
+        if barra_revisor is not None and cabecera_tarjetas is not None:
+            try:
+                barra_revisor.pack(
+                    side="top", fill="x", pady=(2, 0), before=cabecera_tarjetas
+                )
+            except tk.TclError:
+                pass
+        if self.__dict__.get("_pl_metadatos_abierto"):
+            marco_meta = self.__dict__.get("_pl_marco_metadatos")
+            if marco_meta is not None and cabecera_tarjetas is not None:
+                try:
+                    marco_meta.pack(
+                        side="top",
+                        fill="x",
+                        pady=(2, 4),
+                        before=cabecera_tarjetas,
+                    )
+                except tk.TclError:
+                    pass
+        if self.__dict__.get("_pl_observaciones_abierto"):
+            marco_obs = self.__dict__.get("_pl_marco_observaciones")
+            if marco_obs is not None and cabecera_tarjetas is not None:
+                try:
+                    marco_obs.pack(
+                        side="top",
+                        fill="x",
+                        pady=(2, 4),
+                        before=cabecera_tarjetas,
+                    )
+                except tk.TclError:
+                    pass
+        if caja is not None:
+            try:
+                caja.pack(side="top", fill="both", expand=True)
+            except tk.TclError:
+                pass
+        if aviso is not None:
+            try:
+                aviso.pack(side="bottom", fill="x", pady=(4, 0))
+            except tk.TclError:
+                pass
+
+    def _pl_actualizar_enfoque_corpus(self) -> None:
+        """Abre Formato/Anti a pantalla completa y tapa las tarjetas detrás."""
+        foco = bool(
+            self.__dict__.get("_pl_orden_corpus_abierto")
+            or self.__dict__.get("_pl_anti_abierto")
+        )
+        marcos = (
+            self.__dict__.get("_pl_marco_orden_corpus"),
+            self.__dict__.get("_pl_marco_anti"),
+        )
+        for marco in marcos:
+            if marco is not None:
+                try:
+                    marco.pack_forget()
+                except tk.TclError:
+                    pass
+        if not foco:
+            if self.__dict__.get("_pl_enfoque_activo"):
+                self._pl_restaurar_layout_plantilla()
+                self._pl_geometria_antes_enfoque = ""
+                self._pl_enfoque_activo = False
+            return
+        if not self.__dict__.get("_pl_enfoque_activo"):
+            # No se cambia el tamaño de la ventana: el panel de Plantilla ya
+            # tiene su espacio; el formulario ocupa todo ese panel tapando
+            # las tarjetas que quedan detrás.
+            self._pl_enfoque_activo = True
+            self._pl_ocultar_para_enfoque()
+        if self.__dict__.get("_pl_orden_corpus_abierto"):
+            marco = self.__dict__.get("_pl_marco_orden_corpus")
+            if marco is not None:
+                try:
+                    cabecera_anti = self.__dict__.get("_pl_cabecera_anti")
+                    if cabecera_anti is not None:
+                        marco.pack(
+                            side="top",
+                            fill="both",
+                            expand=True,
+                            pady=(2, 4),
+                            before=cabecera_anti,
+                        )
+                    else:
+                        marco.pack(side="top", fill="both", expand=True, pady=(2, 4))
+                except tk.TclError:
+                    pass
+        if self.__dict__.get("_pl_anti_abierto"):
+            marco = self.__dict__.get("_pl_marco_anti")
+            if marco is not None:
+                try:
+                    marco.pack(side="top", fill="both", expand=True, pady=(2, 4))
+                except tk.TclError:
+                    pass
+
+    def _pl_salir_enfoque_corpus(self) -> None:
+        """Al cambiar de modo, suelta el foco sin pelear con la geometría."""
+        if not self.__dict__.get("_pl_enfoque_activo"):
+            return
+        self._pl_orden_corpus_abierto = False
+        self._pl_anti_abierto = False
+        for atributo in ("_pl_marco_orden_corpus", "_pl_marco_anti"):
+            marco = self.__dict__.get(atributo)
+            if marco is not None:
+                try:
+                    marco.pack_forget()
+                except tk.TclError:
+                    pass
+        self._pl_restaurar_layout_plantilla()
+        self._pl_geometria_antes_enfoque = ""
+        self._pl_enfoque_activo = False
+        self._pl_actualizar_titulos_corpus()
+
     def _pl_alternar_orden_corpus(self) -> None:
         marco = self.__dict__.get("_pl_marco_orden_corpus")
         if marco is None:
             return
-        self._pl_orden_corpus_abierto = not self._pl_orden_corpus_abierto
-        if self._pl_orden_corpus_abierto:
+        abrir = not self.__dict__.get("_pl_orden_corpus_abierto", False)
+        self._pl_orden_corpus_abierto = abrir
+        if abrir:
+            self._pl_anti_abierto = False
             if not self._pl_orden_corpus_entradas:
                 self._pl_orden_corpus_agregar()
-            marco.pack(
-                side="top",
-                fill="x",
-                pady=(2, 4),
-                before=self._pl_cabecera_tarjetas,
-            )
-        else:
-            marco.pack_forget()
+        self._pl_actualizar_enfoque_corpus()
         self._pl_actualizar_titulos_corpus()
         self.after(30, self._pl_reubicar)
 
@@ -5701,18 +5886,13 @@ class Verificador(tk.Tk):
         marco = self.__dict__.get("_pl_marco_anti")
         if marco is None:
             return
-        self._pl_anti_abierto = not self._pl_anti_abierto
-        if self._pl_anti_abierto:
+        abrir = not self.__dict__.get("_pl_anti_abierto", False)
+        self._pl_anti_abierto = abrir
+        if abrir:
+            self._pl_orden_corpus_abierto = False
             if not self._pl_anti_entradas:
                 self._pl_anti_agregar()
-            marco.pack(
-                side="top",
-                fill="x",
-                pady=(2, 4),
-                before=self._pl_cabecera_tarjetas,
-            )
-        else:
-            marco.pack_forget()
+        self._pl_actualizar_enfoque_corpus()
         self._pl_actualizar_titulos_corpus()
         self.after(30, self._pl_reubicar)
 

@@ -37,3 +37,7 @@
 ## E-006 — F10/F11 parcial
 - Circuit breaker en `proveedores.py`: proveedor fallido entra en cooldown 30 s y se salta; `probar_proveedores` informa HTTP real/motivo.
 - `lab/neuro/perfiles.debe_aprender` devuelve False si hay verdad del mismo documento (`motivo=sin_holdout`), evitando promoción in-sample; tests actualizados y nuevo test de rechazo.
+
+## E-007 — UI modo enfoque Formato/Anti
+- Al abrir Formato o Anti se ocultan metadatos/observaciones/revisor/tarjetas y el bloque abierto ocupa todo el alto disponible del panel Plantilla; no se cambia el tamaño de la ventana.
+- Botón «← Volver» y clic en el encabezado restauran tarjetas y layout; cambiar entre Formato y Anti mantiene el enfoque.

@@ -50,6 +50,8 @@ Comando de reproducción: `python tools/aceptacion.py --aceptacion --detalle`.
 - [ ] F5: prellenar orden desde árbol, pegado múltiple, anti-ejemplo desde revisor.
 - [x] UI puntual: casilla anti en Formato del corpus que copia a Anti-ejemplos,
       nota adjunta en ambos bloques con explicación de por qué no es.
+- [x] UI enfoque: abrir Formato/Anti tapa tarjetas y usa todo el panel de
+      Plantilla; ← Volver restaura el layout (sin agrandar la ventana).
 - [x] F6: corpus de evidencia y expertos LODO/LOFO (experimentales; no reemplazan parser).
 - [ ] F7: medir calibración de señales/bosque sin escribir sin mejora LODO.
 - [ ] F8–F13: según roadmap consolidado.
