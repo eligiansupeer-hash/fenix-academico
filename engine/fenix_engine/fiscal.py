@@ -21,6 +21,7 @@ no comparar todos los pares: 10.000 nodos no son un problema.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import unicodedata
 from collections import Counter, defaultdict
@@ -98,7 +99,16 @@ _DIGITOS = re.compile(r"\d+")
 _PAGINA_NUM = re.compile(r"^(?:\d+|[ivxlcdm]+)$", re.IGNORECASE)
 _ANIO = re.compile(r"\b(19\d{2}|20\d{2})\b")
 _ANIO_DECLARADO = re.compile(
-    r"\bano(?:\s+de)?(?:\s+lectivo)?\s*[:\-–—]?\s*(19\d{2}|20\d{2})\b"
+    r"\bano(?:\s+(?:de\s+)?(?:lectivo|academico|cursada))?\s*[:\-–—]?\s*(19\d{2}|20\d{2})\b"
+)
+# Un encabezado estructural (unidad, parte, bloque, etc.) nunca es membrete
+# repetido aunque caiga cerca del borde de dos páginas.
+_ESTRUCTURAL = re.compile(
+    r"^(?:"
+    r"(?:unidad|parte|bloque|eje|nucleo|bolilla|tema|modulo|seccion|capitulo|taller|guia)\b"
+    r"|(?:[ivxlcdm]+|\d+)[\).\-–—]\s+\S"
+    r")",
+    re.IGNORECASE,
 )
 # Abreviaturas del contexto jerárquico: ``B1 · U2 · P3``.
 _ABREVIATURAS = (
@@ -543,9 +553,13 @@ def limpiar_paginas(paginas: list[dict] | None) -> list[dict]:
         (indice, _texto_pagina(pagina))
         for indice, pagina in enumerate(paginas or [])
     ]
-    # Un encabezado/pie corrido vive en el borde de la página (primeras o
-    # últimas líneas). Una cita repetida en el cuerpo no se toca.
-    paginas_por_linea: dict[str, set[int]] = defaultdict(set)
+    # Un encabezado/pie corrido vive en el mismo borde (arriba o abajo) de
+    # varias páginas. Un título de unidad o una cita que cae al final de una
+    # página y sigue en la siguiente no es membrete: se repite en bordes
+    # opuestos y además puede ser estructural. Solo se borra la ocurrencia que
+    # está en el borde repetido; una repetición en el cuerpo no se toca.
+    arriba: dict[str, set[int]] = defaultdict(set)
+    abajo: dict[str, set[int]] = defaultdict(set)
     for indice, texto in crudas:
         lineas = [
             (posicion, linea, _linea_normalizada(linea))
@@ -555,15 +569,21 @@ def limpiar_paginas(paginas: list[dict] | None) -> list[dict]:
         ]
         total = len(lineas)
         for posicion, _linea, clave in lineas:
-            if not clave:
+            if not clave or not clave.strip():
                 continue
-            en_borde = posicion < 3 or posicion >= total - 3
-            if en_borde:
-                paginas_por_linea[clave].add(indice)
-    repetidas = {
+            if posicion < 3:
+                arriba[clave].add(indice)
+            if posicion >= total - 3:
+                abajo[clave].add(indice)
+    arriba_rep = {
         clave
-        for clave, paginas_vistas in paginas_por_linea.items()
-        if len(paginas_vistas) >= 2
+        for clave, paginas_vistas in arriba.items()
+        if len(paginas_vistas) >= 2 and not _ESTRUCTURAL.match(clave)
+    }
+    abajo_rep = {
+        clave
+        for clave, paginas_vistas in abajo.items()
+        if len(paginas_vistas) >= 2 and not _ESTRUCTURAL.match(clave)
     }
     limpias: list[dict] = []
     for indice, texto in crudas:
@@ -578,10 +598,13 @@ def limpiar_paginas(paginas: list[dict] | None) -> list[dict]:
             clave = _linea_normalizada(linea)
             if not clave:
                 continue
+            es_borde_rep = (
+                posicion < 3 and clave in arriba_rep
+            ) or (
+                posicion >= total - 3 and clave in abajo_rep
+            )
             en_borde = posicion < 3 or posicion >= total - 3
-            if en_borde and (
-                _PAGINA_NUM.match(clave) or clave in repetidas
-            ):
+            if (en_borde and _PAGINA_NUM.match(clave)) or es_borde_rep:
                 continue
             quedan.append(linea)
         limpias.append({"indice": indice, "texto": "\n".join(quedan)})
@@ -617,8 +640,9 @@ def _ventana(consulta: str, pagina: str) -> tuple[float, str]:
     bloque = matcher.find_longest_match(0, len(consulta), 0, len(pagina))
     if bloque.size == 0:
         return matcher.ratio(), pagina[:120]
-    inicio = max(0, bloque.b - bloque.a)
-    fin = min(len(pagina), inicio + max(len(consulta) * 2, 40))
+    margen = max(8, len(consulta) // 10)
+    inicio = max(0, bloque.b - bloque.a - margen)
+    fin = min(len(pagina), inicio + len(consulta) + margen * 2)
     ventana = pagina[inicio:fin]
     return SequenceMatcher(None, consulta, ventana, autojunk=False).ratio(), ventana
 
@@ -636,6 +660,12 @@ def _buscar_en_documento(
     if not consulta or not paginas:
         return None
     if _contiene(total_compacto, consulta):
+        return None
+    # Palabras partidas por el salto de línea o de página: «intervenció n» en
+    # la plantilla contra «intervención» en el documento son la misma cita.
+    consulta_sin = consulta.replace(" ", "")
+    total_sin = total_compacto.replace(" ", "")
+    if consulta_sin and consulta_sin in total_sin:
         return None
     palabras = _palabras(consulta)
     mejor: dict | None = None
@@ -751,7 +781,11 @@ def _ids_de(ocurrencias: list[dict]) -> list[str]:
 
 
 def _duplicados(
-    registros: list[dict], clave_tipo: Any, nivel: str
+    registros: list[dict],
+    clave_tipo: Any,
+    nivel: str,
+    normalizadas: list[dict] | None = None,
+    total_compacto: str = "",
 ) -> list[dict]:
     """Duplicados exactos por texto normalizado dentro del mismo tipo."""
     grupos: dict[Any, list[dict]] = defaultdict(list)
@@ -772,6 +806,16 @@ def _duplicados(
         }
         if len(padres) > 1:
             continue
+        if nivel == "cita" and normalizadas is not None:
+            # Si el documento trae la cita repetida tantas veces como la
+            # plantilla, el duplicado es del programa, no un copia-pega.
+            consulta = str(
+                ocurrencias[0].get("texto_compacto")
+                or _compacto(ocurrencias[0].get("texto", ""))
+            ).replace(" ", "")
+            total_sin = total_compacto.replace(" ", "")
+            if consulta and total_sin.count(consulta) >= len(ocurrencias):
+                continue
         severidad = "alta"
         etiqueta = "títulos idénticos" if nivel == "nodo" else "citas idénticas"
         mensaje = f"{len(ocurrencias)} {etiqueta}: «{texto[:80]}»"
@@ -961,19 +1005,44 @@ def _categorias(
     citas: list[dict],
     tipos: set[str],
     categorias: set[str],
+    total_compacto: str = "",
 ) -> list[dict]:
     hallazgos: list[dict] = []
+    # ``tipo`` es texto libre en el esquema v2: un nombre nuevo de núcleo,
+    # eje o contenido no es un error si el documento lo usa. Solo se avisa si
+    # está vacío, o si no está en la lista y tampoco aparece en el texto.
     for nodo in nodos:
-        if nodo["tipo_norm"] and nodo["tipo_norm"] in tipos:
+        tipo_norm = nodo["tipo_norm"]
+        if not tipo_norm:
+            hallazgos.append(
+                _hallazgo(
+                    "categoria_invalida",
+                    "baja",
+                    "nodo",
+                    nodo["contexto"],
+                    "el tipo del nodo está vacío",
+                    ids=[nodo["id"]],
+                    evidencia=nodo["titulo"],
+                    items=[
+                        _item(nodo["id"], nodo["contexto"], nodo["tipo"], nodo["titulo"])
+                    ],
+                )
+            )
             continue
-        motivo = "está vacía" if not nodo["tipo_norm"] else "no está en la lista"
+        if tipo_norm in tipos:
+            continue
+        if total_compacto and f" {tipo_norm} " in total_compacto:
+            # El nombre nuevo del núcleo/eje figura en el documento: es una
+            # categoría libre respaldada por la fuente, no un error humano.
+            continue
         hallazgos.append(
             _hallazgo(
                 "categoria_invalida",
                 "baja",
                 "nodo",
                 nodo["contexto"],
-                f"la categoría del nodo {motivo}: «{_fragmento(nodo['tipo'])}»",
+                "el tipo del nodo no está en la lista ni aparece en el documento: "
+                f"«{_fragmento(nodo['tipo'])}»",
                 ids=[nodo["id"]],
                 evidencia=nodo["titulo"],
                 items=[
@@ -1168,11 +1237,32 @@ def _metadatos(verdad: dict, paginas: list[dict]) -> list[dict]:
     if anio is None or not paginas:
         return hallazgos
     declarados: list[tuple[int, str, int]] = []
-    for pagina in paginas:
+    for posicion, pagina in enumerate(paginas):
         plano = pagina["plano"]
+        compacto = _compacto(plano)
         # El patrón busca «año» sin tilde; la evidencia conserva el texto real.
-        for coincidencia in _ANIO_DECLARADO.finditer(_compacto(plano)):
-            declarados.append((int(coincidencia.group(1)), plano, pagina["indice"]))
+        for coincidencia in _ANIO_DECLARADO.finditer(compacto):
+            valor = int(coincidencia.group(1))
+            inicio = max(0, coincidencia.start() - 35)
+            contexto = compacto[inicio : coincidencia.end() + 15]
+            explicito = bool(
+                re.search(
+                    r"\bano\s+(?:de\s+)?(?:lectivo|academico|cursada)\b",
+                    compacto[coincidencia.start() : coincidencia.end()],
+                )
+            )
+            # Un «año 2010» suelto dentro de una cita bibliográfica (Editorial,
+            # ed., pág.) no declara el año del programa. Los años de portada o
+            # con rótulo explícito (año lectivo/académico/cursada) sí.
+            es_bibliografia = bool(
+                re.search(r"\b(?:ed\.|edit\.|editorial|pag\.|pp\.|isbn|disponible)\b", contexto)
+            )
+            if posicion >= 2 and not explicito:
+                continue
+            if es_bibliografia and not explicito:
+                continue
+            declarados.append((valor, plano, pagina["indice"]))
+            break
     if declarados and anio not in {valor for valor, _, _ in declarados}:
         valor, plano, indice = declarados[0]
         inicio = max(0, plano.find(str(valor)) - 40)
@@ -1244,16 +1334,22 @@ def revisar(
     categorias = _categorias_validas(verdad)
 
     hallazgos: list[dict] = []
-    hallazgos.extend(_duplicados(nodos, lambda n: n["tipo_norm"], "nodo"))
-    hallazgos.extend(_duplicados(citas, lambda _c: "cita", "cita"))
-    hallazgos.extend(_casi_duplicados(nodos, "nodo"))
-    hallazgos.extend(_casi_duplicados(citas, "cita"))
     normalizadas: list[dict] = []
+    total_compacto = ""
     if paginas is not None:
         normalizadas = _paginas_norm(paginas)
         total_compacto = " " + " ".join(
             pagina["compacto"] for pagina in normalizadas
         ) + " "
+    hallazgos.extend(
+        _duplicados(nodos, lambda n: n["tipo_norm"], "nodo", normalizadas, total_compacto)
+    )
+    hallazgos.extend(
+        _duplicados(citas, lambda _c: "cita", "cita", normalizadas, total_compacto)
+    )
+    hallazgos.extend(_casi_duplicados(nodos, "nodo"))
+    hallazgos.extend(_casi_duplicados(citas, "cita"))
+    if paginas is not None:
         hallazgos.extend(
             _presencia(nodos, "nodo", normalizadas, total_compacto, "titulo")
         )
@@ -1261,7 +1357,7 @@ def revisar(
             _presencia(citas, "cita", normalizadas, total_compacto, "texto")
         )
     hallazgos.extend(_pertenencias(citas, ids))
-    hallazgos.extend(_categorias(nodos, citas, tipos, categorias))
+    hallazgos.extend(_categorias(nodos, citas, tipos, categorias, total_compacto))
     hallazgos.extend(_truncados(nodos))
     hallazgos.extend(_jerarquia(nodos))
     hallazgos.extend(_metadatos(verdad, normalizadas))
@@ -1303,7 +1399,28 @@ def clave_hallazgo(hallazgo: dict) -> str:
         }
     )
     if ids:
-        return "|".join((codigo, nivel, ",".join(ids)))
+        base = "|".join((codigo, nivel, ",".join(ids)))
+        # En un mismo contenedor puede haber varios hallazgos distintos (dos
+        # citas que no aparecen, dos categorías inválidas). Sin la huella del
+        # ítem, marcar uno como falso positivo ocultaría a los otros.
+        if codigo in {
+            "no_aparece_en_documento",
+            "categoria_invalida",
+            "duplicado_exacto",
+            "duplicado_casi",
+            "metadato_contradictorio",
+        }:
+            items = [
+                str(item.get("texto") or "")
+                for item in hallazgo.get("items") or []
+                if isinstance(item, dict)
+            ]
+            if any(items):
+                huella = hashlib.sha1(
+                    "\u241f".join(items).encode("utf-8")
+                ).hexdigest()[:10]
+                return f"{base}|{huella}"
+        return base
     return "|".join(
         (
             codigo,

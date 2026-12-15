@@ -23,7 +23,9 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "engine"))
 
-from lab.neuro import auditoria, candidatos, features, ia, perfiles, proveedores  # noqa: E402
+from fenix_engine import proveedores  # noqa: E402
+
+from lab.neuro import auditoria, candidatos, features, ia, perfiles  # noqa: E402
 from lab.neuro.red import cargar_red, guardar_pesos_aprendidos  # noqa: E402
 
 

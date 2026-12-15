@@ -12,7 +12,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import proveedores
+from fenix_engine import proveedores
 
 BASE = Path(__file__).resolve().parent
 CACHE = BASE / "cache"

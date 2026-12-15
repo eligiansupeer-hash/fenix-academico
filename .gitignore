@@ -11,3 +11,4 @@ out/
 !engine/profiles/*.toml
 engine/profiles/private/
 settings.local.json
+engine/fenix_engine/cache/

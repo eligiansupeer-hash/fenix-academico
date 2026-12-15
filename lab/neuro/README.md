@@ -36,3 +36,13 @@ No modifica `engine/fenix_engine/parse.py`, las plantillas humanas ni los tests.
   y no rompe si todos fallan. La IA solo propone un plan candidato; nunca valida.
 - No se tocó `parse.py`, ni plantillas humanas, ni tests existentes. Los fallos de calibración del
   parser siguen existiendo hasta que se integren las mejoras medidas.
+
+## Integración con el motor (2026-12-15)
+
+- El pool de proveedores ahora vive en `engine/fenix_engine/proveedores.py`; `lab/neuro/proveedores.py`
+  queda como reexportación de compatibilidad.
+- La validación de plantillas usa `engine/fenix_engine/arbitraje.py` y `tools/validar.py`:
+  justificación determinista con página/línea, árbitro IA con prompt fijo y cita textual verificada,
+  y aprendizaje desde `provenance.revision` con límites explícitos (ver `docs/VALIDACION_ADAPTATIVA.md`).
+- Resultado: 0 hallazgos vigentes en los 9 proyectos con verdad humana; las 15 marcas históricas
+  de falso positivo quedaron eliminadas por reglas generales (sin hardcodeos).

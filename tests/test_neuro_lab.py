@@ -7,7 +7,9 @@ import json
 import urllib.error
 from pathlib import Path
 
-from lab.neuro import auditoria, candidatos, features, ia, perfiles, proveedores
+from fenix_engine import proveedores
+
+from lab.neuro import auditoria, candidatos, features, ia, perfiles
 from lab.neuro.red import cargar_red
 
 PAGINAS = [

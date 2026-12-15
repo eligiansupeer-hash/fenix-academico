@@ -2154,6 +2154,15 @@ def cargar_modulo_fiscal():
     return modulo
 
 
+def cargar_modulo_arbitraje():
+    """Importa ``fenix_engine.arbitraje`` si existe; None si no está."""
+    try:
+        from fenix_engine import arbitraje as modulo
+    except Exception:  # noqa: BLE001 - módulo ausente o a medio escribir
+        return None
+    return modulo
+
+
 def debe_disparar_aprendizaje(
     anterior: str | None, nuevo: str | None
 ) -> bool:
@@ -5129,6 +5138,17 @@ class Verificador(tk.Tk):
         nuevos = [
             hallazgo for hallazgo in hallazgos if isinstance(hallazgo, dict)
         ]
+        justificaciones: dict[str, dict] = {}
+        arbitraje = cargar_modulo_arbitraje()
+        if arbitraje is not None:
+            for hallazgo in nuevos:
+                try:
+                    justificaciones[clave_revision(hallazgo)] = arbitraje.justificar(
+                        hallazgo, verdad, paginas
+                    )
+                except Exception:  # noqa: BLE001 - la justificación nunca rompe la consola
+                    continue
+        self._pl_justificaciones = justificaciones
         entradas = corregidas_por_desaparicion(
             anteriores, nuevos, antes, self._pl_tarjetas
         )
@@ -5453,6 +5473,29 @@ class Verificador(tk.Tk):
             wraplength=360,
             font=("DejaVu Sans", 8),
         ).pack(fill="x", padx=6, pady=(0, 4))
+        justificacion = (self.__dict__.get("_pl_justificaciones") or {}).get(clave)
+        if isinstance(justificacion, dict):
+            doc = justificacion.get("evidencia_documento") or {}
+            ubicacion = ""
+            if doc.get("pagina") is not None:
+                ubicacion = f" · documento pág. {doc.get('pagina')}"
+                if doc.get("linea") is not None:
+                    ubicacion += f" línea {doc.get('linea')}"
+            veredicto = str(justificacion.get("veredicto_determinista") or "")
+            texto_just = (
+                f"Por qué: {justificacion.get('motivo') or ''} "
+                f"[{veredicto}{ubicacion}]"
+            ).strip()
+            tk.Label(
+                frame,
+                text=texto_just[:500],
+                bg=BG_HUE,
+                fg=MUTED,
+                anchor="w",
+                justify="left",
+                wraplength=360,
+                font=("DejaVu Sans", 7),
+            ).pack(fill="x", padx=6, pady=(0, 4))
         return frame
 
     def _pl_bloque_falsos(self, canvas: tk.Canvas, total: int) -> None:
