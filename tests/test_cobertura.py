@@ -47,8 +47,11 @@ def test_titulo_de_unidad_duplicada_no_se_pierde():
         "DINÁMICAS DE LAS CLASES PRESENCIALES Y MEDIADAS POR TECNOLOGÍA\n"
     )
     assert verificar_cobertura(paginas, resultado) == []
-    cuerpos = " ".join(unidad["cuerpo"] for unidad in resultado["unidades"])
-    assert "DINÁMICAS DE LAS CLASES PRESENCIALES Y MEDIADAS POR TECNOLOGÍA" in cuerpos
+    titulos = " ".join(
+        f"{unidad.get('etiqueta', '')} {unidad.get('titulo', '')}"
+        for unidad in resultado["unidades"]
+    )
+    assert "DINÁMICAS DE LAS CLASES PRESENCIALES Y MEDIADAS POR TECNOLOGÍA" in titulos
 
 
 def test_verificacion_detecta_una_linea_perdida():

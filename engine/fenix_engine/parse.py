@@ -4675,11 +4675,14 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     # Un mismo número de unidad puede aparecer varias veces (encabezado repetido,
     # mención en el texto). Se fusiona: el primero manda, el resto aporta puntos/cuerpo.
     unicas: list[Unidad] = []
-    vistas: dict[int, Unidad] = {}
+    # El número se repite entre tipos: «PARTE I» y «UNIDAD 1» no son la misma
+    # unidad. La identidad es (tipo_contenedor, número).
+    vistas: dict[tuple[str, int], Unidad] = {}
     for u in unidades:
-        previa = vistas.get(u.numero)
+        clave = (u.tipo_contenedor, u.numero)
+        previa = vistas.get(clave)
         if previa is None:
-            vistas[u.numero] = u
+            vistas[clave] = u
             unicas.append(u)
         else:
             # El encabezado repetido puede traer texto propio (un título que
@@ -4696,7 +4699,9 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     # ("UNIDAD III:" dentro de la bibliografía) no fabrica un punto con su
     # propio texto.
     for u in unidades:
-        if not u.puntos:
+        # Un «bloque», «parte» o «guía» es un envoltorio: no inventa un punto
+        # con su propio título. Solo la unidad puede llevar el punto-párrafo.
+        if not u.puntos and u.tipo_contenedor == "unidad":
             u.puntos.append(Punto(f"{u.numero}.1", u.titulo, u.pagina, u.titulo, [u.titulo]))
 
     citas = _reconciliar(unidades, citas)

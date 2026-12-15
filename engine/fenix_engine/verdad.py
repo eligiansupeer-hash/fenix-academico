@@ -929,12 +929,26 @@ def _plano_parser(parsed: dict) -> tuple[list[dict], list[dict]]:
         lista: Any, tipo: str, padre: str, padre_titulo: str, profundidad: int
     ) -> None:
         for indice_nodo, nodo in enumerate(lista or [], 1):
+            if isinstance(nodo, dict) and nodo.get("tipo_contenedor"):
+                tipo = str(nodo.get("tipo_contenedor"))
+                # Bolilla/eje/bloque con puntos: el parser lo usa como nivel de
+                # unidad; un envoltorio sin puntos (parte/bloque) conserva su
+                # tipo para no falsear la jerarquía.
+                if tipo != "unidad" and (nodo.get("puntos") or tipo == "bolilla"):
+                    tipo = "unidad"
             letra = _abreviatura(tipo, profundidad)
             ruta = f"{padre} · {letra}{indice_nodo}" if padre else f"{letra}{indice_nodo}"
             titulo = _titulo(nodo)
             clave = None
             if isinstance(nodo, dict):
-                clave = nodo.get("numero") if tipo == "unidad" else nodo.get("codigo")
+                clave = (
+                    nodo.get("numero")
+                    if tipo in (
+                        "unidad", "parte", "bloque", "guia", "eje", "nucleo",
+                        "modulo", "tema", "seccion", "capitulo", "taller",
+                    )
+                    else nodo.get("codigo")
+                )
             registro = {
                 "tipo": tipo,
                 "texto": titulo,
@@ -966,7 +980,10 @@ def _plano_parser(parsed: dict) -> tuple[list[dict], list[dict]]:
             if hijos:
                 siguiente = (
                     "punto"
-                    if tipo == "unidad"
+                    if tipo in (
+                        "unidad", "bolilla", "bloque", "parte", "eje", "nucleo",
+                        "modulo", "tema", "seccion", "capitulo", "taller", "guia",
+                    )
                     else ("subpunto" if tipo == "punto" else "nodo")
                 )
                 recorrer(hijos, siguiente, ruta, titulo, profundidad + 1)

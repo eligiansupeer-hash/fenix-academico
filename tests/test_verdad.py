@@ -1197,13 +1197,13 @@ def test_caso_real_filosofia_por_tipo_y_sin_falsas_faltas():
     filas = {fila["tipo"]: fila for fila in detalle["tabla"]}
 
     assert (filas["unidad"]["plantilla"], filas["unidad"]["parser"]) == (4, 4)
-    assert (filas["unidad"]["coinciden"], filas["unidad"]["faltan"]) == (3, 1)
+    assert (filas["unidad"]["coinciden"], filas["unidad"]["faltan"]) == (4, 0)
     assert (filas["punto"]["plantilla"], filas["punto"]["parser"]) == (16, 26)
     assert (filas["punto"]["coinciden"], filas["punto"]["faltan"]) == (15, 1)
     assert filas["punto"]["sobran"] == 11
     # La plantilla real quedó con 47 citas tras una edición de la sesión.
-    assert (filas["cita"]["plantilla"], filas["cita"]["parser"]) == (47, 46)
-    assert (filas["cita"]["coinciden"], filas["cita"]["faltan"]) == (44, 3)
+    assert (filas["cita"]["plantilla"], filas["cita"]["parser"]) == (47, 49)
+    assert (filas["cita"]["coinciden"], filas["cita"]["faltan"]) == (47, 0)
     assert filas["cita"]["sobran"] == 2
 
     # El bloque no modelado se informa una sola vez y no produce faltas.
@@ -1218,9 +1218,9 @@ def test_caso_real_filosofia_por_tipo_y_sin_falsas_faltas():
         if dif["tipo"] == "falta" and dif["nivel"] in ("bloque temático",)
     ]
     assert detalle["resumen"]["coincidencias"] == {
-        "unidad": 3,
+        "unidad": 4,
         "punto": 15,
-        "cita": 44,
+        "cita": 47,
     }
 
 
