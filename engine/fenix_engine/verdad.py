@@ -939,6 +939,16 @@ def _plano_parser(parsed: dict) -> tuple[list[dict], list[dict]]:
             letra = _abreviatura(tipo, profundidad)
             ruta = f"{padre} · {letra}{indice_nodo}" if padre else f"{letra}{indice_nodo}"
             titulo = _titulo(nodo)
+            etiqueta = nodo.get("etiqueta") if isinstance(nodo, dict) else ""
+            if (
+                isinstance(etiqueta, str)
+                and etiqueta.strip()
+                and tipo not in ("punto", "subpunto")
+                and not normalizar(titulo).startswith(normalizar(etiqueta))
+            ):
+                # El rótulo («UNIDAD 4», «PARTE II») es parte del título que
+                # escribe la persona; no es texto perdido.
+                titulo = f"{etiqueta} {titulo}".strip()
             clave = None
             if isinstance(nodo, dict):
                 clave = (
