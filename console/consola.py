@@ -26,13 +26,18 @@ import time
 import tkinter as tk
 import urllib.request
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import messagebox, ttk
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "engine"))
 
 from fenix_engine.paths import home as fenix_home  # noqa: E402
 from fenix_engine.paths import slug as fenix_slug  # noqa: E402
+from verificador import (  # noqa: E402
+    carpeta_programas_por_defecto,
+    elegir_programa_selector,
+    estado_plantilla_documento,
+)
 
 TITULO = "Fénix · Consola de pre-ingesta"
 # Visores de PDF por orden de preferencia. xdg-open no sirve: el default del
@@ -285,11 +290,18 @@ class Consola(tk.Tk):
         self.after(80, self._drenar)
 
     def elegir(self) -> None:
-        ruta = filedialog.askopenfilename(
-            title="Elegir programa de cátedra",
-            filetypes=[("Programas", "*.pdf *.docx *.odt"), ("Todos", "*.*")],
+        carpeta = (
+            self.documento.parent
+            if self.documento is not None and self.documento.parent.is_dir()
+            else carpeta_programas_por_defecto()
         )
-        if not ruta:
+        ruta = elegir_programa_selector(
+            self,
+            carpeta,
+            estado_plantilla_documento,
+            titulo="Elegir programa de cátedra",
+        )
+        if ruta is None:
             return
         self.documento = Path(ruta)
         self.lbl_doc.configure(text=self.documento.name)

@@ -74,6 +74,330 @@ def listar_documentos(carpeta: Path) -> list[Path]:
     )
 
 
+# Estados de la plantilla humana por documento. «Completa» es la verdad
+# guardada (verdad/verdad.json válida y con contenido); un borrador automático
+# todavía no cuenta como plantilla terminada.
+ESTADO_COMPLETA = "completa"
+ESTADO_BORRADOR = "borrador"
+ESTADO_SIN_PLANTILLA = "sin_plantilla"
+ETIQUETA_ESTADO = {
+    ESTADO_SIN_PLANTILLA: "SIN PLANTILLA",
+    ESTADO_BORRADOR: "BORRADOR",
+    ESTADO_COMPLETA: "CON PLANTILLA",
+}
+# Colores de fila del selector de archivos (fondo, texto, borde).
+COLORES_ESTADO = {
+    ESTADO_SIN_PLANTILLA: ("#fff3d1", "#6b4a00", "#e0b44c"),
+    ESTADO_BORRADOR: ("#e1f0fc", "#0b4d78", "#7fb4dd"),
+    ESTADO_COMPLETA: ("#e2f5e9", "#155c39", "#7cc49b"),
+}
+
+
+def carpeta_programas_por_defecto() -> Path:
+    """Carpeta que abre el selector: la del corpus de pruebas si existe."""
+    entorno = os.environ.get("FENIX_CARPETA_PROGRAMAS")
+    if entorno:
+        ruta = Path(entorno).expanduser()
+        if ruta.is_dir():
+            return ruta
+    for candidata in (
+        Path.home() / "Desktop" / "corpus-pruebas",
+        Path.home() / "Desktop" / "corpus-programas",
+        Path.home() / "Desktop",
+    ):
+        if candidata.is_dir():
+            return candidata
+    return Path.home()
+
+
+def estado_plantilla_en_verdad(carpeta_verdad: Path) -> str:
+    """Estado de la plantilla dentro de ``<proyecto>/verdad``.
+
+    ``completa`` solo si ``verdad.json`` existe, es JSON válido y tiene
+    contenido (nodos o citas generales). Un JSON vacío o corrupto y un
+    ``borrador.json`` quedan como ``borrador``; sin ninguno, ``sin_plantilla``.
+    """
+    verdad = carpeta_verdad / "verdad.json"
+    if verdad.is_file():
+        try:
+            datos = json.loads(verdad.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return ESTADO_BORRADOR
+        if isinstance(datos, dict) and (
+            datos.get("nodos") or datos.get("citas_generales")
+        ):
+            return ESTADO_COMPLETA
+        return ESTADO_BORRADOR
+    if (carpeta_verdad / "borrador.json").is_file():
+        return ESTADO_BORRADOR
+    return ESTADO_SIN_PLANTILLA
+
+
+def estado_plantilla_proyecto(proyecto: str | None) -> str:
+    """Estado de la plantilla del proyecto con id/slug ``proyecto``."""
+    if not proyecto:
+        return ESTADO_SIN_PLANTILLA
+    return estado_plantilla_en_verdad(
+        fenix_home() / fenix_slug(proyecto) / "verdad"
+    )
+
+
+def estado_plantilla_documento(documento: Path) -> str:
+    """Estado de la plantilla que corresponde al archivo ``documento``."""
+    return estado_plantilla_proyecto(documento.stem)
+
+
+def etiqueta_estado_plantilla(estado: str) -> str:
+    return ETIQUETA_ESTADO.get(estado, ETIQUETA_ESTADO[ESTADO_SIN_PLANTILLA])
+
+
+def color_estado_plantilla(estado: str) -> tuple[str, str, str]:
+    return COLORES_ESTADO.get(estado, COLORES_ESTADO[ESTADO_SIN_PLANTILLA])
+
+
+def programas_para_selector(
+    documentos: list[Path],
+    estado_de,
+    *,
+    solo_pendientes: bool = True,
+) -> list[dict]:
+    """Filas del selector: archivo, estado y si se muestra.
+
+    ``solo_pendientes`` oculta únicamente las plantillas completas; deja
+    visibles las que no tienen plantilla y los borradores. El filtro es
+    dinámico: se recalcula con ``estado_de`` cada vez que se abre o actualiza
+    el selector.
+    """
+    filas: list[dict] = []
+    for documento in documentos:
+        estado = estado_de(documento)
+        pendiente = estado != ESTADO_COMPLETA
+        filas.append(
+            {
+                "documento": documento,
+                "estado": estado,
+                "etiqueta": etiqueta_estado_plantilla(estado),
+                "pendiente": pendiente,
+                "visible": pendiente or not solo_pendientes,
+            }
+        )
+    return filas
+
+
+def elegir_programa_selector(
+    parent: tk.Misc,
+    carpeta: Path,
+    estado_de,
+    *,
+    titulo: str = "Elegir programa de cátedra",
+    solo_pendientes: bool = True,
+) -> Path | None:
+    """Abre el selector con colores y filtro; devuelve el archivo elegido.
+
+    El diálogo se puede cerrar con Cancelar o Escape. El filtro por defecto
+    muestra solo programas sin plantilla completa; destildándolo aparecen
+    todos, con color distinto para pendientes, borradores y completos.
+    """
+    dialogo = _SelectorProgramas(
+        parent,
+        carpeta,
+        estado_de,
+        titulo=titulo,
+        solo_pendientes=solo_pendientes,
+    )
+    parent.wait_window(dialogo)
+    return dialogo.resultado
+
+
+class _SelectorProgramas(tk.Toplevel):
+    """Selector propio de archivos con estado de plantilla por color."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        carpeta: Path,
+        estado_de,
+        *,
+        titulo: str,
+        solo_pendientes: bool,
+    ) -> None:
+        super().__init__(parent)
+        self.title(titulo)
+        self.configure(bg=BG)
+        self.geometry("760x560")
+        self.minsize(620, 420)
+        self.transient(parent)
+        self.resultado: Path | None = None
+        self.carpeta = Path(carpeta)
+        self.estado_de = estado_de
+        self._filas: list[dict] = []
+        self.var_solo = tk.BooleanVar(value=solo_pendientes)
+        self.var_resumen = tk.StringVar(value="")
+        self.var_carpeta = tk.StringVar(value=str(self.carpeta))
+
+        marco = ttk.Frame(self, padding=(14, 12))
+        marco.pack(fill="both", expand=True)
+        ttk.Label(
+            marco,
+            text=titulo,
+            style="Titulo.TLabel",
+        ).pack(anchor="w")
+        ttk.Label(
+            marco,
+            textvariable=self.var_carpeta,
+            style="Muted.TLabel",
+        ).pack(anchor="w", pady=(2, 8))
+
+        controles = ttk.Frame(marco)
+        controles.pack(fill="x", pady=(0, 6))
+        ttk.Checkbutton(
+            controles,
+            text="Solo programas sin plantilla completa (sin plantilla o borrador)",
+            variable=self.var_solo,
+            command=self._poblar,
+        ).pack(side="left")
+        ttk.Button(
+            controles, text="Actualizar", command=self._poblar
+        ).pack(side="right", padx=(6, 0))
+        ttk.Button(
+            controles, text="Otra carpeta…", command=self._cambiar_carpeta
+        ).pack(side="right", padx=(6, 0))
+        ttk.Button(
+            controles, text="Examinar archivo…", command=self._examinar
+        ).pack(side="right")
+
+        self.arbol = ttk.Treeview(
+            marco,
+            columns=("estado", "archivo"),
+            show="headings",
+            selectmode="browse",
+            height=14,
+        )
+        self.arbol.heading("estado", text="Estado")
+        self.arbol.heading("archivo", text="Programa")
+        self.arbol.column("estado", width=150, stretch=False, anchor="w")
+        self.arbol.column("archivo", width=540, stretch=True, anchor="w")
+        for estado, (bg, fg, _borde) in COLORES_ESTADO.items():
+            self.arbol.tag_configure(estado, background=bg, foreground=fg)
+        self.arbol.pack(fill="both", expand=True)
+        self.arbol.bind("<Double-1>", lambda _e: self._elegir())
+        self.arbol.bind("<Return>", lambda _e: self._elegir())
+        barra = ttk.Scrollbar(
+            marco, orient="vertical", command=self.arbol.yview
+        )
+        self.arbol.configure(yscrollcommand=barra.set)
+        barra.place(relx=1.0, rely=0.20, relheight=0.70, anchor="ne")
+        self.bind("<Escape>", lambda _e: self._cancelar())
+
+        pie = ttk.Frame(marco)
+        pie.pack(fill="x", pady=(8, 0))
+        ttk.Label(
+            pie, textvariable=self.var_resumen, style="Muted.TLabel"
+        ).pack(side="left")
+        ttk.Button(pie, text="Cancelar", command=self._cancelar).pack(
+            side="right", padx=(6, 0)
+        )
+        ttk.Button(
+            pie, text="Abrir programa", command=self._elegir
+        ).pack(side="right")
+        self._poblar()
+        try:
+            self.grab_set()
+        except tk.TclError:
+            pass
+
+    def _estado(self, documento: Path) -> str:
+        try:
+            return self.estado_de(documento)
+        except Exception:  # noqa: BLE001 - el selector nunca rompe por un estado
+            return ESTADO_SIN_PLANTILLA
+
+    def _poblar(self) -> None:
+        if not self.carpeta.is_dir():
+            self._filas = []
+            self.arbol.delete(*self.arbol.get_children())
+            self.var_resumen.set("La carpeta no existe.")
+            return
+        documentos = listar_documentos(self.carpeta)
+        self._filas = programas_para_selector(
+            documentos,
+            self._estado,
+            solo_pendientes=bool(self.var_solo.get()),
+        )
+        self.arbol.delete(*self.arbol.get_children())
+        visibles = 0
+        for fila in self._filas:
+            if not fila["visible"]:
+                continue
+            documento = fila["documento"]
+            self.arbol.insert(
+                "",
+                "end",
+                iid=str(visibles),
+                values=(fila["etiqueta"], documento.name),
+                tags=(fila["estado"],),
+            )
+            visibles += 1
+        total = len(self._filas)
+        pendientes = sum(1 for fila in self._filas if fila["pendiente"])
+        completas = total - pendientes
+        self.var_resumen.set(
+            f"{visibles} visibles de {total} · {pendientes} sin plantilla completa"
+            f" · {completas} con plantilla"
+        )
+        if visibles:
+            primero = "0"
+            self.arbol.selection_set(primero)
+            self.arbol.focus(primero)
+            self.arbol.see(primero)
+        self.var_carpeta.set(str(self.carpeta))
+
+    def _cambiar_carpeta(self) -> None:
+        elegida = filedialog.askdirectory(
+            initialdir=str(self.carpeta), title="Carpeta de programas"
+        )
+        if elegida:
+            self.carpeta = Path(elegida).expanduser()
+            self._poblar()
+
+    def _examinar(self) -> None:
+        elegido = filedialog.askopenfilename(
+            title="Elegir programa de cátedra",
+            initialdir=str(self.carpeta),
+            filetypes=[("Programas", PATRON_DOCUMENTOS), ("Todos", "*.*")],
+        )
+        if elegido:
+            self.resultado = Path(elegido)
+            self.destroy()
+
+    def _seleccionado(self) -> Path | None:
+        seleccion = self.arbol.selection()
+        if not seleccion:
+            return None
+        try:
+            indice = int(seleccion[0])
+        except (TypeError, ValueError):
+            return None
+        visibles = [fila for fila in self._filas if fila["visible"]]
+        if 0 <= indice < len(visibles):
+            return visibles[indice]["documento"]
+        return None
+
+    def _elegir(self) -> None:
+        documento = self._seleccionado()
+        if documento is None:
+            messagebox.showinfo(
+                "Fénix", "Elegí un programa de la lista.", parent=self
+            )
+            return
+        self.resultado = documento
+        self.destroy()
+
+    def _cancelar(self) -> None:
+        self.resultado = None
+        self.destroy()
+
+
 def indice_documento(documentos: list[Path], referencia: str) -> int | None:
     """Índice del documento nombrado por nombre, tallo, slug o ruta.
 
@@ -3960,6 +4284,10 @@ class Verificador(tk.Tk):
         estilo.configure("Guardar.TButton", padding=(14, 6))
         estilo.configure("TEntry", fieldbackground="#ffffff", foreground=FG)
         estilo.configure("TCombobox", fieldbackground="#ffffff", foreground=FG)
+        for estado, (bg, fg, _borde) in COLORES_ESTADO.items():
+            estilo.configure(
+                f"Estado{estado}.TCombobox", fieldbackground=bg, foreground=fg
+            )
         self.option_add("*TCombobox*Listbox.background", "#ffffff")
         self.option_add("*TCombobox*Listbox.foreground", FG)
 
@@ -4001,6 +4329,7 @@ class Verificador(tk.Tk):
         ttk.Label(modos, text="programa", style="Muted.TLabel").pack(
             side="right", padx=(8, 4)
         )
+        self._programas_selector: list[tuple[str, Path]] = []
         self._selector_programa = ttk.Combobox(
             modos,
             textvariable=self.var_programa,
@@ -6888,6 +7217,9 @@ class Verificador(tk.Tk):
             pass
         self._pl_avisar(f"Plantilla guardada: {guardado or destino}")
         self._estado("plantilla guardada")
+        # La plantilla recién completada cambia de estado en los selectores:
+        # deja de figurar entre los pendientes al abrirlos de nuevo.
+        self._refrescar_programas()
 
     def _pl_borrador(self) -> Path:
         return ruta_verdad(self.proyecto).with_name("borrador.json")
@@ -7487,6 +7819,14 @@ class Verificador(tk.Tk):
             return fenix_home() / fenix_slug(self.proyecto_override)
         return fenix_home() / fenix_slug(documento.stem)
 
+    def _estado_plantilla(self, documento: Path) -> str:
+        """Estado de la plantilla del documento (respeta --proyecto)."""
+        try:
+            base = self._ruta_proyecto_documento(documento) / "verdad"
+        except Exception:  # noqa: BLE001 - nunca rompe el selector
+            base = fenix_home() / fenix_slug(documento.stem) / "verdad"
+        return estado_plantilla_en_verdad(base)
+
     def _enlazar_rueda(self, widget: tk.Misc) -> None:
         """Engancha la rueda del árbol al panel izquierdo completo.
 
@@ -7596,18 +7936,30 @@ class Verificador(tk.Tk):
     # ----------------------------------------------------------- arranque
     def _arrancar(self) -> None:
         if not self.documentos:
-            elegido = filedialog.askopenfilename(
-                title="Elegir programa de cátedra",
-                filetypes=[("Programas", "*.pdf *.docx *.odt"), ("Todos", "*.*")],
+            carpeta = carpeta_programas_por_defecto()
+            elegido = elegir_programa_selector(
+                self,
+                carpeta,
+                estado_plantilla_documento,
+                titulo="Elegir programa de cátedra",
             )
-            if not elegido:
+            if elegido is None:
                 self._estado("sin documento")
                 return
-            self.documentos = [Path(elegido)]
-            self.documento = self.documentos[0]
-            self.proyecto = fenix_slug(self.documento.stem)
-            self.modo_lote = False
-            self.pendientes = []
+            # La carpeta elegida queda como lote: el selector superior muestra
+            # todos los programas con su estado y se puede avanzar entre ellos.
+            self.carpeta = elegido.parent
+            self.modo_lote = True
+            self.documentos = listar_documentos(self.carpeta)
+            if elegido not in self.documentos:
+                self.documentos.append(elegido)
+            self.documento = elegido
+            self.indice_documento = self.documentos.index(elegido)
+            self._inicio_forzado = self.indice_documento
+            self.proyecto = fenix_slug(elegido.stem)
+            self.pendientes = [
+                doc for doc in self.documentos if not self._ya_revisado(doc)
+            ]
 
         if self._inicio_forzado is not None:
             # Arranque explícito: aunque el documento ya tenga JSON.
@@ -7689,17 +8041,45 @@ class Verificador(tk.Tk):
         return "break"
 
     def _refrescar_programas(self) -> None:
-        """Lista de programas de la carpeta en el selector de la barra."""
-        selector = getattr(self, "_selector_programa", None)
+        """Lista de programas con su estado de plantilla en el selector."""
+        selector = self.__dict__.get("_selector_programa")
         if selector is None:
             return
-        nombres = [documento.name for documento in self.documentos]
-        selector.configure(values=nombres)
+        simbolos = {
+            ESTADO_SIN_PLANTILLA: "●",
+            ESTADO_BORRADOR: "◐",
+            ESTADO_COMPLETA: "✓",
+        }
+        self._programas_selector = []
+        textos: list[str] = []
+        for documento in self.documentos:
+            estado = self._estado_plantilla(documento)
+            texto = f"{simbolos.get(estado, '·')} {documento.name}"
+            self._programas_selector.append((texto, documento))
+            textos.append(texto)
+        selector.configure(values=textos)
         if self.documento is not None:
-            self.var_programa.set(self.documento.name)
+            actual = None
+            for texto, documento in self._programas_selector:
+                if documento == self.documento:
+                    actual = texto
+                    estado_actual = self._estado_plantilla(documento)
+                    break
+            self.var_programa.set(actual or self.documento.name)
+            if actual is not None:
+                try:
+                    selector.configure(style=f"Estado{estado_actual}.TCombobox")
+                except tk.TclError:
+                    pass
 
     def _elegir_programa(self, _evento: object | None = None) -> None:
         nombre = self.var_programa.get()
+        for texto, documento in getattr(self, "_programas_selector", []):
+            if texto == nombre:
+                for indice, candidato in enumerate(self.documentos):
+                    if candidato == documento:
+                        self._ir_a_indice(indice)
+                        return
         for indice, documento in enumerate(self.documentos):
             if documento.name == nombre:
                 self._ir_a_indice(indice)
@@ -7859,11 +8239,17 @@ class Verificador(tk.Tk):
         if self.cargando:
             messagebox.showinfo("Fénix", "Esperá a que termine la carga actual.")
             return
-        elegido = filedialog.askopenfilename(
-            title="Abrir otro programa",
-            filetypes=[("Programas", PATRON_DOCUMENTOS), ("Todos", "*.*")],
+        if self.modo_lote and self.carpeta and self.carpeta.is_dir():
+            carpeta = self.carpeta
+        else:
+            carpeta = carpeta_programas_por_defecto()
+        elegido = elegir_programa_selector(
+            self,
+            carpeta,
+            self._estado_plantilla,
+            titulo="Abrir otro programa",
         )
-        if not elegido:
+        if elegido is None:
             return
         ruta = Path(elegido)
         self._cancelar_avance()

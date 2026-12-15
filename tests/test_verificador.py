@@ -10,6 +10,9 @@ import verificador  # noqa: E402
 from verificador import (  # noqa: E402
     ACTIVA_BG,
     COINCIDENCIA_BG,
+    ESTADO_BORRADOR,
+    ESTADO_COMPLETA,
+    ESTADO_SIN_PLANTILLA,
     HISTORIAL_BG,
     MARGEN_SCROLL_NUEVA,
     MAX_HISTORIAL,
@@ -42,6 +45,8 @@ from verificador import (  # noqa: E402
     destino_tarjeta,
     estado_banda_archivo,
     estado_banda_codigo,
+    estado_plantilla_documento,
+    estado_plantilla_en_verdad,
     estado_verificacion,
     etiqueta_encabezado,
     etiqueta_pagina,
@@ -81,6 +86,7 @@ from verificador import (  # noqa: E402
     parsear_pagina,
     plan_registro,
     profundidad_tarjetas,
+    programas_para_selector,
     proporcion_escala,
     referencias_cita,
     resumen_lente,
@@ -2820,3 +2826,80 @@ def test_guardar_y_autoguardar_no_disparan_aprendizaje(tmp_path, monkeypatch):
     app.documento = tmp_path / "demo.pdf"
     app._pl_autoguardar()
     assert disparos == []
+
+
+# ------------------------------------------ selector por estado de plantilla
+
+
+def test_estado_plantilla_distingue_completa_borrador_y_sin(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    proyecto = tmp_path / "fenix" / "proyectos" / "programa-a"
+    verdad = proyecto / "verdad"
+    verdad.mkdir(parents=True)
+
+    assert estado_plantilla_en_verdad(verdad) == ESTADO_SIN_PLANTILLA
+    (verdad / "borrador.json").write_text("{}", encoding="utf-8")
+    assert estado_plantilla_en_verdad(verdad) == ESTADO_BORRADOR
+    (verdad / "verdad.json").write_text("{}", encoding="utf-8")
+    assert estado_plantilla_en_verdad(verdad) == ESTADO_BORRADOR
+    (verdad / "verdad.json").write_text(
+        json.dumps({"esquema": 2, "nodos": [{"id": "n1", "titulo": "U1"}]}),
+        encoding="utf-8",
+    )
+    assert estado_plantilla_en_verdad(verdad) == ESTADO_COMPLETA
+    documento = tmp_path / "programa-a.pdf"
+    assert estado_plantilla_documento(documento) == ESTADO_COMPLETA
+
+
+def test_selector_filtra_sin_plantilla_y_se_actualiza_al_completar(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    documentos = [tmp_path / f"programa-{nombre}.pdf" for nombre in ("a", "b", "c")]
+    for documento in documentos:
+        documento.write_bytes(b"%PDF")
+
+    carpeta = tmp_path / "fenix" / "proyectos"
+    verdad_a = carpeta / "programa-a" / "verdad"
+    verdad_a.mkdir(parents=True)
+    (verdad_a / "verdad.json").write_text(
+        json.dumps({"esquema": 2, "nodos": [{"id": "n1", "titulo": "U1"}]}),
+        encoding="utf-8",
+    )
+    verdad_b = carpeta / "programa-b" / "verdad"
+    verdad_b.mkdir(parents=True)
+    (verdad_b / "borrador.json").write_text("{}", encoding="utf-8")
+
+    pendientes = programas_para_selector(
+        documentos, estado_plantilla_documento, solo_pendientes=True
+    )
+    visibles = [fila["documento"].name for fila in pendientes if fila["visible"]]
+    assert visibles == ["programa-b.pdf", "programa-c.pdf"]
+    estados = {fila["documento"].name: fila["estado"] for fila in pendientes}
+    assert estados["programa-a.pdf"] == ESTADO_COMPLETA
+    assert estados["programa-b.pdf"] == ESTADO_BORRADOR
+    assert estados["programa-c.pdf"] == ESTADO_SIN_PLANTILLA
+
+    todos = programas_para_selector(
+        documentos, estado_plantilla_documento, solo_pendientes=False
+    )
+    assert [fila["documento"].name for fila in todos] == [
+        "programa-a.pdf",
+        "programa-b.pdf",
+        "programa-c.pdf",
+    ]
+
+    # Al completar la plantilla de c, desaparece del filtro de pendientes.
+    verdad_c = carpeta / "programa-c" / "verdad"
+    verdad_c.mkdir(parents=True)
+    (verdad_c / "verdad.json").write_text(
+        json.dumps({"esquema": 2, "nodos": [{"id": "n1", "titulo": "U1"}]}),
+        encoding="utf-8",
+    )
+    despues = programas_para_selector(
+        documentos, estado_plantilla_documento, solo_pendientes=True
+    )
+    visibles = [fila["documento"].name for fila in despues if fila["visible"]]
+    assert visibles == ["programa-b.pdf"]
