@@ -1,0 +1,113 @@
+{
+  "version": 1,
+  "neuronas": [
+    {
+      "nombre": "detector_unidad",
+      "clase": "contenedor_unidad",
+      "sesgo": -0.35,
+      "pesos": {
+        "cuenta_unidad": 8.0,
+        "cuenta_bolilla": 7.0,
+        "cuenta_tema": 6.0,
+        "orden_unidad": 0.4
+      }
+    },
+    {
+      "nombre": "detector_parte",
+      "clase": "contenedor_parte",
+      "sesgo": -0.55,
+      "pesos": {
+        "cuenta_parte": 8.0,
+        "cuenta_bloque": 7.0,
+        "cuenta_eje": 5.0,
+        "cuenta_modulo": 5.0
+      }
+    },
+    {
+      "nombre": "detector_punto_decimal",
+      "clase": "punto_decimal",
+      "sesgo": -0.6,
+      "pesos": {
+        "marcador_decimales": 9.0,
+        "cuenta_contenidos": 1.5
+      }
+    },
+    {
+      "nombre": "detector_punto_ordinal",
+      "clase": "punto_ordinal",
+      "sesgo": -0.6,
+      "pesos": {
+        "marcador_ordinales": 8.0,
+        "cuenta_objetivos": 1.0
+      }
+    },
+    {
+      "nombre": "detector_punto_vineta",
+      "clase": "punto_vineta",
+      "sesgo": -0.7,
+      "pesos": {
+        "marcador_vinetas": 9.0,
+        "proporcion_cortas": 0.8
+      }
+    },
+    {
+      "nombre": "detector_punto_parrafo",
+      "clase": "punto_parrafo",
+      "sesgo": -0.9,
+      "pesos": {
+        "proporcion_largas": 2.5,
+        "marcador_ordinales": -1.5,
+        "marcador_decimales": -1.5,
+        "marcador_vinetas": -1.0
+      }
+    },
+    {
+      "nombre": "detector_bibliografia",
+      "clase": "bibliografia",
+      "sesgo": -0.5,
+      "pesos": {
+        "cuenta_bibliografia": 9.0,
+        "cuenta_anexo": 3.0,
+        "marcador_comillas": 1.5
+      }
+    },
+    {
+      "nombre": "detector_anexo",
+      "clase": "anexo",
+      "sesgo": -0.8,
+      "pesos": {
+        "cuenta_anexo": 9.0,
+        "cuenta_bibliografia": 1.0
+      }
+    },
+    {
+      "nombre": "detector_cronograma",
+      "clase": "cronograma",
+      "sesgo": -0.6,
+      "pesos": {
+        "cuenta_cronograma": 8.0,
+        "cuenta_clase": 5.0,
+        "cuenta_evaluacion": 2.0
+      }
+    },
+    {
+      "nombre": "detector_estructura_desconocida",
+      "clase": "estructura_desconocida",
+      "sesgo": -0.55,
+      "pesos": {
+        "desconocidas_total": 9.0,
+        "desconocidas_distintas": 4.0,
+        "proporcion_mayusculas": 1.5
+      }
+    },
+    {
+      "nombre": "detector_membrete",
+      "clase": "membrete",
+      "sesgo": -0.8,
+      "pesos": {
+        "bordes_repetidos": 6.0,
+        "lineas_por_pagina": 0.25
+      }
+    }
+  ]
+}

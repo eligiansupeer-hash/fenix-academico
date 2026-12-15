@@ -1,0 +1,5 @@
+perfiles/*.json
+cache/*
+neuronas_aprendidas.json
+pesos_aprendidos.json
+__pycache__/
