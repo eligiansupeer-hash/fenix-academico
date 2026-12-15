@@ -1,0 +1,337 @@
+{
+  "calibracion": {
+    "a": -0.066904,
+    "b": 1.162581,
+    "identidad": false,
+    "tipo": "platt"
+  },
+  "calibracion_interna": {
+    "documentos_calibracion": [
+      "09-ingenieria-utn-simulacion-2023"
+    ],
+    "tipo": "interna"
+  },
+  "desvio": [
+    0.053381,
+    0.342999,
+    0.283097,
+    0.611509,
+    0.241642,
+    0.19736,
+    0.256519,
+    0.277261,
+    0.362941,
+    0.254088,
+    0.373089,
+    0.453079,
+    0.336386,
+    0.176853,
+    0.249353,
+    0.356083,
+    0.48076,
+    0.153186,
+    0.355305,
+    0.480647
+  ],
+  "experto": "contenidos",
+  "features": [
+    "tamano_rel",
+    "negrita",
+    "mayusculas",
+    "sangria_norm",
+    "y_rel",
+    "es_vineta",
+    "palabras_norm",
+    "largo_norm",
+    "termina_conector",
+    "termina_dos_puntos",
+    "empieza_numeral",
+    "empieza_minuscula",
+    "contiene_anio",
+    "contiene_rango_paginas",
+    "contiene_comillas",
+    "contiene_etiqueta",
+    "en_bibliografia",
+    "salto_pagina_previo",
+    "cambio_estilo_previo",
+    "linea_larga"
+  ],
+  "features_version": 1,
+  "media": [
+    1.00198,
+    0.145342,
+    0.157266,
+    0.38227,
+    0.472262,
+    0.040599,
+    0.402838,
+    0.45906,
+    0.15609,
+    0.069373,
+    0.167127,
+    0.28853,
+    0.130075,
+    0.032322,
+    0.066614,
+    0.148995,
+    0.362633,
+    0.024044,
+    0.148207,
+    0.362239
+  ],
+  "pesos": [
+    0.001602,
+    0.1609,
+    -0.340149,
+    -0.115495,
+    0.102351,
+    -0.42074,
+    -0.042358,
+    0.202925,
+    -0.013892,
+    -0.216433,
+    0.575935,
+    0.125268,
+    -0.179971,
+    -0.007688,
+    -0.184371,
+    -0.13936,
+    -0.725553,
+    -0.082786,
+    0.022698,
+    0.143527
+  ],
+  "provenance": {
+    "commit": "3a5d56e",
+    "documentos": [
+      "01-filosofia-social-2026-programa",
+      "01-humanidades-unlp-introduccion-filosofia-2023",
+      "02-programa-de-estudia-2026rsa",
+      "03-programa-de-estudio-y-de-examen-2026",
+      "04-programa-de-la-asignatura-2026",
+      "05-economicas-uncuyo-contabilidad-avanzada-2020",
+      "07-exactas-unc-fisica-general-2026",
+      "09-ingenieria-utn-simulacion-2023"
+    ],
+    "ejemplos": 2537,
+    "estado": "experimental",
+    "experimental": true,
+    "fecha": "2026-12-15",
+    "metricas_lodo": {
+      "brier": 0.0275,
+      "cobertura": 0.5183,
+      "ece": 0.0478,
+      "f1_macro": 0.5554,
+      "f1_macro_baseline": 0.5986,
+      "folds": 8,
+      "mejora_f1_macro": -0.0432,
+      "peor_delta": -0.3703,
+      "por_fold": {
+        "01-filosofia-social-2026-programa": {
+          "brier": 0.0033,
+          "cobertura": 0.5409,
+          "delta_f1_macro": 0.4238,
+          "ece": 0.0432,
+          "error_aceptado": 0.0,
+          "especificidad": 1.0,
+          "f1_macro": 1.0,
+          "f1_macro_baseline": 0.5762,
+          "n": 318,
+          "precision": 1.0,
+          "recall": 1.0,
+          "tasa_rechazo_anti": null
+        },
+        "01-humanidades-unlp-introduccion-filosofia-2023": {
+          "brier": 0.0015,
+          "cobertura": 0.7023,
+          "delta_f1_macro": 0.0264,
+          "ece": 0.032,
+          "error_aceptado": 0.0,
+          "especificidad": 1.0,
+          "f1_macro": 0.5,
+          "f1_macro_baseline": 0.4736,
+          "n": 299,
+          "precision": 0.0,
+          "recall": 0.0,
+          "tasa_rechazo_anti": null
+        },
+        "02-programa-de-estudia-2026rsa": {
+          "brier": 0.0355,
+          "cobertura": 0.6677,
+          "delta_f1_macro": -0.1219,
+          "ece": 0.0138,
+          "error_aceptado": 0.0386,
+          "especificidad": 1.0,
+          "f1_macro": 0.4901,
+          "f1_macro_baseline": 0.612,
+          "n": 310,
+          "precision": 0.0,
+          "recall": 0.0,
+          "tasa_rechazo_anti": null
+        },
+        "03-programa-de-estudio-y-de-examen-2026": {
+          "brier": 0.1029,
+          "cobertura": 0.6986,
+          "delta_f1_macro": 0.0036,
+          "ece": 0.0933,
+          "error_aceptado": 0.1164,
+          "especificidad": 1.0,
+          "f1_macro": 0.4691,
+          "f1_macro_baseline": 0.4655,
+          "n": 418,
+          "precision": 0.0,
+          "recall": 0.0,
+          "tasa_rechazo_anti": null
+        },
+        "04-programa-de-la-asignatura-2026": {
+          "brier": 0.0518,
+          "cobertura": 0.4922,
+          "delta_f1_macro": -0.3703,
+          "ece": 0.0168,
+          "error_aceptado": 0.0573,
+          "especificidad": 1.0,
+          "f1_macro": 0.4852,
+          "f1_macro_baseline": 0.8555,
+          "n": 319,
+          "precision": 0.0,
+          "recall": 0.0,
+          "tasa_rechazo_anti": null
+        },
+        "05-economicas-uncuyo-contabilidad-avanzada-2020": {
+          "brier": 0.0074,
+          "cobertura": 0.3555,
+          "delta_f1_macro": -0.2336,
+          "ece": 0.0483,
+          "error_aceptado": 0.0044,
+          "especificidad": 1.0,
+          "f1_macro": 0.4989,
+          "f1_macro_baseline": 0.7325,
+          "n": 633,
+          "precision": 0.0,
+          "recall": 0.0,
+          "tasa_rechazo_anti": null
+        },
+        "07-exactas-unc-fisica-general-2026": {
+          "brier": 0.0021,
+          "cobertura": 0.3902,
+          "delta_f1_macro": -0.0607,
+          "ece": 0.0361,
+          "error_aceptado": 0.0,
+          "especificidad": 1.0,
+          "f1_macro": 0.5,
+          "f1_macro_baseline": 0.5607,
+          "n": 123,
+          "precision": 0.0,
+          "recall": 0.0,
+          "tasa_rechazo_anti": null
+        },
+        "09-ingenieria-utn-simulacion-2023": {
+          "brier": 0.0153,
+          "cobertura": 0.2991,
+          "delta_f1_macro": -0.0131,
+          "ece": 0.0989,
+          "error_aceptado": 0.0,
+          "especificidad": 1.0,
+          "f1_macro": 0.5,
+          "f1_macro_baseline": 0.5131,
+          "n": 117,
+          "precision": 0.0,
+          "recall": 0.0,
+          "tasa_rechazo_anti": null
+        }
+      },
+      "tasa_rechazo_anti": null
+    },
+    "sha256_entrenamiento": "23c788d4ad378bbefa975ff72fee1237e5d163bab6331b2cfd957b0552ba174a",
+    "split": "train_8_lodo_lofo"
+  },
+  "rangos_entrenamiento": {
+    "cambio_estilo_previo": [
+      0.0,
+      1.0
+    ],
+    "contiene_anio": [
+      0.0,
+      1.0
+    ],
+    "contiene_comillas": [
+      0.0,
+      1.0
+    ],
+    "contiene_etiqueta": [
+      0.0,
+      1.0
+    ],
+    "contiene_rango_paginas": [
+      0.0,
+      1.0
+    ],
+    "empieza_minuscula": [
+      0.0,
+      1.0
+    ],
+    "empieza_numeral": [
+      0.0,
+      1.0
+    ],
+    "en_bibliografia": [
+      0.0,
+      1.0
+    ],
+    "es_vineta": [
+      0.0,
+      1.0
+    ],
+    "largo_norm": [
+      0.0083,
+      0.9833
+    ],
+    "linea_larga": [
+      0.0,
+      1.0
+    ],
+    "mayusculas": [
+      0.0,
+      1.0
+    ],
+    "negrita": [
+      0.0,
+      1.0
+    ],
+    "palabras_norm": [
+      0.05,
+      1.15
+    ],
+    "salto_pagina_previo": [
+      0.0,
+      1.0
+    ],
+    "sangria_norm": [
+      0.0,
+      2.0
+    ],
+    "tamano_rel": [
+      0.685,
+      2.0851
+    ],
+    "termina_conector": [
+      0.0,
+      1.0
+    ],
+    "termina_dos_puntos": [
+      0.0,
+      1.0
+    ],
+    "y_rel": [
+      0.0442,
+      0.9577
+    ]
+  },
+  "sesgo": -2.126004,
+  "tipo_modelo": "scorecard_lineal_l2+platt",
+  "umbral_abstencion": {
+    "alta": 0.7294,
+    "baja": 0.1
+  },
+  "version": 1
+}

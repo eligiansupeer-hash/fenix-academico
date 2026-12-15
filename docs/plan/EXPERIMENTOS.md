@@ -18,3 +18,11 @@
 ## E-003 — F2 contabilidad y F3 fuente/fidelidad/líneas
 - `tools/cobertura.py --todos` ejecutado en solo lectura sobre 33 proyectos; reporta categorías por línea y desconocidas con página/índice (diagnóstico, sin cambiar parsed).
 - Suite completa: 834 tests verdes; ruff limpio.
+
+## E-004 — F6 corpus de evidencia y expertos
+- Corpus offline: 10 documentos (8 train / 2 holdout), 10.131 ejemplos; 1 no alineado, 0 conflictos. Anti-ejemplos: 0 en plantillas actuales (campos aún vacíos).
+- Citas LODO F1 0.9025 vs baseline 0.836, pero peor documento -0.3795.
+- Contenidos LODO F1 0.5554 vs baseline 0.5986 (mejora -0.0432).
+- Macroestructura LODO F1 0.4967 vs baseline 0.5914 (mejora -0.0947).
+- Los tres quedan `experimental: true`; no se consumen por defecto ni reemplazan al parser. Artefactos en `profiles/expertos/`.
+- Sidecar `fenix expertos <proyecto>` escribe solo `work/expertos.json`.

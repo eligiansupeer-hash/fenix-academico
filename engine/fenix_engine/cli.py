@@ -29,7 +29,7 @@ from .parse import (
     parsear_proyecto,
     sanear_ocr,
 )
-from .paths import crear, leer_json, proyecto
+from .paths import crear, leer_json, proyecto, raiz
 from .reparar import verificar
 
 PENDIENTES = {
@@ -365,6 +365,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     ln.add_argument("proyecto")
 
+    ex = sub.add_parser(
+        "expertos",
+        help="aplica expertos experimentales y escribe work/expertos.json (sidecar)",
+    )
+    ex.add_argument("proyecto")
+
     v = sub.add_parser(
         "validate", help="verifica restricciones duras sobre work/parsed.json"
     )
@@ -470,6 +476,24 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"[ok] {datos['totales']['lineas']} línea(s) en "
             f"{datos['totales']['fuentes']} fuente(s) -> {ruta / 'work' / 'lineas.json'}"
+        )
+        return 0
+
+    if args.cmd == "expertos":
+        from .expertos import predecir_proyecto
+
+        ruta = proyecto(args.proyecto)
+        modelos_dir = (
+            Path(__file__).resolve().parents[2] / "profiles" / "expertos"
+        )
+        sidecar = predecir_proyecto(
+            ruta,
+            corpus_dir=raiz() / "evidencia",
+            modelos_dir=modelos_dir,
+        )
+        print(
+            f"[ok] {len(sidecar['predicciones'])} predicción(es) -> "
+            f"{ruta / 'work' / 'expertos.json'}"
         )
         return 0
 

@@ -13,7 +13,7 @@ Gobernanza única: esta carpeta `docs/plan/`. No se usa `.fenix_roadmap/`.
 | Aceptación humana (`tools/aceptacion.py --aceptacion`) | 316 ok / 18 fallan de 334 filas humanas; cobertura 334/702 (48 %); muestra insuficiente |
 | Evaluador de nodos (`tools/evaluar_parser.py`) | 71/284 exacto literal (25 %); 181/284 exacto normalizado por marcadores (63,7 %); citas 416/516 literales |
 | Validador (`tools/validar.py --todos`) | 10 proyectos auditados, 0 hallazgos |
-| Runtime | 33 proyectos, 10 verdades humanas, 0 `lineas.json`, 11 `fidelidad.json` |
+| Runtime | 33 proyectos, 10 verdades humanas, 33 `lineas.json` (backfill sin tocar raw/verdad/extracted), 11 `fidelidad.json` |
 | Partición | 8 train / 2 holdout congelados en `MANIFIESTO_PARTICION.json` |
 
 La diferencia entre literal y normalizado es diagnóstica: la plantilla escribe
@@ -31,7 +31,7 @@ pérdidas: la literal sigue siendo la oficial.
 | F3 Fidelidad/fuente/líneas/versión | Hecha | `fuentes.py` único; `fidelity` y `--fidelidad` sin reingesta; gate rota/dudosa/sin_fidelidad; `lineas` por defecto + `--sin-lineas` + backfill; hashes de dependencias |
 | F4 Verdad v2 | Hecha | `orden_corpus` con `{texto, pertenencia, pagina, nota?, anti?}`; `anti_ejemplos` con `{tipo, texto, nota?}`; esquema 2 |
 | F5 UI plantilla | Parcial | Selector por estado, inserción incremental, casilla anti sincronizada, notas adjuntas; falta prellenado/pegado múltiple y anti desde revisor |
-| F6 Evidencia y expertos | Pendiente/en curso | CLI offline, corpus alineado, features, LODO/LOFO, sidecar; experimental sin tocar el parser |
+| F6 Evidencia y expertos | Hecha (experimental) | Corpus 10 docs/10.131 ejemplos; alineación; 3 expertos LODO/LOFO; sidecar `work/expertos.json`; todos experimentales porque no superan baseline sin caer en peor doc |
 | F7 Calibración | Pendiente | No modificar pesos sin mejora LODO demostrada |
 | F8–F13 | Pendientes | Documentadas en el roadmap consolidado |
 
