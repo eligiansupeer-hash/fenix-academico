@@ -509,6 +509,10 @@ def validar(v: dict) -> list[str]:
                 errores.append(
                     f"orden_corpus[{indice}].pagina: debe ser número o texto"
                 )
+            if "anti" in linea and not isinstance(linea.get("anti"), bool):
+                errores.append(
+                    f"orden_corpus[{indice}].anti: debe ser booleano"
+                )
     anti_ejemplos = datos.get("anti_ejemplos", [])
     if not isinstance(anti_ejemplos, list):
         errores.append("anti_ejemplos: debe ser una lista")

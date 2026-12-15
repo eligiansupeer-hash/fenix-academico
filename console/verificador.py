@@ -2285,6 +2285,7 @@ def titulo_observaciones(abierto: bool) -> str:
 
 
 ANTI_TIPOS = (
+    "cátedra",
     "unidad",
     "punto",
     "subpunto",
@@ -2302,6 +2303,7 @@ PERTENENCIAS_CORPUS = (
     "fundamentación",
     "objetivos",
     "contenidos",
+    "cátedra",
     "unidad",
     "punto",
     "subpunto",
@@ -2340,6 +2342,7 @@ def normalizar_orden_corpus(valores: object) -> list[dict]:
         return []
     salida: list[dict] = []
     for valor in valores:
+        anti = False
         if isinstance(valor, str):
             texto = valor.strip()
             pertenencia = ""
@@ -2350,8 +2353,11 @@ def normalizar_orden_corpus(valores: object) -> list[dict]:
             pertenencia = str(valor.get("pertenencia") or "").strip()
             pagina = _pagina_corpus(valor.get("pagina"))
             nota = str(valor.get("nota") or "").strip()
+            anti = bool(valor.get("anti"))
         else:
             continue
+        if isinstance(valor, str):
+            anti = False
         if texto:
             item = {
                 "texto": texto,
@@ -2360,6 +2366,8 @@ def normalizar_orden_corpus(valores: object) -> list[dict]:
             }
             if nota:
                 item["nota"] = nota
+            if anti:
+                item["anti"] = True
             salida.append(item)
     return salida
 
@@ -5754,6 +5762,7 @@ class Verificador(tk.Tk):
         nota: str = "",
         indice: int | None = None,
         enfocar: bool = True,
+        anti: bool = False,
     ) -> dict | None:
         interior = self.__dict__.get("_pl_orden_corpus_interior")
         if interior is None:
@@ -5821,6 +5830,22 @@ class Verificador(tk.Tk):
             font=("DejaVu Sans", 7),
         )
         boton_nota.pack(side="left", padx=(0, 2))
+        var_anti = tk.BooleanVar(value=bool(anti))
+        check_anti = tk.Checkbutton(
+            derecha,
+            text="anti",
+            variable=var_anti,
+            bg=BG,
+            fg=MUTED,
+            activebackground=BG,
+            activeforeground=FG,
+            selectcolor="#ffffff",
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+            font=("DejaVu Sans", 7),
+        )
+        check_anti.pack(side="left", padx=(0, 2))
         entrada = {
             "frame": contenedor,
             "fila": fila,
@@ -5833,6 +5858,9 @@ class Verificador(tk.Tk):
             "entry_pagina": entrada_pagina,
             "boton_nota": boton_nota,
             "nota_visible": bool(str(nota or "").strip()),
+            "var_anti": var_anti,
+            "check_anti": check_anti,
+            "anti_row": None,
         }
         for texto_boton, delta in (("↑", -1), ("↓", 1)):
             tk.Button(
@@ -5899,9 +5927,23 @@ class Verificador(tk.Tk):
             "<<ComboboxSelected>>",
             lambda _e: self._pl_actualizar_titulos_corpus(),
         )
+        check_anti.configure(
+            command=lambda e=entrada: self._pl_orden_corpus_anti_toggle(e)
+        )
+        entry.bind(
+            "<KeyRelease>",
+            lambda _e, e=entrada: self._pl_orden_corpus_sincronizar_anti(e),
+            add="+",
+        )
         nota_texto.bind(
             "<KeyRelease>",
             lambda _e, e=entrada: self._pl_orden_corpus_nota_cambio(e),
+            add="+",
+        )
+        nota_texto.bind(
+            "<KeyRelease>",
+            lambda _e, e=entrada: self._pl_orden_corpus_sincronizar_anti(e),
+            add="+",
         )
         for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             nota_texto.bind(
@@ -5938,6 +5980,94 @@ class Verificador(tk.Tk):
                 boton.configure(text="nota ✓" if texto else "+ nota")
             except tk.TclError:
                 pass
+
+    def _pl_anti_tipo_para_orden(self, entrada: dict) -> str:
+        pertenencia = str(entrada.get("pertenencia", entrada["var"]).get() or "").strip().lower()
+        if pertenencia in ANTI_TIPOS:
+            return pertenencia
+        return "otro"
+
+    def _pl_orden_corpus_sincronizar_anti(self, entrada: dict) -> None:
+        anti = entrada.get("anti_row")
+        if anti is None:
+            return
+        texto = entrada["var"].get()
+        nota = self._pl_orden_corpus_texto_nota(entrada)
+        try:
+            actual = anti["texto"].get("1.0", "end-1c")
+            if actual != texto:
+                anti["texto"].delete("1.0", "end")
+                anti["texto"].insert("1.0", texto)
+        except tk.TclError:
+            return
+        nota_anti = self._pl_anti_texto_nota(anti)
+        if nota_anti != nota:
+            try:
+                anti["nota_texto"].delete("1.0", "end")
+                if nota:
+                    anti["nota_texto"].insert("1.0", nota)
+                if nota and not anti.get("nota_visible"):
+                    anti["marco_nota"].pack(fill="x", padx=(4, 4), pady=(2, 3))
+                    anti["nota_visible"] = True
+                self._pl_anti_nota_cambio(anti)
+            except tk.TclError:
+                pass
+
+    def _pl_orden_corpus_anti_toggle(self, entrada: dict) -> None:
+        activo = bool(entrada["var_anti"].get())
+        if activo:
+            if entrada.get("anti_row") is not None:
+                return
+            anti = self._pl_anti_agregar(
+                self._pl_anti_tipo_para_orden(entrada),
+                entrada["var"].get(),
+                self._pl_orden_corpus_texto_nota(entrada),
+                enfocar=False,
+            )
+            entrada["anti_row"] = anti
+            if anti is not None:
+                anti["origen_orden"] = entrada
+            self._pl_actualizar_titulos_corpus()
+            return
+        anti = entrada.get("anti_row")
+        entrada["anti_row"] = None
+        if anti is not None:
+            anti["origen_orden"] = None
+            self._pl_anti_quitar(anti)
+
+    def _pl_vincular_antis_orden(self) -> None:
+        """Reconecta checkboxes anti con filas de Anti-ejemplos tras cargar."""
+        usados: set[int] = set()
+        for orden in self.__dict__.get("_pl_orden_corpus_entradas") or []:
+            if not orden.get("var_anti") or not orden["var_anti"].get():
+                continue
+            if orden.get("anti_row") is not None:
+                continue
+            texto = orden["var"].get().strip()
+            candidato = next(
+                (
+                    anti
+                    for anti in self.__dict__.get("_pl_anti_entradas") or []
+                    if id(anti) not in usados
+                    and anti.get("origen_orden") is None
+                    and anti["texto"].get("1.0", "end-1c").strip() == texto
+                ),
+                None,
+            )
+            if candidato is not None:
+                usados.add(id(candidato))
+                orden["anti_row"] = candidato
+                candidato["origen_orden"] = orden
+            else:
+                anti = self._pl_anti_agregar(
+                    self._pl_anti_tipo_para_orden(orden),
+                    texto,
+                    self._pl_orden_corpus_texto_nota(orden),
+                    enfocar=False,
+                )
+                orden["anti_row"] = anti
+                if anti is not None:
+                    anti["origen_orden"] = orden
 
     def _pl_orden_corpus_alternar_nota(self, entrada: dict) -> None:
         marco = entrada.get("marco_nota")
@@ -5984,6 +6114,18 @@ class Verificador(tk.Tk):
         entrada["nota_texto"].insert("1.0", nota_otra)
         otra["nota_texto"].delete("1.0", "end")
         otra["nota_texto"].insert("1.0", nota_actual)
+        # El estado anti viaja con la fila movida (var_anti y vínculo).
+        anti_a, anti_b = entrada.get("anti_row"), otra.get("anti_row")
+        var_a, var_b = entrada["var_anti"].get(), otra["var_anti"].get()
+        entrada["var_anti"].set(var_b)
+        otra["var_anti"].set(var_a)
+        entrada["anti_row"], otra["anti_row"] = anti_b, anti_a
+        if anti_b is not None:
+            anti_b["origen_orden"] = entrada
+        if anti_a is not None:
+            anti_a["origen_orden"] = otra
+        self._pl_orden_corpus_sincronizar_anti(entrada)
+        self._pl_orden_corpus_sincronizar_anti(otra)
         for fila in (entrada, otra):
             tiene = bool(self._pl_orden_corpus_texto_nota(fila).strip())
             marco = fila.get("marco_nota")
@@ -6006,6 +6148,11 @@ class Verificador(tk.Tk):
             self._pl_orden_corpus_entradas.remove(entrada)
         except ValueError:
             return
+        anti = entrada.get("anti_row")
+        entrada["anti_row"] = None
+        if anti is not None:
+            anti["origen_orden"] = None
+            self._pl_anti_quitar(anti)
         try:
             entrada["frame"].destroy()
         except tk.TclError:
@@ -6022,6 +6169,10 @@ class Verificador(tk.Tk):
                     "pertenencia": entrada.get("pertenencia", entrada["var"]).get(),
                     "pagina": entrada.get("pagina", entrada["var"]).get(),
                     "nota": self._pl_orden_corpus_texto_nota(entrada),
+                    "anti": bool(
+                        entrada.get("var_anti")
+                        and entrada["var_anti"].get()
+                    ),
                 }
                 for entrada in filas
             ]
@@ -6044,6 +6195,7 @@ class Verificador(tk.Tk):
                 valor.get("pagina", ""),
                 valor.get("nota", ""),
                 enfocar=False,
+                anti=bool(valor.get("anti")),
             )
         self._pl_actualizar_titulos_corpus()
 
@@ -6171,7 +6323,7 @@ class Verificador(tk.Tk):
         marco_nota = tk.Frame(contenedor, bg=BG)
         tk.Label(
             marco_nota,
-            text="nota:",
+            text="nota (por qué no es):",
             bg=BG,
             fg=MUTED,
             font=("DejaVu Sans", 7),
@@ -6232,6 +6384,16 @@ class Verificador(tk.Tk):
             self._pl_anti_entradas.remove(entrada)
         except ValueError:
             return
+        origen = entrada.get("origen_orden")
+        entrada["origen_orden"] = None
+        if origen is not None:
+            origen["anti_row"] = None
+            var = origen.get("var_anti")
+            if var is not None:
+                try:
+                    var.set(False)
+                except tk.TclError:
+                    pass
         try:
             entrada["frame"].destroy()
         except tk.TclError:
@@ -8369,6 +8531,7 @@ class Verificador(tk.Tk):
         )
         self._pl_orden_corpus_cargar(datos.get("orden_corpus") or [])
         self._pl_anti_cargar(datos.get("anti_ejemplos") or [])
+        self._pl_vincular_antis_orden()
         self._pl_actualizar_titulos_corpus()
         self._pl_revision = _revision_de(datos)
         self._pl_hallazgos = []

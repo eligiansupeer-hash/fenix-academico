@@ -2835,6 +2835,45 @@ def test_guardar_y_autoguardar_no_disparan_aprendizaje(tmp_path, monkeypatch):
 # ------------------------------------------ selector por estado de plantilla
 
 
+def test_anti_ejemplo_cita_de_portada_con_nota_explicativa():
+    """Caso real: una cita que aparece en portada no es bibliografía de estudio."""
+    from fenix_engine import verdad as modulo_verdad
+
+    verdad = construir_verdad(
+        [],
+        documento="programa.pdf",
+        metadatos={},
+        orden_corpus=[
+            {
+                "texto": "Cita que aparece en portada",
+                "pertenencia": "portada",
+                "pagina": 1,
+                "nota": "no es bibliografía de estudio de la cátedra",
+                "anti": True,
+            }
+        ],
+        anti_ejemplos=[
+            {
+                "tipo": "cita",
+                "texto": "Cita que aparece en portada",
+                "nota": "no es bibliografía de estudio de la cátedra",
+            }
+        ],
+    )
+    assert verdad["anti_ejemplos"] == [
+        {
+            "tipo": "cita",
+            "texto": "Cita que aparece en portada",
+            "nota": "no es bibliografía de estudio de la cátedra",
+        }
+    ]
+    assert verdad["orden_corpus"][0]["anti"] is True
+    assert verdad["orden_corpus"][0]["nota"] == (
+        "no es bibliografía de estudio de la cátedra"
+    )
+    assert modulo_verdad.validar(verdad) == []
+
+
 def test_estado_plantilla_distingue_completa_borrador_y_sin(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
@@ -3120,6 +3159,7 @@ def test_normalizar_orden_corpus_y_anti_ejemplos():
                 "pertenencia": "unidad",
                 "pagina": "3",
                 "nota": "  empieza en la pág. 3  ",
+                "anti": True,
             },
             {"texto": "Introducción", "pertenencia": "subtítulo", "pagina": ""},
         ]
@@ -3130,6 +3170,7 @@ def test_normalizar_orden_corpus_y_anti_ejemplos():
             "pertenencia": "unidad",
             "pagina": 3,
             "nota": "empieza en la pág. 3",
+            "anti": True,
         },
         {"texto": "Introducción", "pertenencia": "subtítulo", "pagina": ""},
     ]
@@ -3171,6 +3212,7 @@ def test_construir_y_recargar_verdad_con_corpus_y_anti(tmp_path, monkeypatch):
                 "pertenencia": "portada",
                 "pagina": 1,
                 "nota": "observación adjunta",
+                "anti": True,
             },
             {"texto": "Unidad I", "pertenencia": "unidad", "pagina": "4"},
         ],
@@ -3190,6 +3232,7 @@ def test_construir_y_recargar_verdad_con_corpus_y_anti(tmp_path, monkeypatch):
             "pertenencia": "portada",
             "pagina": 1,
             "nota": "observación adjunta",
+            "anti": True,
         },
         {"texto": "Unidad I", "pertenencia": "unidad", "pagina": 4},
     ]
@@ -3211,10 +3254,12 @@ def test_validar_rechaza_corpus_o_anti_mal_tipados(tmp_path, monkeypatch):
         "ok",
         3,
         {"texto": "U", "pertenencia": "unidad", "pagina": 1, "nota": 5},
+        {"texto": "V", "pertenencia": "unidad", "pagina": 2, "anti": "sí"},
     ]
     verdad["anti_ejemplos"] = [{"tipo": "cita", "texto": 7, "nota": []}]
     errores = modulo_verdad.validar(verdad)
     assert any("orden_corpus[1]" in e for e in errores)
     assert any("orden_corpus[2].nota" in e for e in errores)
+    assert any("orden_corpus[3].anti" in e for e in errores)
     assert any("anti_ejemplos[0].texto" in e for e in errores)
     assert any("anti_ejemplos[0].nota" in e for e in errores)
