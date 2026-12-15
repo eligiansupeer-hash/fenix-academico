@@ -5,3 +5,4 @@
 {"id": "E-006", "fecha": "2026-12-15", "fases": ["F10_parcial", "F11_parcial"], "proveedores": "cooldown_30s+http_real", "aprendizaje": "rechaza_verdad_in_sample", "pendientes": ["layout/OCR", "inducir_holdout", "errores.jsonl", "F8", "F9", "F12", "F13"]}
 {"id": "E-007", "fecha": "2026-12-15", "fase": "F5_ui", "cambio": "modo_enfoque_formato_anti", "ventana": "sin_cambio_de_tamano", "restaura_layout": true}
 {"id": "E-008", "fecha": "2026-12-15", "fase": "F4/F5_ui", "cambio": "tarjetas_estructurales+14_niveles", "campo": "orden_corpus[].nivel", "compatibilidad": "v2_sin_nivel_ok", "consumo": "evidencia_macroestructura"}
+{"id": "E-009", "fecha": "2026-12-15", "fase": "F5_ui", "cambio": "color_por_nivel_jerarquico", "niveles": 14, "colores_unicos": 14}

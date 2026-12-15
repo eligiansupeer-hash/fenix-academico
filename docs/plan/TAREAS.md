@@ -55,6 +55,8 @@ Comando de reproducción: `python tools/aceptacion.py --aceptacion --detalle`.
 - [x] UI tarjetas estructurales: conmutador contenido/estructura y campo
       `nivel` con 14 niveles jerárquicos; alimenta el corpus de evidencia
       (macroestructura, clase = nivel) y se valida en verdad v2.
+- [x] UI color por nivel estructural (fondo, borde e insignia distintos)
+      para detectar de un vistazo un nivel mal asignado.
 - [x] F6: corpus de evidencia y expertos LODO/LOFO (experimentales; no reemplazan parser).
 - [ ] F7: medir calibración de señales/bosque sin escribir sin mejora LODO.
 - [ ] F8–F13: según roadmap consolidado.

@@ -47,3 +47,7 @@
 - `orden_corpus[].nivel` aditivo (clave canónica); plantillas viejas sin `nivel` siguen válidas.
 - UI Plantilla: conmutador tarjetas de contenido / tarjetas estructurales; cada tarjeta estructural muestra número, texto, nivel, pertenencia, página, nota y anti, con ↑↓×.
 - `evidencia.py` usa `nivel` como clase de macroestructura con origen `orden_corpus`.
+
+## E-009 — Color por nivel jerárquico
+- Paleta de 14 fondos/bordes distintos para los niveles estructurales; la tarjeta y la insignia de orden toman el color al elegir el nivel y se actualizan al moverla o cambiarla.
+- Test verifica 14 fondos y bordes únicos y normalización de etiquetas.

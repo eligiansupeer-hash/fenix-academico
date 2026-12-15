@@ -2319,6 +2319,36 @@ PERTENENCIAS_CORPUS = (
 NIVELES_ESTRUCTURALES_ETIQUETAS = tuple(
     etiqueta for _clave, etiqueta in NIVELES_ESTRUCTURALES
 )
+# Un color por nivel jerárquico (fondo suave, borde/insignia fuerte). Sirve
+# para recorrer las tarjetas estructurales de un vistazo y detectar un nivel
+# mal asignado sin leer cada combo.
+COLORES_NIVEL_ESTRUCTURAL = {
+    "titulo_principal": ("#f7d9de", "#9b1c2e"),
+    "subtitulo": ("#ffe1cf", "#b84a12"),
+    "seccion": ("#ffefc2", "#8f6500"),
+    "subseccion": ("#e8f2c4", "#5a7a12"),
+    "apartado": ("#d6f0d8", "#2b7432"),
+    "subapartado": ("#c9eee8", "#14756a"),
+    "epigrafe": ("#c9e9f5", "#176b8a"),
+    "subepigrafe": ("#d6e3fa", "#2a579c"),
+    "inciso": ("#e3d9f7", "#55359b"),
+    "subinciso": ("#f1d6ee", "#8a2e80"),
+    "parrafo": ("#f8d9e4", "#a12d5c"),
+    "subparrafo": ("#e9dfca", "#73562b"),
+    "pie_pagina": ("#e6e6e6", "#5c5c5c"),
+    "encabezado": ("#d9dce8", "#4a5273"),
+}
+COLOR_NIVEL_SIN_ASIGNAR = (BG, BG_HUE, MUTED)
+
+
+def color_nivel_estructural(valor: object) -> tuple[str, str, str]:
+    """Devuelve ``(fondo, borde, texto_insignia)`` para un nivel estructural."""
+    clave = normalizar_nivel_estructural(valor)
+    color = COLORES_NIVEL_ESTRUCTURAL.get(clave)
+    if color is None:
+        return (BG, BG_HUE, MUTED)
+    fondo, borde = color
+    return (fondo, borde, "#ffffff")
 
 
 def _pagina_corpus(valor: object) -> int | str:
@@ -6071,9 +6101,9 @@ class Verificador(tk.Tk):
             text="",
             width=3,
             anchor="e",
-            bg=BG,
+            bg=BG_HUE,
             fg=MUTED,
-            font=("DejaVu Sans", 8),
+            font=("DejaVu Sans", 8, "bold"),
         )
         numero.pack(side="left")
         var = tk.StringVar(value=str(texto or ""))
@@ -6093,13 +6123,14 @@ class Verificador(tk.Tk):
         fila_datos.pack(fill="x", padx=2, pady=(2, 2))
         nivel_mostrado = etiqueta_nivel_estructural(nivel)
         var_nivel = tk.StringVar(value=nivel_mostrado)
-        tk.Label(
+        label_nivel = tk.Label(
             fila_datos,
             text="nivel:",
             bg=BG,
             fg=MUTED,
-            font=("DejaVu Sans", 7),
-        ).pack(side="left", padx=(22, 2))
+            font=("DejaVu Sans", 7, "bold"),
+        )
+        label_nivel.pack(side="left", padx=(22, 2))
         combo_nivel = ttk.Combobox(
             fila_datos,
             textvariable=var_nivel,
@@ -6164,7 +6195,10 @@ class Verificador(tk.Tk):
         entrada = {
             "frame": contenedor,
             "fila": fila,
+            "acciones": acciones,
+            "fila_datos": fila_datos,
             "numero": numero,
+            "label_nivel": label_nivel,
             "var": var,
             "entry": entry,
             "nivel": var_nivel,
@@ -6201,13 +6235,14 @@ class Verificador(tk.Tk):
             command=lambda e=entrada: self._pl_orden_corpus_quitar(e),
         ).pack(side="left")
         marco_nota = tk.Frame(contenedor, bg=BG)
-        tk.Label(
+        label_nota = tk.Label(
             marco_nota,
             text="nota:",
             bg=BG,
             fg=MUTED,
-            font=("DejaVu Sans", 7),
-        ).pack(side="left", padx=(0, 3))
+            font=("DejaVu Sans", 7, "bold"),
+        )
+        label_nota.pack(side="left", padx=(0, 3))
         nota_texto = tk.Text(
             marco_nota,
             height=2,
@@ -6226,6 +6261,7 @@ class Verificador(tk.Tk):
             nota_texto.insert("1.0", str(nota))
         nota_texto.pack(side="left", fill="x", expand=True)
         entrada["marco_nota"] = marco_nota
+        entrada["label_nota"] = label_nota
         entrada["nota_texto"] = nota_texto
         if entrada["nota_visible"]:
             marco_nota.pack(fill="x", padx=(24, 4), pady=(0, 3))
@@ -6240,7 +6276,12 @@ class Verificador(tk.Tk):
             )
         combo_nivel.bind(
             "<<ComboboxSelected>>",
-            lambda _e: self._pl_actualizar_titulos_corpus(),
+            lambda _e, e=entrada: self._pl_orden_corpus_color_cambio(e),
+            add="+",
+        )
+        combo_nivel.bind(
+            "<KeyRelease>",
+            lambda _e, e=entrada: self._pl_orden_corpus_color_cambio(e),
             add="+",
         )
         combo.bind(
@@ -6279,10 +6320,55 @@ class Verificador(tk.Tk):
         else:
             self._pl_orden_corpus_entradas.insert(indice, entrada)
         self._pl_orden_corpus_reempacar()
+        self._pl_orden_corpus_aplicar_color(entrada)
         self._pl_actualizar_titulos_corpus()
         if enfocar:
             entry.focus_set()
         return entrada
+
+    def _pl_orden_corpus_color_cambio(self, entrada: dict) -> None:
+        self._pl_orden_corpus_aplicar_color(entrada)
+        self._pl_actualizar_titulos_corpus()
+
+    def _pl_orden_corpus_aplicar_color(self, entrada: dict) -> None:
+        """Pinta la tarjeta con el color de su nivel jerárquico actual."""
+        var_nivel = entrada.get("nivel")
+        nivel = var_nivel.get() if var_nivel is not None else ""
+        fondo, borde, fg_insignia = color_nivel_estructural(nivel)
+        asignado = bool(normalizar_nivel_estructural(nivel))
+        try:
+            contenedor = entrada.get("frame")
+            if contenedor is not None:
+                contenedor.configure(bg=fondo, highlightbackground=borde)
+            for clave in (
+                "fila",
+                "acciones",
+                "fila_datos",
+                "marco_nota",
+                "label_nivel",
+                "label_nota",
+                "boton_nota",
+                "check_anti",
+            ):
+                widget = entrada.get(clave)
+                if widget is not None:
+                    widget.configure(bg=fondo)
+            check_anti = entrada.get("check_anti")
+            if check_anti is not None:
+                check_anti.configure(activebackground=fondo)
+            numero = entrada.get("numero")
+            if numero is not None:
+                numero.configure(
+                    bg=borde if asignado else BG_HUE,
+                    fg=fg_insignia,
+                )
+            acciones = entrada.get("acciones")
+            botones = acciones.winfo_children() if acciones is not None else []
+            for boton in botones:
+                if isinstance(boton, tk.Button):
+                    boton.configure(bg=fondo)
+        except tk.TclError:
+            pass
 
     def _pl_orden_corpus_texto_nota(self, entrada: dict) -> str:
         widget = entrada.get("nota_texto")
@@ -6462,6 +6548,7 @@ class Verificador(tk.Tk):
                 except tk.TclError:
                     pass
             self._pl_orden_corpus_nota_cambio(fila)
+            self._pl_orden_corpus_aplicar_color(fila)
         self._pl_actualizar_titulos_corpus()
 
     def _pl_orden_corpus_quitar(self, entrada: dict) -> None:

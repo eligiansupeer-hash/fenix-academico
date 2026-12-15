@@ -34,6 +34,7 @@ from verificador import (  # noqa: E402
     categoria_ui,
     claves_citas,
     coincidencias_documento,
+    color_nivel_estructural,
     comando_convertir_pdf,
     comando_render_pagina,
     comando_visor,
@@ -3370,3 +3371,19 @@ def test_modo_estructura_tarjetas_usa_niveles_y_vuelve_a_contenido():
     assert titulo_tarjetas_estructura(4) == (
         "Tarjetas estructurales · orden del documento (4)"
     )
+
+
+def test_cada_nivel_estructural_tiene_color_propio_y_distinto():
+    from fenix_engine.verdad import NIVELES_ESTRUCTURALES
+
+    colores = {
+        clave: color_nivel_estructural(clave) for clave, _ in NIVELES_ESTRUCTURALES
+    }
+    fondos = [color[0] for color in colores.values()]
+    bordes = [color[1] for color in colores.values()]
+    assert len(set(fondos)) == len(NIVELES_ESTRUCTURALES) == 14
+    assert len(set(bordes)) == len(NIVELES_ESTRUCTURALES) == 14
+    assert len(set(colores.values())) == 14
+    assert color_nivel_estructural("SECCIÓN") == colores["seccion"]
+    assert color_nivel_estructural("") == color_nivel_estructural("nivel raro")
+    assert color_nivel_estructural("seccion")[2] == "#ffffff"
