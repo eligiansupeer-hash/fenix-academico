@@ -82,3 +82,8 @@
 - `tools/validacion_ciega.py --salida docs/plan/VALIDACION_CIEGA.json`: 10/10 hashes del manifiesto ok.
 - Holdout: `02-humanidades-una-sistema-educativo-2016` simbólico 0/17 nodos normalizados, híbrido 0/17; `03-sociales-uba-luhmann-sociologia-2017` simbólico 12/13, híbrido 0/13; pérdidas 0.
 - Decisión: mantener default simbólico (`f1_macro_nodos_menor`, `nodos_normalizados_menor`, `cobertura_baja`). Tests metamórficos/adversarios agregados; CI y `verificar.sh` actualizados.
+
+## E-016 — Corrección de banda de abstención del experto de citas
+- Diagnóstico: el fold LODO `09-ingenieria-utn-simulacion-2023` tenía 14 citas positivas y 103 negativas; el modelo entrenado sin ese documento asignaba probabilidades 0.78–0.80 a las positivas, pero la banda interna 0.10–0.88 las abstenía todas (recall 0, F1 macro 0.5).
+- Cambio: `_umbrales_por_riesgo` devuelve la banda neutra fija 0.42–0.58 (el fallback previo); se conserva la abstención por rango OOD.
+- Resultado con los mismos 8 documentos train (sin tocar holdout): citas LODO F1 macro 0.8756 vs baseline 0.836 (+0.0396), peor delta -0.0104, cobertura 0.9516; LOFO 0.8690 vs 0.8393 (+0.0297). Estado `aceptado` como asesor sidecar. Contenidos (LODO 0.5252 vs 0.5986) y macroestructura (0.4931 vs 0.5914) siguen `experimental`.

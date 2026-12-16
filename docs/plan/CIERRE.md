@@ -14,7 +14,7 @@ no se usó para ajustar hiperparámetros, pesos, perfiles ni umbrales.
 | F3 | Hecha | `fuentes.py`, fidelidad sin reingesta, gate, `lineas.json`, hashes |
 | F4 | Hecha | verdad v3 aditiva, doble categoría, notas globales, respaldo v2 |
 | F5 | Hecha | UI unificada de tarjetas, categorías libres, anti inline, versión anterior |
-| F6 | Experimental | corpus 10 docs/10.131 ejemplos, features v2 con utilidad de contexto; expertos no reemplazan al parser |
+| F6 | Mixto | corpus 10 docs/10.131 ejemplos; citas `aceptado` como asesor sidecar (LODO/LOFO tras corregir banda de abstención); contenidos/macroestructura siguen `experimental`; no reemplazan al parser |
 | F7 | Evaluada sin cambios | `pesos.json`/`bosque.json` siguen `calibrado:false` |
 | F8 | Hecha | `fusion.py`: traza por línea, votos simbólicos, `senales+ensemble`, `--modo hibrido`, `--aplicar-seguras`; default simbólico |
 | F9 | Hecha | `grafo.py` + `fenix grafo` + hallazgos en `validate` |
@@ -44,7 +44,7 @@ y **no bloquea el parseo**. No se ajustó el umbral mirando el holdout.
 
 1. Aceptación humana sigue roja por 18 filas, 4 bloqueadas por re-firma humana de `04-comunicacion-comunitaria-facso`.
 2. El parser simbólico conserva brechas de título/cita (p. ej. holdout 02 sin nodos normalizados).
-3. El modo híbrido y los expertos son experimentales; su calibración no se sostiene en holdout.
+3. El modo híbrido y los expertos de contenidos/macroestructura siguen experimentales; el experto de citas quedó `aceptado` como asesor sidecar con LODO/LOFO, sin cambiar el default simbólico.
 4. OOD con umbral 0.15 produce muchas alertas; falta calibrarlo con más familias sin tocar holdout.
 5. F10 cubre tablas/cronogramas en el camino híbrido y helpers; el default simbólico no cambió
    para no arriesgar regresiones sin evidencia. P4/P12 siguen pendientes de un parche medido del parser.
@@ -68,3 +68,12 @@ python tools/validacion_ciega.py --salida docs/plan/VALIDACION_CIEGA.json
 python tools/catalogo_ood.py
 tools/verificar.sh --rapido   # aceptación roja conocida y documentada, no oculta
 ```
+
+## Actualización posterior a F12
+
+Después de la evaluación ciega se corrigió solo la banda de abstención del
+experto de citas (ver E-016/ADR-17), usando LODO/LOFO sobre los 8 documentos de
+train. No se volvió a usar el holdout para ajustar ni promover el default; el
+parser sigue en modo simbólico. El estado del experto de citas pasó a
+`aceptado` como asesor sidecar; contenidos y macroestructura siguen
+`experimental` porque no superan el baseline.

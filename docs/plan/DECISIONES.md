@@ -71,3 +71,7 @@ El catálogo OOD se arma solo con fingerprints de train; el umbral documentado q
 
 ## ADR-16 — Default simbólico tras validación ciega F12
 `tools/validacion_ciega.py` midió holdout congelado una sola vez: híbrido y expertos no igualan/superan al simbólico en nodos normalizados/jerarquía/cobertura. El default recomendado y vigente es `simbolico`; cualquier promoción futura requiere nueva evidencia fuera del holdout consumido.
+
+
+## ADR-17 — Banda de abstención neutra para expertos
+La optimización interna de umbrales de abstención elegía bandas muy anchas (p. ej. 0.10–0.88) para minimizar el error sobre los pocos aceptados, aunque eso abstuviera la clase positiva completa en documentos nuevos (fold 09 del experto de citas: recall 0 y F1 macro 0.5). Se reemplaza por la banda neutra fija 0.42–0.58, que ya era el fallback documentado; el OOD por rangos de entrenamiento sigue absteniendo cuando corresponde. Con la misma evidencia de train (LODO/LOFO, sin holdout): el experto de citas pasa a `aceptado` como asesor sidecar (LODO F1 0.8756 vs baseline 0.836, peor delta -0.0104, LOFO +0.0297); contenidos y macroestructura siguen `experimental` porque no superan baseline. El parser por defecto sigue simbólico.

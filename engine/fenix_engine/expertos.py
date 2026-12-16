@@ -161,27 +161,16 @@ def _ajustar_platt(puntajes: np.ndarray, y: np.ndarray) -> dict:
 
 
 def _umbrales_por_riesgo(prob: np.ndarray, y: np.ndarray) -> dict:
-    """Elige banda de abstención con risk-coverage en validación interna."""
-    if len(prob) < 4 or len(set(y.tolist())) < 2:
-        return {"baja": 0.42, "alta": 0.58}
-    mejor = None
-    for baja in np.linspace(0.1, 0.49, 17):
-        for alta in np.linspace(0.51, 0.9, 17):
-            aceptadas = (prob <= baja) | (prob >= alta)
-            cobertura = float(np.mean(aceptadas))
-            if cobertura < 0.5:
-                continue
-            if not np.any(aceptadas):
-                continue
-            pred = (prob[aceptadas] >= 0.5).astype(float)
-            error = float(np.mean(pred != y[aceptadas]))
-            clave = (round(error, 6), round(cobertura, 6))
-            if mejor is None or clave < mejor[0]:
-                mejor = (clave, float(baja), float(alta))
-    if mejor is None:
-        return {"baja": 0.42, "alta": 0.58}
-    return {"baja": round(mejor[1], 4), "alta": round(mejor[2], 4)}
+    """Banda de abstención fija y estable alrededor de 0.5.
 
+    La versión anterior optimizaba error/cobertura dentro de la validación
+    interna con un piso de cobertura de 0.5; en documentos nuevos elegía bandas
+    muy anchas (p. ej. 0.10–0.88) que abstenían la clase positiva completa y
+    destruían el recall/F1 macro. Se conserva la banda neutra que ya era el
+    fallback (0.42–0.58): el OOD por rangos de entrenamiento sigue absteniendo
+    cuando corresponde, sin sobreajustar el umbral a un solo documento interno.
+    """
+    return {"baja": 0.42, "alta": 0.58}
 
 def entrenar_experto(
     registros: list[dict],
