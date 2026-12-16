@@ -1,0 +1,20 @@
+{
+  "name": "Fénix · Plantillas",
+  "short_name": "Fénix Plantillas",
+  "description": "Revisión y validación humana de plantillas académicas desde el móvil",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f6f4ef",
+  "theme_color": "#1f4f6f",
+  "lang": "es-AR",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,60 @@
+# PWA móvil de plantillas Fénix
+
+Backend y frontend de revisión humana de plantillas desde el móvil, sin depender
+de la compu encendida. El Worker de Cloudflare sirve la PWA y usa un Durable
+Object SQLite (`FenixDO`) para estado atómico, verdades y páginas renderizadas.
+
+## Topología
+
+- `worker/worker.js`: Worker + `FenixDO`. Sirve los activos embebidos y expone
+  `/api/*` (admin con token; dispositivos con token propio; activación con código).
+- `web/`: PWA instalable mobile-first (vanilla JS, sin build). IndexedDB para la
+  verdad/registro local, Cache API para las páginas, service worker para el shell.
+- `../tools/nube.py`: despliegue, códigos de vinculación, publicación y retiro
+  firmado con verificación de semilla y conflictos.
+
+## Uso
+
+```bash
+python tools/nube.py desplegar             # crea/actualiza Worker y guarda config (modo 600)
+python tools/nube.py estado                # salud, cupos y resumen
+python tools/nube.py codigo --slot movil-1 --label "Mi móvil"
+python tools/nube.py dispositivos
+python tools/nube.py publicar --todas      # verdad + páginas, sin tocar el archivo local
+python tools/nube.py listar
+python tools/nube.py traer --validadas     # firma local y respeta conflictos
+python tools/nube.py revocar --slot movil-1 --liberar
+```
+
+La configuración y el token de admin viven en
+`~/.fenix/secrets/fenix_plantillas_nube.json`; las credenciales de Cloudflare se
+leen de `~/.fenix/secrets/api_keys.json` (clave `cloudflare_eligianlts88` por
+defecto). Nada de eso se imprime ni se incluye en el frontend.
+
+## Flujo de revisión
+
+1. Dos cupos como máximo: `movil-1` y `movil-2`. El código de vinculación vence a
+   las 24 h y se usa una vez; el teléfono guarda su token en `localStorage`.
+2. La lista muestra «Sin asignar» y «Asignados a este móvil», con estado por
+   color (rojo IA pendiente, amarillo faltan datos, verde validado humano).
+3. El primer cambio en un programa sin asignar lo bloquea para ese móvil en el
+   Durable Object (atómico). Mientras tanto, el otro móvil recibe 403 y no lo ve.
+4. Documento muestra la página original y las tarjetas de esa página; se puede
+   ampliar la imagen, editar texto, tipo, categorías, padre, página, anti y marcar
+   `revisada`, agregar/borrar tarjetas y agregar notas.
+5. Notas permite responder `respuesta_humana`; Datos edita los 11 metadatos y las
+   observaciones. Todo se autoguarda local y se sincroniza con `base_version`; un
+   409 ofrece recargar la nube o conservar la copia local sin pisar a ciegas.
+6. «Validado por humano» requiere conexión, registra el dispositivo y libera la
+   asignación; si después se edita contenido, el servidor invalida la validación y
+   el programa vuelve a quedar asignado a ese móvil hasta revalidar.
+7. `tools/nube.py traer` firma con el motor local las verdades validadas por
+   humano. Sólo reemplaza el `verdad.json` si su hash coincide con la semilla
+   publicada (deja backup); si el local cambió, guarda propuesta + conflicto en
+   `verdad/propuestas/` y no toca el archivo local.
+
+## Pruebas
+
+- `pytest -q tests/test_nube.py`: hash canónico, firma al traer, conflictos y
+  activos embebidos.
+- `pytest -q`: suite completa del proyecto.
