@@ -55,6 +55,15 @@ def _verdad(origen: str = "humano", *, con_validacion: bool = True) -> dict:
         ],
         "anti_ejemplos": [],
         "notas": [],
+        "tarjetas_ui": [
+            {
+                "ident": 1,
+                "tipo": "unidad",
+                "texto": "Unidad 1",
+                "categoria": "unidad",
+                "revisada": False,
+            }
+        ],
         "provenance": {"fecha": "", "autor": "", "nota": ""},
     }
     if con_validacion:
@@ -187,3 +196,13 @@ def test_validar_rechaza_bloque_validacion_mal_formado():
     errores = validar(datos)
     assert any("validacion.origen" in error for error in errores)
     assert any("validacion.fecha_validacion" in error for error in errores)
+
+
+def test_check_revisada_no_invalida_la_firma_humana():
+    datos = _verdad("ia")
+    marcar_validacion_humana(datos)
+    firma_antes = datos["validacion"]["firma"]
+    datos["tarjetas_ui"][0]["revisada"] = True
+    assert firma_plantilla(datos) == firma_antes
+    assert validacion_esta_firmada(datos) is True
+    assert plantilla_apta_para_produccion(datos) is True

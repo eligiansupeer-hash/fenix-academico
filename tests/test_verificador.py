@@ -3436,9 +3436,12 @@ def test_cada_nivel_estructural_tiene_color_propio_y_distinto():
     }
     fondos = [color[0] for color in colores.values()]
     bordes = [color[1] for color in colores.values()]
-    assert len(set(fondos)) == len(NIVELES_ESTRUCTURALES) == 14
-    assert len(set(bordes)) == len(NIVELES_ESTRUCTURALES) == 14
-    assert len(set(colores.values())) == 14
+    assert len(set(fondos)) == len(NIVELES_ESTRUCTURALES) == 15
+    assert len(set(bordes)) == len(NIVELES_ESTRUCTURALES) == 15
+    assert len(set(colores.values())) == 15
+    assert color_nivel_estructural("BLOQUE DE TEXTO NARRATIVO") == colores[
+        "bloque_texto_narrativo"
+    ]
     assert color_nivel_estructural("SECCIÓN") == colores["seccion"]
     assert color_nivel_estructural("") == color_nivel_estructural("nivel raro")
     assert color_nivel_estructural("seccion")[2] == "#ffffff"
@@ -3526,6 +3529,8 @@ def test_notas_globales_validar_y_guardar_roundtrip(tmp_path):
             "que_vi": "La cita actual está cortada",
             "motivo": "La siguiente línea es continuación",
             "contenido_demandado": "AUTOR (2020). Obra completa.",
+            "respuesta_humana": "Confirmado: unir las dos líneas.",
+            "tipo": "corte_pagina",
             "referencia": {"tarjeta_id": "n3", "pagina": 2},
         }
     ]
@@ -3534,6 +3539,10 @@ def test_notas_globales_validar_y_guardar_roundtrip(tmp_path):
     modulo_verdad.guardar(verdad, ruta)
     vuelta = modulo_verdad.cargar(ruta)
     assert vuelta["notas"] == verdad["notas"]
+    assert vuelta["notas"][0]["respuesta_humana"] == (
+        "Confirmado: unir las dos líneas."
+    )
+    assert vuelta["notas"][0]["tipo"] == "corte_pagina"
     assert vuelta["plantilla_version"] == 3
 
     rota = dict(verdad)
@@ -3541,6 +3550,52 @@ def test_notas_globales_validar_y_guardar_roundtrip(tmp_path):
     errores = modulo_verdad.validar(rota)
     assert any("notas[0].que_vi" in e for e in errores)
     assert any("notas[0].referencia.pagina" in e for e in errores)
+
+
+def test_punto_narrativo_usa_bloque_texto_narrativo_no_subtitulo():
+    from fenix_engine import verdad as modulo_verdad
+
+    tarjetas = [
+        nueva_tarjeta(
+            "unidad", 1, "Unidad 1", "unidad", categoria_estructura="TÍTULO"
+        ),
+        nueva_tarjeta(
+            "punto",
+            2,
+            "Texto narrativo completo de la unidad.",
+            "punto",
+            padre=1,
+            categoria_estructura="BLOQUE DE TEXTO NARRATIVO",
+        ),
+    ]
+    verdad = construir_verdad(
+        tarjetas, documento="programa.pdf", proyecto="demo", tarjetas_ui=tarjetas
+    )
+    assert modulo_verdad.validar(verdad) == []
+    item = next(
+        linea
+        for linea in verdad["orden_corpus"]
+        if linea["texto"].startswith("Texto")
+    )
+    assert item["categoria_estructura"] == "BLOQUE DE TEXTO NARRATIVO"
+    assert item["nivel"] == "bloque_texto_narrativo"
+    assert item["categoria_contenido"] == "punto"
+
+
+def test_marcar_revisada_guarda_check_sin_cambiar_texto():
+    tarjeta = nueva_tarjeta("unidad", 1, "Unidad I", "unidad")
+    app = Verificador.__new__(Verificador)
+    app._pl_tarjetas = [tarjeta]
+    app._pl_frames = {}
+    app._pl_activa = None
+    app.var_pl_conteo = _VarFalsa()
+    app._pl_contar = lambda: None
+    app._pl_avisar = lambda *_a, **_k: None
+    app._pl_marcar_revisada(tarjeta, True)
+    assert tarjeta["revisada"] is True
+    assert tarjeta["texto"] == "Unidad I"
+    app._pl_marcar_revisada(tarjeta, False)
+    assert "revisada" not in tarjeta
 
 
 def test_unificar_tarjetas_ui_migra_plantilla_vieja_sin_duplicar(tmp_path):

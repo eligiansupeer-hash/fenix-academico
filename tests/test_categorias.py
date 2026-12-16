@@ -11,6 +11,7 @@ def test_categoria_nueva_persiste_y_aparece_en_otro_documento(tmp_path, monkeypa
     monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
     assert "unidad" in etiquetas_categoria("contenido")
     assert "TÍTULO" in etiquetas_categoria("estructura")
+    assert "BLOQUE DE TEXTO NARRATIVO" in etiquetas_categoria("estructura")
     assert "objetivos específicos" not in etiquetas_categoria("estructura")
 
     guardada = registrar_categoria("objetivos específicos", "estructura")

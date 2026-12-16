@@ -43,6 +43,7 @@ def test_convierte_verdad_notas_sin_modificarla_ni_tocar_expertos(
                 "que_vi": "La cita está cortada",
                 "motivo": "Sigue en la línea siguiente",
                 "contenido_demandado": "Cita unida",
+                "respuesta_humana": "Revisado: unir con la línea siguiente.",
                 "referencia": {"tarjeta_id": "n2"},
             },
             {
@@ -77,3 +78,4 @@ def test_convierte_verdad_notas_sin_modificarla_ni_tocar_expertos(
     assert all(fila["origen"] == "nota_humana_convertida" for fila in filas)
     assert filas[0]["contenido_demandado"] == "Cita unida"
     assert filas[0]["tipo_nota"] == "corte_pagina"
+    assert filas[0]["respuesta_humana"] == "Revisado: unir con la línea siguiente."

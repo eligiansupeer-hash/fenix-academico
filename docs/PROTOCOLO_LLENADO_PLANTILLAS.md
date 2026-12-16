@@ -1,6 +1,6 @@
 # Protocolo de llenado de plantillas por IA
 
-Versión: 1 (2026-12-15). Aplica a cualquier agente/IA que genere una
+Versión: 2 (2026-12-16). Aplica a cualquier agente/IA que genere una
 plantilla humana de Fénix Académico en la UI o por el borrador compatible.
 La plantilla que produce una IA **no entra a producción** hasta que la humana
 la revisa, corrige y marca **«Validado por humano»** en la UI (queda firmada y
@@ -32,6 +32,13 @@ FUENTE DE VERDAD Y LÍMITES
    extracción o HTML (por ejemplo «&amp;», «39;s»), erratas y duplicados. Si un
    artefacto parece un error, no lo corrijas en silencio: dejalo en la tarjeta
    y anotalo para que la humana decida.
+3.b. Preservá el FORMATO visible del documento: si hay viñetas (•, -, ✔, etc.),
+   numeraciones, letras, guiones, puntuación, saltos de línea o sangrías,
+   reproducilos en la tarjeta de la forma más idéntica posible (mismos
+   caracteres, mismo orden, mismos saltos). No normalices ni cambies el
+   formato en silencio: si el documento muestra viñetas/enumeraciones/guiones,
+   dejá además una nota (tipo `formato_vinetas`) indicando qué formato viste,
+   cómo quedó reproducido y si algo no se pudo representar con fidelidad.
 4. Las citas duplicadas se conservan las veces que aparecen, incluso si se
    repiten dentro de la misma unidad. No dedupliques citas.
 5. Una unidad que tiene un único punto de contenido se carga como tarjeta U
@@ -51,7 +58,9 @@ FUENTE DE VERDAD Y LÍMITES
 9. Al crear la plantilla desde cero, la UI debe lanzarse con
    FENIX_ORIGEN_PLANTILLA=ia (o el JSON debe llevar validacion.origen = "ia",
    validado_por_humano = false, firma = null). La plantilla debe quedar ROJA
-   (IA pendiente de revisión humana). No pulses «Validado por humano».
+   (IA pendiente de revisión humana). No pulses «Validado por humano» ni
+   marques el check «revisada» de las tarjetas: son actos de la humana. En las
+   notas, dejá `respuesta_humana` vacía: es el canal de respuesta de la humana.
 
 PROCEDIMIENTO DE TRABAJO (página por página)
 A. Antes de llenar: abrí el original en el visor de la UI. Hacé un inventario
@@ -82,6 +91,13 @@ D. Contenido (tarjetas U/P/Sp/N): cargá cada unidad declarada en una tarjeta U
    tarjeta de contenido lleva su categoría de contenido y, si corresponde, su
    categoría_estructura (doble categoría) y página. Mantené el orden exacto del
    documento.
+   - Categoría estructural de puntos narrativos: si una tarjeta P/Sp contiene
+     un cuerpo de texto narrativo (por ejemplo el cuerpo completo de una unidad
+     de único punto), asignale `categoria_estructura = "BLOQUE DE TEXTO NARRATIVO"`.
+     No uses «SUBTÍTULO» para ese cuerpo narrativo: SUBTÍTULO es para un
+     encabezado breve; «BLOQUE DE TEXTO NARRATIVO» enseña al sistema que hay
+     puntos redactados como texto narrativo. Solo usa SUBTÍTULO si el bloque es
+     realmente un encabezado/subtítulo formal del documento.
 E. Citas (tarjetas B): cargá todas las entradas bibliográficas completas (texto
    íntegro de cada obra, sin cortar autores, años, títulos ni editoriales) con
    su categoría (obligatoria/complementaria/general/específica/especial/etc.).
@@ -99,22 +115,36 @@ G. Notas humanas/razonamiento (campo global notas): ante cualquier duda,
    nota con:
    - tipo (cuando aplique): ambiguedad_estructura, corte_pagina,
      artefacto_extraccion, metadato_ausente, duplicado_documento,
-     diferencia_parser, anti_ejemplo, otro;
+     diferencia_parser, formato_vinetas, texto_parser, anti_ejemplo, otro;
    - que_vi: observación concreta y textual (si hay ambigüedad, incluí
      «Hipótesis: ...» explicando qué creés que es y por qué);
    - motivo: por qué importa o por qué elegiste ese criterio;
    - contenido_demandado: qué dato/decisión se pide a la humana;
-   - referencia: {pagina, texto, tarjeta_id} si se conoce.
+   - referencia: {pagina, texto, tarjeta_id} si se conoce;
+   - respuesta_humana: dejalo ausente o vacío; lo completa la humana en la UI
+     como canal de respuesta asincrónica a la IA. No inventes una respuesta.
    No inventes problemas: si algo está claro y correcto, no pongas nota.
 H. Observaciones globales: escribí un resumen breve para el sistema/humana de
    lo hecho y lo detectado (cantidades, reglas aplicadas, pendientes). No
    reemplaza las notas detalladas.
+I. Contraste final contra el texto que leería el parser: cuando ya tengas las
+   tarjetas creadas, compará cada una contra `work/lineas.json`,
+   `work/extracted.json` y `work/parsed.json` (lo que el parser lee realmente)
+   además del PDF visible. Buscá objetos extraños, texto malformado, cortes,
+   pegados, artefactos de extracción, encabezados/pies inyectados, duplicados,
+   caracteres raros, líneas perdidas o cambios de formato (viñetas/guiones/
+   numeración). Si encontrás una anomalía real, corregí la tarjeta si
+   corresponde y creá una nota (tipo `texto_parser` o el que aplique) con qué
+   viste, tu hipótesis, por qué importa y qué se demanda. Si no hay anomalías,
+   no inventes notas.
 
 LLENADO EN LA UI Y GUARDADO
 - Usá la UI real (xdotool + portapapeles) para agregar las tarjetas con los
   botones del riel U, P, Sp, B, N, E y pegá el texto en los editores. Completá
-  también los bloques desplegables «Metadatos de la cátedra», «Notas del
-  documento» (+ nota) y «Observaciones para el sistema».
+  también las ventanas flotantes «Metadatos de la cátedra», «Notas del
+  documento» (+ nota) y «Observaciones para el sistema» (se abren desde sus
+  cabeceras, son movibles y redimensionables). No marques «revisada» ni
+  «Validado por humano».
 - Guardá con Ctrl+S / Guardar. El JSON final debe tener plantilla_version 3,
   esquema 2, tarjetas_ui completas, nodos/citas_generales/orden_corpus/
   anti_ejemplos/notas coherentes, metadatos (11 campos), notas, observaciones y
@@ -142,25 +172,33 @@ corregir y volver a auditar:
 5. Unidades/puntos: cada unidad declarada tiene U; cada tema tiene P; cada
    unidad de único punto tiene su P hija con el cuerpo completo; ningún cuerpo
    quedó solo en el título de la U; los subpuntos están bajo su P.
-6. Citas: están todas las entradas completas; categorías correctas; se
+6. Formato: viñetas, numeraciones, guiones, puntuación, saltos de línea y
+   sangrías visibles se reprodujeron idénticos en las tarjetas; si el documento
+   las muestra, hay nota `formato_vinetas` explicando qué se vio/reprodujo o
+   qué no se pudo representar.
+7. Citas: están todas las entradas completas; categorías correctas; se
    conservaron duplicados y artefactos literales; ninguna cita fue inventada,
    cortada o fusionada.
-7. Anti: cada anti es realmente no-contenido/no-estructura y tiene motivo;
+8. Anti: cada anti es realmente no-contenido/no-estructura y tiene motivo;
    ningún contenido real fue escondido como anti.
-8. Notas: toda ambigüedad/corte/artefacto/ausencia/decisión tiene nota con
-   qué vi (incluida hipótesis si es ambigüedad), motivo, contenido demandado y
-   referencia; no hay notas inventadas.
-9. Observaciones: existe un resumen breve coherente con lo cargado.
-10. Prolijidad: sin texto inventado, sin correcciones silenciosas de erratas,
-    sin hardcodeos de cátedra; validacion.origen="ia" y
+9. Notas: toda ambigüedad/corte/artefacto/ausencia/formato/decisión tiene nota
+   con qué vi (incluida hipótesis si es ambigüedad), motivo, contenido
+   demandado, referencia y `respuesta_humana` vacía; no hay notas inventadas.
+10. Contraste con el texto del parser: cada tarjeta se comparó contra
+    `work/lineas.json`, `work/extracted.json` y `work/parsed.json`; no hay
+    objetos extraños, malformaciones, cortes, líneas perdidas ni caracteres
+    raros sin corregir o sin nota `texto_parser`.
+11. Observaciones: existe un resumen breve coherente con lo cargado.
+12. Prolijidad: sin texto inventado, sin correcciones silenciosas de erratas,
+    sin hardcodeos de cátedra, sin tarjetas marcadas `revisada`; validacion.origen="ia" y
     validado_por_humano=false; la plantilla quedó guardada y visible en la UI.
-11. Si la auditoría detecta un FAIL, corregí la plantilla, guardá y repetí la
+13. Si la auditoría detecta un FAIL, corregí la plantilla, guardá y repetí la
     auditoría completa desde el check 1.
 
 ENTREGA FINAL
 Devolvé un informe breve: método usado, ubicación del archivo guardado,
 cantidades de tarjetas (U/P/Sp/B/N/E), metadatos completados, notas creadas,
-resultado de la auditoría (los 11 checks PASS), PID/WID de la ventana abierta,
+resultado de la auditoría (los 13 checks PASS), PID/WID de la ventana abierta,
 confirmación de aislamiento y limpieza de temporales. Si algún check quedó FAIL
 no declares terminado el trabajo.
 ```
@@ -179,11 +217,11 @@ Archivo destino: `$FENIX_HOME/proyectos/<slug>/verdad/verdad.json` (y
 | `documento` / `proyecto` | Nombre del archivo y slug del proyecto |
 | `metadatos` | 11 campos de `CAMPOS_METADATOS`; texto plano |
 | `formato` | Formato de unidad (por defecto `unidad`) |
-| `tarjetas_ui` | Fuente única de la UI: lista de tarjetas con `ident`, `tipo`, `texto`, `categoria`, `categoria_estructura`, `pagina`, `padre`, `pertenece_a`, `anti`, `anti_tipo`, `nota`, `id` según corresponda |
+| `tarjetas_ui` | Fuente única de la UI: lista de tarjetas con `ident`, `tipo`, `texto`, `categoria`, `categoria_estructura`, `pagina`, `padre`, `pertenece_a`, `anti`, `anti_tipo`, `nota`, `revisada` (check humano), `id` según corresponda |
 | `nodos` / `citas_generales` | Derivados coherentes de las tarjetas de contenido y citas |
 | `orden_corpus` | Derivado de tarjetas E y categorías estructurales dobles |
 | `anti_ejemplos` | Derivado de tarjetas marcadas anti |
-| `notas` | Notas globales humanas/IA (nunca features de expertos) |
+| `notas` | Notas globales humanas/IA (nunca features de expertos); incluyen `que_vi`, `motivo`, `contenido_demandado`, `respuesta_humana` y `referencia` |
 | `observaciones` | Resumen libre para sistema/humana |
 | `validacion` | `origen` (`ia`/`humano`/`legado`), `validado_por_humano`, `fecha_validacion`, `firma`, `firma_version`, `validado_por`, `modelo_generador`, `fecha_generacion`, `requiere_revalidacion` |
 | `provenance` | Fecha/autor/nota de trazabilidad |
@@ -192,14 +230,17 @@ Archivo destino: `$FENIX_HOME/proyectos/<slug>/verdad/verdad.json` (y
 
 - **U (unidad)**, **P (punto)**, **Sp (subpunto)**, **N (nodo libre)**: texto
   completo del título o cuerpo según corresponda; `categoria` de contenido;
-  `categoria_estructura` si el bloque también es estructural; `padre` cuando
-  cuelga de otra tarjeta; `pagina` de origen.
+  `categoria_estructura` si el bloque también es estructural (`BLOQUE DE TEXTO
+  NARRATIVO` para cuerpos de texto narrativo, no `SUBTÍTULO`); `padre` cuando
+  cuelga de otra tarjeta; `pagina` de origen. `revisada` es el check humano de
+  tarjeta revisada y la IA no lo marca.
 - **B (cita)**: `categoria` de cita; `padre`/`pertenece_a` solo cuando el
   documento declara pertenencia; sin deduplicar.
 - **E (estructura)**: `texto` del título/sección; `categoria` vacía;
-  `categoria_estructura` con el nivel (TÍTULO PRINCIPAL, SUBTÍTULO, SECCIÓN,
-  SUBSECCIÓN, APARTADO, SUBAPARTADO, EPÍGRAFE, SUBEPÍGRAFE, INCISO, SUBINCISO,
-  PÁRRAFO, SUBPÁRRAFO, PIE DE PÁGINA, ENCABEZADO); `padre` para jerarquía.
+  `categoria_estructura` con el nivel (TÍTULO PRINCIPAL, SUBTÍTULO, BLOQUE DE
+  TEXTO NARRATIVO, SECCIÓN, SUBSECCIÓN, APARTADO, SUBAPARTADO, EPÍGRAFE,
+  SUBEPÍGRAFE, INCISO, SUBINCISO, PÁRRAFO, SUBPÁRRAFO, PIE DE PÁGINA,
+  ENCABEZADO); `padre` para jerarquía.
 - **Anti**: `anti: true`, `anti_tipo` (tipo que NO es) y `nota` explicando por
   qué. Un texto anti no se exporta como estructura/contenido.
 
@@ -250,6 +291,13 @@ la firma se invalida y la plantilla pide revalidación (roja si era IA).
    en silencio: cargar la mejor hipótesis razonada, dejar una nota con
    «Hipótesis: ...» y pedir confirmación humana. Esa nota es insumo para
    analizar y mejorar la pre-ingesta; no se usa como feature de expertos.
+8. **Formato de viñetas/enumeraciones/guiones**: reproducir el formato visible
+   (mismos caracteres, orden, saltos y puntuación) en la tarjeta, y anotarlo en
+   una nota `formato_vinetas`. El contraste final contra el texto que lee el
+   parser (`work/lineas.json`/`extracted.json`/`parsed.json`) es obligatorio
+   para detectar objetos extraños o malformaciones y dejarlos anotados.
+9. **Puntos narrativos**: un punto cuyo cuerpo es texto narrativo lleva
+   `categoria_estructura = "BLOQUE DE TEXTO NARRATIVO"`, no `SUBTÍTULO`.
 
 ## 4. Operación de la UI (entorno aislado)
 
@@ -286,6 +334,8 @@ que las anotaciones de razonamiento sean útiles al análisis posterior:
   `Hipótesis: <qué creo que es y por qué>`.
 - `motivo`: evidencia/impacto de la duda o del criterio elegido.
 - `contenido_demandado`: corrección o confirmación concreta esperada.
+- `respuesta_humana`: respuesta asincrónica que escribe la humana en la UI;
+  la IA la deja vacía. `tools/notas.py` la conserva en el insight.
 - `referencia`: `pagina`, `texto` y `tarjeta_id` cuando existan.
 
 Ejemplo:
@@ -297,6 +347,7 @@ Ejemplo:
   "que_vi": "En la pág. 2 el bloque 'Contenidos mínimos' aparece en mayúscula pequeña debajo de CONTENIDOS. Hipótesis: es un subtítulo de CONTENIDOS y no una unidad, porque no tiene numeral ni cuerpo propio.",
   "motivo": "Podría confundirse con un contenedor de contenido; se modeló como E SUBTÍTULO hija de CONTENIDOS.",
   "contenido_demandado": "Confirmar si 'Contenidos mínimos' es subtítulo de CONTENIDOS o una sección independiente.",
+  "respuesta_humana": "",
   "referencia": {"pagina": 2, "texto": "Contenidos mínimos"}
 }
 ```

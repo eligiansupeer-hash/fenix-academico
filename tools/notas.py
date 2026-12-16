@@ -114,6 +114,7 @@ def convertir_nota(proyecto: str, documento: str, nota: dict, indice: int) -> di
         "que_vi": nota.get("que_vi") or "",
         "motivo": nota.get("motivo") or "",
         "contenido_demandado": nota.get("contenido_demandado") or "",
+        "respuesta_humana": nota.get("respuesta_humana") or "",
         "clasificacion": clasificacion,
         "estado": "pendiente_revision_humana",
         "origen": "nota_humana_convertida",

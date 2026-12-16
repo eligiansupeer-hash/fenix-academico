@@ -1399,6 +1399,7 @@ def test_niveles_estructurales_catalogo_y_normalizacion():
     assert etiquetas == [
         "TÍTULO PRINCIPAL",
         "SUBTÍTULO",
+        "BLOQUE DE TEXTO NARRATIVO",
         "SECCIÓN",
         "SUBSECCIÓN",
         "APARTADO",
@@ -1416,6 +1417,9 @@ def test_niveles_estructurales_catalogo_y_normalizacion():
     assert normalizar_nivel_estructural("SUBSECCIÓN") == "subseccion"
     assert normalizar_nivel_estructural("pie de pagina") == "pie_pagina"
     assert normalizar_nivel_estructural("titulo_principal") == "titulo_principal"
+    assert normalizar_nivel_estructural("BLOQUE DE TEXTO NARRATIVO") == (
+        "bloque_texto_narrativo"
+    )
     assert normalizar_nivel_estructural("") == ""
     assert normalizar_nivel_estructural("nivel raro") == ""
     assert etiqueta_nivel_estructural("subseccion") == "SUBSECCIÓN"

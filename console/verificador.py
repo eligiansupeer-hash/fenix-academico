@@ -5328,6 +5328,9 @@ class Verificador(tk.Tk):
         self._pl_notas_canvas: tk.Canvas | None = None
         self._pl_notas_interior: tk.Frame | None = None
         self._pl_notas_ventana: int | None = None
+        self._pl_ventana_metadatos: tk.Toplevel | None = None
+        self._pl_ventana_notas: tk.Toplevel | None = None
+        self._pl_ventana_observaciones: tk.Toplevel | None = None
         # Formulario de formato del corpus (títulos/subtítulos ordenados) y
         # anti-ejemplos (lo que NO debe tomarse como unidad/punto/cita/etc.).
         self.var_pl_orden_corpus_titulo = tk.StringVar(
@@ -6263,7 +6266,7 @@ class Verificador(tk.Tk):
         )
         self._pl_boton_validar.pack(side="right", padx=(4, 0))
 
-        # Metadatos colapsables: una línea; cerrado no come alto de las tarjetas.
+        # Metadatos: cabecera en el panel + ventana flotante movible/redimensionable.
         self._pl_cabecera_meta = tk.Frame(columna, bg=BG)
         self._pl_cabecera_meta.pack(fill="x")
         self._boton_metadatos = tk.Button(
@@ -6280,7 +6283,18 @@ class Verificador(tk.Tk):
             command=self._pl_alternar_metadatos,
         )
         self._boton_metadatos.pack(fill="x")
-        self._pl_marco_metadatos = tk.Frame(columna, bg=BG)
+        self._pl_ventana_metadatos = self._pl_crear_ventana_flotante(
+            "Fénix · Metadatos de la cátedra",
+            "500x430+110+80",
+            self._pl_cerrar_metadatos,
+            (360, 240),
+        )
+        self._pl_marco_metadatos = tk.Frame(
+            self._pl_ventana_metadatos, bg=BG
+        )
+        self._pl_marco_metadatos.pack(
+            fill="both", expand=True, padx=10, pady=10
+        )
         self._pl_campos_metadatos(self._pl_marco_metadatos)
 
         # Notas globales del documento: una sola sección para todo lo que la
@@ -6388,6 +6402,67 @@ class Verificador(tk.Tk):
         self._pl_canvas.bind("<Configure>", lambda _e: self._pl_reubicar())
         self._pl_actualizar_titulo_metadatos()
 
+    def _pl_crear_ventana_flotante(
+        self,
+        titulo: str,
+        geometria: str,
+        al_cerrar,
+        minsize: tuple[int, int] = (360, 240),
+    ) -> tk.Toplevel:
+        """Ventana hija no modal, movible y redimensionable, oculta al inicio."""
+        ventana = tk.Toplevel(self)
+        ventana.title(titulo)
+        ventana.geometry(geometria)
+        ventana.minsize(*minsize)
+        ventana.configure(bg=BG)
+        ventana.resizable(True, True)
+        ventana.withdraw()
+        ventana.protocol("WM_DELETE_WINDOW", al_cerrar)
+        return ventana
+
+    def _pl_mostrar_ventana_flotante(
+        self, ventana: tk.Toplevel | None
+    ) -> None:
+        if ventana is None:
+            return
+        try:
+            ventana.deiconify()
+            ventana.lift()
+            ventana.focus_set()
+        except tk.TclError:
+            pass
+
+    def _pl_actualizar_titulos_ventanas(self) -> None:
+        nombre = (
+            self.documento.name
+            if self.__dict__.get("documento") is not None
+            else self.__dict__.get("proyecto") or ""
+        )
+        for atributo, base in (
+            ("_pl_ventana_metadatos", "Metadatos de la cátedra"),
+            ("_pl_ventana_notas", "Notas del documento"),
+            ("_pl_ventana_observaciones", "Observaciones para el sistema"),
+        ):
+            ventana = self.__dict__.get(atributo)
+            if ventana is None:
+                continue
+            try:
+                ventana.title(
+                    f"Fénix · {base}" + (f" · {nombre}" if nombre else "")
+                )
+            except tk.TclError:
+                pass
+
+    def _pl_cerrar_ventana(
+        self, ventana: tk.Toplevel | None
+    ) -> None:
+        if ventana is None:
+            return
+        try:
+            ventana.withdraw()
+        except tk.TclError:
+            pass
+
     def _pl_campos_metadatos(self, marco: tk.Frame) -> None:
         """Campos del bloque colapsable, en dos columnas para no crecer en alto."""
         marco.columnconfigure(0, weight=1, uniform="metadatos")
@@ -6435,7 +6510,7 @@ class Verificador(tk.Tk):
             self._pl_metadatos[clave] = campo
 
     def _pl_construir_observaciones(self, columna: tk.Frame) -> None:
-        """Bloque colapsable «Observaciones para el sistema» (va al JSON)."""
+        """Cabecera en el panel + ventana flotante de observaciones globales."""
         self._pl_cabecera_observaciones = tk.Frame(columna, bg=BG)
         self._pl_cabecera_observaciones.pack(fill="x")
         self._boton_observaciones = tk.Button(
@@ -6452,91 +6527,87 @@ class Verificador(tk.Tk):
             command=self._pl_alternar_observaciones,
         )
         self._boton_observaciones.pack(fill="x")
-        self._pl_marco_observaciones = tk.Frame(columna, bg=BG)
+        self._pl_ventana_observaciones = self._pl_crear_ventana_flotante(
+            "Fénix · Observaciones para el sistema",
+            "520x300+150+120",
+            self._pl_cerrar_observaciones,
+            (340, 180),
+        )
+        self._pl_marco_observaciones = tk.Frame(
+            self._pl_ventana_observaciones, bg=BG
+        )
+        self._pl_marco_observaciones.pack(
+            fill="both", expand=True, padx=8, pady=8
+        )
         self._pl_observaciones = tk.Text(
             self._pl_marco_observaciones,
-            height=3,
+            height=10,
             wrap="word",
-            font=("DejaVu Sans", 9),
+            font=("DejaVu Sans", 10),
             bg="#ffffff",
             fg=FG,
             relief="solid",
             bd=1,
             padx=5,
-            pady=2,
+            pady=3,
             undo=True,
             highlightthickness=0,
         )
-        self._pl_observaciones.pack(fill="x", padx=(0, 4), pady=(2, 4))
+        barra_scroll = ttk.Scrollbar(
+            self._pl_marco_observaciones,
+            orient="vertical",
+            command=self._pl_observaciones.yview,
+        )
+        self._pl_observaciones.configure(yscrollcommand=barra_scroll.set)
+        barra_scroll.pack(side="right", fill="y")
+        self._pl_observaciones.pack(side="left", fill="both", expand=True)
         for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self._pl_observaciones.bind(
                 secuencia,
                 lambda e, w=self._pl_observaciones: self._rueda_texto(e, w),
             )
 
-    def _pl_siguiente_seccion(self, nombre: str) -> tk.Misc | None:
-        """Widget desplegable que va después de una cabecera al abrirla."""
-        orden = (
-            "_pl_cabecera_notas",
-            "_pl_cabecera_observaciones",
-            "_pl_barra_revisor",
-            "_pl_cabecera_tarjetas",
-        )
-        try:
-            indice = orden.index(nombre)
-        except ValueError:
-            return None
-        for clave in orden[indice + 1 :]:
-            widget = self.__dict__.get(clave)
-            if widget is not None:
-                return widget
-        return None
-
-    def _pl_empaquetar_desplegable(
-        self, marco: tk.Frame, siguiente: tk.Misc | None
-    ) -> None:
-        if siguiente is not None:
-            marco.pack(
-                side="top", fill="x", pady=(2, 4), before=siguiente
-            )
-        else:
-            marco.pack(side="top", fill="x", pady=(2, 4))
+    def _pl_cerrar_metadatos(self) -> None:
+        self._pl_metadatos_abierto = False
+        self._pl_cerrar_ventana(self.__dict__.get("_pl_ventana_metadatos"))
+        self._pl_actualizar_titulo_metadatos()
 
     def _pl_alternar_metadatos(self) -> None:
-        marco = self._pl_marco_metadatos
-        if marco is None:
+        if self.__dict__.get("_pl_metadatos_abierto"):
+            self._pl_cerrar_metadatos()
             return
-        self._pl_metadatos_abierto = not self._pl_metadatos_abierto
-        if self._pl_metadatos_abierto:
-            self._pl_empaquetar_desplegable(
-                marco, self._pl_siguiente_seccion("_pl_cabecera_meta")
-            )
-        else:
-            marco.pack_forget()
+        self._pl_metadatos_abierto = True
+        self._pl_mostrar_ventana_flotante(
+            self.__dict__.get("_pl_ventana_metadatos")
+        )
         self._pl_actualizar_titulo_metadatos()
-        self.after(30, self._pl_reubicar)
 
     def _pl_actualizar_titulo_metadatos(self) -> None:
         self.var_pl_metadatos_titulo.set(
             titulo_metadatos(self._pl_metadatos_texto(), self._pl_metadatos_abierto)
         )
+        self._pl_actualizar_titulos_ventanas()
+
+    def _pl_cerrar_observaciones(self) -> None:
+        self._pl_observaciones_abierto = False
+        self._pl_cerrar_ventana(
+            self.__dict__.get("_pl_ventana_observaciones")
+        )
+        self.var_pl_observaciones_titulo.set(
+            titulo_observaciones(False)
+        )
 
     def _pl_alternar_observaciones(self) -> None:
-        marco = self._pl_marco_observaciones
-        if marco is None:
+        if self.__dict__.get("_pl_observaciones_abierto"):
+            self._pl_cerrar_observaciones()
             return
-        self._pl_observaciones_abierto = not self._pl_observaciones_abierto
-        if self._pl_observaciones_abierto:
-            self._pl_empaquetar_desplegable(
-                marco,
-                self._pl_siguiente_seccion("_pl_cabecera_observaciones"),
-            )
-        else:
-            marco.pack_forget()
-        self.var_pl_observaciones_titulo.set(
-            titulo_observaciones(self._pl_observaciones_abierto)
+        self._pl_observaciones_abierto = True
+        self._pl_mostrar_ventana_flotante(
+            self.__dict__.get("_pl_ventana_observaciones")
         )
-        self.after(30, self._pl_reubicar)
+        self.var_pl_observaciones_titulo.set(
+            titulo_observaciones(True)
+        )
 
     def _pl_observaciones_texto(self) -> str:
         widget = self.__dict__.get("_pl_observaciones")
@@ -6565,10 +6636,17 @@ class Verificador(tk.Tk):
             command=self._pl_alternar_notas,
         )
         self._boton_notas.pack(fill="x")
-        marco = tk.Frame(columna, bg=BG)
+        self._pl_ventana_notas = self._pl_crear_ventana_flotante(
+            "Fénix · Notas del documento",
+            "640x580+110+80",
+            self._pl_cerrar_notas,
+            (420, 300),
+        )
+        marco = tk.Frame(self._pl_ventana_notas, bg=BG)
+        marco.pack(fill="both", expand=True)
         self._pl_marco_notas = marco
         barra = tk.Frame(marco, bg=BG)
-        barra.pack(fill="x", pady=(2, 2))
+        barra.pack(fill="x", padx=6, pady=(6, 2))
         ttk.Button(
             barra,
             text="+ nota",
@@ -6577,14 +6655,17 @@ class Verificador(tk.Tk):
         ).pack(side="left")
         tk.Label(
             barra,
-            text="qué vi · motivo · contenido que demanda (anotación humana)",
+            text=(
+                "qué vi · motivo · contenido que demanda · respuesta humana"
+                " (anotación humana)"
+            ),
             bg=BG,
             fg=MUTED,
             font=("DejaVu Sans", 7),
         ).pack(side="left", padx=(6, 0))
         caja = tk.Frame(marco, bg=BG)
-        caja.pack(fill="both", expand=True)
-        canvas = tk.Canvas(caja, bg=BG, height=170, highlightthickness=0)
+        caja.pack(fill="both", expand=True, padx=4, pady=(0, 6))
+        canvas = tk.Canvas(caja, bg=BG, height=220, highlightthickness=0)
         barra_scroll = ttk.Scrollbar(
             caja, orient="vertical", command=canvas.yview
         )
@@ -6613,27 +6694,20 @@ class Verificador(tk.Tk):
         self._pl_notas_ventana = ventana
         self._pl_notas_entradas = []
 
-    def _pl_alternar_notas(self) -> None:
-        marco = self.__dict__.get("_pl_marco_notas")
-        if marco is None:
-            return
-        self._pl_notas_abierto = not self.__dict__.get(
-            "_pl_notas_abierto", False
-        )
-        if self._pl_notas_abierto:
-            try:
-                self._pl_empaquetar_desplegable(
-                    marco, self._pl_siguiente_seccion("_pl_cabecera_notas")
-                )
-            except tk.TclError:
-                pass
-        else:
-            try:
-                marco.pack_forget()
-            except tk.TclError:
-                pass
+    def _pl_cerrar_notas(self) -> None:
+        self._pl_notas_abierto = False
+        self._pl_cerrar_ventana(self.__dict__.get("_pl_ventana_notas"))
         self._pl_actualizar_titulo_notas()
-        self.after(30, self._pl_reubicar)
+
+    def _pl_alternar_notas(self) -> None:
+        if self.__dict__.get("_pl_notas_abierto"):
+            self._pl_cerrar_notas()
+            return
+        self._pl_notas_abierto = True
+        self._pl_mostrar_ventana_flotante(
+            self.__dict__.get("_pl_ventana_notas")
+        )
+        self._pl_actualizar_titulo_notas()
 
     def _pl_actualizar_titulo_notas(self) -> None:
         variable = self.__dict__.get("var_pl_notas_titulo")
@@ -6713,17 +6787,20 @@ class Verificador(tk.Tk):
             command=lambda e=entrada: self._pl_notas_quitar(e),
         ).pack(side="right")
         entrada["id"] = _texto_limpio(datos.get("id"))
+        entrada["tipo"] = _texto_limpio(datos.get("tipo"))
         entrada["campos"] = {}
         for clave, etiqueta, alto in (
             ("que_vi", "qué vi", 2),
             ("motivo", "motivo / por qué", 2),
             ("contenido_demandado", "contenido que demanda", 2),
+            ("respuesta_humana", "respuesta humana", 2),
         ):
+            es_respuesta = clave == "respuesta_humana"
             tk.Label(
                 contenedor,
                 text=etiqueta,
                 bg=BG_HUE,
-                fg=MUTED,
+                fg="#155c39" if es_respuesta else MUTED,
                 anchor="w",
                 font=("DejaVu Sans", 7, "bold"),
             ).pack(fill="x", padx=4)
@@ -6732,7 +6809,7 @@ class Verificador(tk.Tk):
                 height=alto,
                 wrap="word",
                 font=("DejaVu Sans", 9),
-                bg="#ffffff",
+                bg="#f7fffa" if es_respuesta else "#ffffff",
                 fg=FG,
                 relief="solid",
                 bd=1,
@@ -6788,6 +6865,8 @@ class Verificador(tk.Tk):
                 datos["id"] = entrada["id"]
             else:
                 datos["id"] = f"nota-{indice}"
+            if entrada.get("tipo"):
+                datos["tipo"] = entrada["tipo"]
             if isinstance(entrada.get("referencia"), dict) and entrada["referencia"]:
                 datos["referencia"] = dict(entrada["referencia"])
             for clave, widget in (entrada.get("campos") or {}).items():
@@ -7002,9 +7081,8 @@ class Verificador(tk.Tk):
         """Tapa las tarjetas y todo lo que no hace falta al editar corpus."""
         for atributo in (
             "_pl_cabecera_meta",
-            "_pl_marco_metadatos",
+            "_pl_cabecera_notas",
             "_pl_cabecera_observaciones",
-            "_pl_marco_observaciones",
             "_pl_barra_revisor",
             "_pl_cabecera_tarjetas",
             "_pl_caja_tarjetas",
@@ -7021,20 +7099,22 @@ class Verificador(tk.Tk):
     def _pl_restaurar_layout_plantilla(self) -> None:
         """Vuelve a mostrar tarjetas y controles en su orden habitual."""
         meta_hdr = self.__dict__.get("_pl_cabecera_meta")
+        notas_hdr = self.__dict__.get("_pl_cabecera_notas")
         obs_hdr = self.__dict__.get("_pl_cabecera_observaciones")
         orden_hdr = self.__dict__.get("_pl_cabecera_orden_corpus")
         barra_revisor = self.__dict__.get("_pl_barra_revisor")
         cabecera_tarjetas = self.__dict__.get("_pl_cabecera_tarjetas")
         caja = self.__dict__.get("_pl_caja_tarjetas")
         aviso = self.__dict__.get("_pl_aviso")
-        for widget in (meta_hdr, obs_hdr):
+        for widget in (meta_hdr, notas_hdr, obs_hdr):
             if widget is None:
                 continue
             try:
-                if orden_hdr is not None:
-                    widget.pack(fill="x", before=orden_hdr)
+                destino = orden_hdr or barra_revisor or cabecera_tarjetas
+                if destino is not None:
+                    widget.pack(side="top", fill="x", before=destino)
                 else:
-                    widget.pack(fill="x")
+                    widget.pack(side="top", fill="x")
             except tk.TclError:
                 pass
         if cabecera_tarjetas is not None:
@@ -7049,30 +7129,6 @@ class Verificador(tk.Tk):
                 )
             except tk.TclError:
                 pass
-        if self.__dict__.get("_pl_metadatos_abierto"):
-            marco_meta = self.__dict__.get("_pl_marco_metadatos")
-            if marco_meta is not None and cabecera_tarjetas is not None:
-                try:
-                    marco_meta.pack(
-                        side="top",
-                        fill="x",
-                        pady=(2, 4),
-                        before=cabecera_tarjetas,
-                    )
-                except tk.TclError:
-                    pass
-        if self.__dict__.get("_pl_observaciones_abierto"):
-            marco_obs = self.__dict__.get("_pl_marco_observaciones")
-            if marco_obs is not None and cabecera_tarjetas is not None:
-                try:
-                    marco_obs.pack(
-                        side="top",
-                        fill="x",
-                        pady=(2, 4),
-                        before=cabecera_tarjetas,
-                    )
-                except tk.TclError:
-                    pass
         if caja is not None:
             try:
                 caja.pack(side="top", fill="both", expand=True)
@@ -8911,6 +8967,15 @@ class Verificador(tk.Tk):
 
     def _pl_reiniciar(self) -> None:
         """Al cambiar de documento la plantilla es otra: no se arrastra la previa."""
+        for cerrar in (
+            self._pl_cerrar_metadatos,
+            self._pl_cerrar_notas,
+            self._pl_cerrar_observaciones,
+        ):
+            try:
+                cerrar()
+            except tk.TclError:
+                pass
         self._pl_tarjetas = []
         self._pl_ident = 0
         self._pl_activa = None
@@ -9011,8 +9076,8 @@ class Verificador(tk.Tk):
         categoria_estructura = ""
         if tipo == "unidad":
             categoria_estructura = "TÍTULO"
-        elif tipo in ("punto", "subpunto"):
-            categoria_estructura = "SUBTÍTULO"
+        # Puntos/subpuntos ya no nacen como SUBTÍTULO: un cuerpo narrativo
+        # puede ser BLOQUE DE TEXTO NARRATIVO y la humana elige el nivel.
         tarjeta = nueva_tarjeta(
             tipo,
             self._pl_ident,
@@ -9041,13 +9106,48 @@ class Verificador(tk.Tk):
         if self.__dict__.get("_pl_activa") == ident:
             return
         self._pl_activa = ident
+        por_ident = {_ident(t): t for t in self._pl_tarjetas}
         for actual, datos in self._pl_frames.items():
             try:
-                datos["frame"].configure(
-                    highlightbackground=ACCENT if actual == ident else BORDER,
-                )
+                if actual == ident:
+                    borde = ACCENT
+                elif por_ident.get(actual, {}).get("revisada"):
+                    borde = "#7cc49b"
+                else:
+                    borde = BORDER
+                datos["frame"].configure(highlightbackground=borde)
             except tk.TclError:
                 pass
+
+    def _pl_marcar_revisada(self, tarjeta: dict, revisada: bool) -> None:
+        """Marca/desmarca la tarjeta como revisada por la humana."""
+        if revisada:
+            tarjeta["revisada"] = True
+        else:
+            tarjeta.pop("revisada", None)
+        datos = self.__dict__.get("_pl_frames", {}).get(_ident(tarjeta))
+        if datos is not None:
+            actual = self.__dict__.get("_pl_activa") == _ident(tarjeta)
+            borde = ACCENT if actual else ("#7cc49b" if revisada else BORDER)
+            try:
+                datos["frame"].configure(highlightbackground=borde)
+                for hijo in datos["frame"].winfo_children():
+                    if isinstance(hijo, tk.Frame) and hijo.winfo_children():
+                        for nieto in hijo.winfo_children():
+                            if isinstance(nieto, tk.Checkbutton) and str(
+                                nieto.cget("text")
+                            ) == "revisada":
+                                nieto.configure(
+                                    fg="#155c39" if revisada else MUTED
+                                )
+            except tk.TclError:
+                pass
+        self._pl_avisar(
+            f"tarjeta {_ident(tarjeta)} · "
+            + ("revisada" if revisada else "sin marcar como revisada")
+        )
+        if self.__dict__.get("var_pl_conteo") is not None:
+            self._pl_contar()
 
     def _pl_descendientes(self, ident: object) -> set[int]:
         """Idents de la tarjeta y todo lo que cuelga de ella (citas incluidas)."""
@@ -9735,7 +9835,11 @@ class Verificador(tk.Tk):
             canvas,
             bg=BG_ROW,
             highlightthickness=2,
-            highlightbackground=ACCENT if activa else BORDER,
+            highlightbackground=(
+                ACCENT
+                if activa
+                else ("#7cc49b" if tarjeta.get("revisada") else BORDER)
+            ),
         )
         cabecera = tk.Frame(frame, bg=BG_ROW)
         cabecera.pack(fill="x", padx=8, pady=(6, 2))
@@ -9774,6 +9878,24 @@ class Verificador(tk.Tk):
                     else (lambda t=tarjeta, p=paso: self._pl_mover(t, p))
                 ),
             ).pack(side="right", padx=(6, 0))
+        var_revisada = tk.BooleanVar(value=bool(tarjeta.get("revisada")))
+        tk.Checkbutton(
+            cabecera,
+            text="revisada",
+            variable=var_revisada,
+            bg=BG_ROW,
+            fg="#155c39" if tarjeta.get("revisada") else MUTED,
+            activebackground=BG_ROW,
+            activeforeground="#155c39",
+            selectcolor="#ffffff",
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+            font=("DejaVu Sans", 8, "bold"),
+            command=lambda t=tarjeta, v=var_revisada: self._pl_marcar_revisada(
+                t, bool(v.get())
+            ),
+        ).pack(side="right", padx=(0, 4))
         # Relaciones en su propia fila; la nota también se crea desde aquí,
         # pero vive en la sección global de notas (no se duplica texto).
         if not revisor:
@@ -10128,12 +10250,16 @@ class Verificador(tk.Tk):
         def plural(cantidad: int, singular: str, plural_: str) -> str:
             return f"{cantidad} {singular if cantidad == 1 else plural_}"
 
+        revisadas = sum(
+            1 for tarjeta in self._pl_tarjetas if tarjeta.get("revisada")
+        )
         self.var_pl_conteo.set(
             " · ".join(
                 (
                     plural(len(arbol["nodos"]), "raíz", "raíces"),
                     plural(nodos, "nodo", "nodos"),
                     plural(citas, "cita", "citas"),
+                    f"{revisadas}/{len(self._pl_tarjetas)} revisadas",
                 )
             )
         )
@@ -10463,6 +10589,7 @@ class Verificador(tk.Tk):
         if self.__dict__.get("var_pl_revisor_contador") is not None:
             self._pl_actualizar_barra_revisor()
         self._pl_actualizar_titulo_metadatos()
+        self._pl_actualizar_titulos_ventanas()
         self._pl_redibujar()
         self._pl_actualizar_estado_visible()
         self._refrescar_programas()

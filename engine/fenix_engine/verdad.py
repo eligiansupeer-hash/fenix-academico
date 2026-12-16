@@ -75,6 +75,7 @@ ORIGENES_VALIDACION = ("legado", "humano", "ia")
 NIVELES_ESTRUCTURALES = (
     ("titulo_principal", "TÍTULO PRINCIPAL"),
     ("subtitulo", "SUBTÍTULO"),
+    ("bloque_texto_narrativo", "BLOQUE DE TEXTO NARRATIVO"),
     ("seccion", "SECCIÓN"),
     ("subseccion", "SUBSECCIÓN"),
     ("apartado", "APARTADO"),
@@ -192,6 +193,17 @@ def firma_plantilla(datos: dict) -> str:
         for clave, valor in normalizado.items()
         if clave not in ("validacion", "provenance")
     }
+    tarjetas = contenido.get("tarjetas_ui")
+    if isinstance(tarjetas, list):
+        # El check «revisada» es marca de trabajo humano, no contenido firmado.
+        contenido["tarjetas_ui"] = [
+            (
+                {k: v for k, v in tarjeta.items() if k != "revisada"}
+                if isinstance(tarjeta, dict)
+                else tarjeta
+            )
+            for tarjeta in tarjetas
+        ]
     serializado = json.dumps(
         contenido,
         ensure_ascii=False,
@@ -269,9 +281,10 @@ def plantilla_apta_para_produccion(datos: dict) -> bool:
 def normalizar_notas(notas: object) -> list[dict]:
     """Notas globales del documento (anotaciones humanas, no contenido).
 
-    Campos: ``que_vi``, ``motivo`` y ``contenido_demandado``; ``referencia``
-    asocia la nota a una tarjeta/página. Se conservan también las claves
-    extra conocidas para no perder datos de versiones previas.
+    Campos: ``que_vi``, ``motivo``, ``contenido_demandado`` y
+    ``respuesta_humana`` (respuesta asincrónica de la humana a la IA);
+    ``referencia`` asocia la nota a una tarjeta/página. Se conservan también
+    las claves extra conocidas para no perder datos de versiones previas.
     """
     if not isinstance(notas, (list, tuple)):
         return []
@@ -287,6 +300,7 @@ def normalizar_notas(notas: object) -> list[dict]:
             "que_vi",
             "motivo",
             "contenido_demandado",
+            "respuesta_humana",
             "estado",
             "fecha",
             "tipo",
@@ -313,7 +327,12 @@ def normalizar_notas(notas: object) -> list[dict]:
             limpia["referencia"] = referencia.strip()
         if any(
             limpia.get(campo)
-            for campo in ("que_vi", "motivo", "contenido_demandado")
+            for campo in (
+                "que_vi",
+                "motivo",
+                "contenido_demandado",
+                "respuesta_humana",
+            )
         ):
             salida.append(limpia)
     return salida
@@ -829,6 +848,7 @@ def validar(v: dict) -> list[str]:
                 "que_vi",
                 "motivo",
                 "contenido_demandado",
+                "respuesta_humana",
                 "estado",
                 "fecha",
                 "tipo",

@@ -56,3 +56,8 @@ La UI no agrega automáticamente una plantilla al manifiesto de entrenamiento. E
 ## Flujo de plantillas IA y validación humana (2026-12-15)
 
 El selector de programas usa 4 colores visibles: **rojo** (plantilla creada por IA pendiente de revisión o revalidación), **amarillo** (faltan datos, versión anterior, borrador o sin validar), **verde** (validada por humano con firma SHA-256 vigente) y **blanco** (sin plantilla). El selector superior ahora abre un popup propio con las filas coloreadas. En modo Plantilla hay cartel de estado y botón **«Validado por humano»**; la humana puede validar aunque falte algún dato (es su responsabilidad), y editar después invalida la firma. La puerta `plantilla_apta_para_produccion` impide que una plantilla IA sin firma humana entre al corpus/entrenamiento; las 10 legadas creadas por la humana se toman como están. Protocolo y system prompt para agentes en `docs/PROTOCOLO_LLENADO_PLANTILLAS.md`.
+
+
+## Mejoras de revisión humana (2026-12-16)
+
+Modo Plantilla abre Metadatos, Notas y Observaciones en ventanas flotantes movibles/redimensionables; cada tarjeta tiene check `revisada`; las notas incluyen `respuesta_humana` para comunicación asincrónica con la IA (y conservan `tipo`); el catálogo estructural suma `BLOQUE DE TEXTO NARRATIVO` y los puntos ya no nacen como SUBTÍTULO. El protocolo para IA (`docs/PROTOCOLO_LLENADO_PLANTILLAS.md`, v2) exige preservar formato de viñetas/numeraciones/guiones, anotarlo y contrastar las tarjetas contra el texto que lee el parser antes de terminar.
