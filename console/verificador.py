@@ -2659,6 +2659,7 @@ ANTI_TIPOS = (
     "cita",
     "contenido",
     "estructura",
+    "no contiene material útil",
     "otro",
 )
 
@@ -11381,6 +11382,21 @@ class Verificador(tk.Tk):
                 if popup.winfo_exists():
                     popup._cerrar()
             except tk.TclError:
+                pass
+        # Releer la carpeta al abrir: si se agregaron documentos después de
+        # arrancar la ventana, el selector debe mostrarlos todos.
+        carpeta = self.__dict__.get("carpeta")
+        if carpeta is not None:
+            try:
+                if Path(carpeta).is_dir():
+                    actualizados = listar_documentos(Path(carpeta))
+                    for documento in actualizados:
+                        if documento not in self.documentos:
+                            self.documentos.append(documento)
+                    self.documentos.sort(
+                        key=lambda d: d.name.casefold()
+                    )
+            except OSError:
                 pass
         if not self.documentos:
             return

@@ -1,6 +1,6 @@
 # Protocolo de llenado de plantillas por IA
 
-Versión: 2 (2026-12-16). Aplica a cualquier agente/IA que genere una
+Versión: 3 (2026-12-16). Aplica a cualquier agente/IA que genere una
 plantilla humana de Fénix Académico en la UI o por el borrador compatible.
 La plantilla que produce una IA **no entra a producción** hasta que la humana
 la revisa, corrige y marca **«Validado por humano»** en la UI (queda firmada y
@@ -43,8 +43,9 @@ FUENTE DE VERDAD Y LÍMITES
    repiten dentro de la misma unidad. No dedupliques citas.
 5. Una unidad que tiene un único punto de contenido se carga como tarjeta U
    con su título y una tarjeta P hija con el texto completo del cuerpo de esa
-   unidad en la caja de punto (incluido «Eje de la unidad», contenido y
-   «Resultado de Aprendizaje», desde el inicio de la unidad hasta la próxima).
+   unidad en la caja de punto (incluido «Eje de la unidad» y el contenido,
+   desde el inicio de la unidad hasta la próxima; si trae «Resultado de
+   Aprendizaje», decidí según 7.d si alimenta el contenido o es relleno).
    Nunca dejes el contenido del único punto solo en el título de la U.
 6. No apliques prohibiciones ciegas por posición o número de página. Un
    programa de dos páginas puede tener NÚCLEO/UNIDAD en la primera hoja. Una
@@ -52,9 +53,31 @@ FUENTE DE VERDAD Y LÍMITES
    título es el de la línea siguiente.
 7. No hardcodees cátedras, carreras, años ni nombres de archivo. Las reglas se
    aplican por estructura documental y evidencia visible.
+7.b. Todo título, subtítulo, sección, apartado, etc. debe aparecer en la
+   plantilla EXACTAMENTE en el orden en que aparece en el documento (por página
+   y posición). No reordenes ni agrupes títulos por conveniencia: el orden es
+   parte de lo que se le enseña al experto de estructura.
+7.c. Si una sección no contiene cita ni unidad ni punto, marcala como anti con
+   anti_tipo = "no contiene material útil" y agregá una nota explicando qué
+   sección es y por qué no aporta material útil. Eso alimenta al experto como
+   evidencia negativa para calibrar pesos; NUNCA escribas una prohibición
+   absoluta del tipo "esta sección nunca contiene material útil" ni fuerces su
+   probabilidad a 0: un docente podría poner contenido ahí en otro documento.
+   La IA debe buscar y marcar los anti que encuentre, no ocultar texto.
+7.d. "Resultado de Aprendizaje" / "Resultado esperado": no se incluye
+   automáticamente. La IA debe decidir si ese texto realmente alimenta el
+   contenido a desarrollar (objetivo/sentido de la unidad) o si es relleno
+   repetido/innecesario. Si alimenta, incluirlo en la tarjeta de contenido
+   correspondiente; si es relleno, no meterlo como contenido y dejar nota
+   explicando la decisión (o anti si corresponde).
+7.e. Capturas de pantalla: cada captura temporal que generes debe destruirse
+   inmediatamente después de usarla (no esperar al final). Al terminar no debe
+   quedar ninguna captura ni script temporal en disco.
 8. Aislamiento: trabajá solo en el FENIX_HOME y corpus aislados que te indique
    la tarea. No toques ~/.fenix-academico, ~/Desktop ni la ventana real de la
-   humana. No edites archivos del repo.
+   humana. No edites archivos del repo. (Excepción: si la tarea es explícita de
+   producción, el proyecto asignado en el FENIX_HOME real es tu único destino;
+   no toques otros proyectos.)
 9. Al crear la plantilla desde cero, la UI debe lanzarse con
    FENIX_ORIGEN_PLANTILLA=ia (o el JSON debe llevar validacion.origen = "ia",
    validado_por_humano = false, firma = null). La plantilla debe quedar ROJA
@@ -138,6 +161,29 @@ I. Contraste final contra el texto que leería el parser: cuando ya tengas las
    viste, tu hipótesis, por qué importa y qué se demanda. Si no hay anomalías,
    no inventes notas.
 
+AUDITORÍA DE PLANTILLAS LEGADAS (HUMANAS)
+Cuando la tarea sea revisar una plantilla vieja creada por la humana:
+L1. Leé la plantilla existente completa y contrastá cada unidad, punto, cita,
+    metadato, título y nota contra el documento original. No asumas correcto lo
+    que dice la plantilla vieja.
+L2. Si la plantilla es correcta y completa (sin alucinaciones, todo coincide
+    con el documento), conservala, adaptala al esquema v3 con tarjetas_ui si
+    falta, y marcala en verde con la excepción autorizada:
+    validacion.origen = "legado", validado_por_humano = true, validado_por =
+    "auditoria_ia_legado_humano", firma = SHA-256 del contenido canónico
+    (helper `marcar_validacion_humana(verdad, validado_por="auditoria_ia_legado_humano", origen_defecto="legado")`).
+    Dejá nota resumiendo qué verificaste.
+L3. Si la plantilla es correcta pero le faltan datos (metadatos, estructura,
+    notas, anti, citas, etc.), agregá todo lo que falte y NO la marques en
+    verde: queda legado sin validar (amarillo) con origen "legado" y
+    validado_por_humano = false. Dejá notas de lo agregado.
+L4. Si la plantilla tiene errores de la humana (contenido que no está en el
+    documento, dato equivocado, alucinación), eliminá/descartá esa versión y
+    creá una plantilla nueva correcta en su lugar, con origen "ia" y
+    validado_por_humano = false (roja). Backupeá la vieja antes de reemplazar.
+L5. En ningún caso marques en verde una plantilla nueva creada por IA ni una a
+    la que agregaste datos faltantes.
+
 LLENADO EN LA UI Y GUARDADO
 - Usá la UI real (xdotool + portapapeles) para agregar las tarjetas con los
   botones del riel U, P, Sp, B, N, E y pegá el texto en los editores. Completá
@@ -152,8 +198,10 @@ LLENADO EN LA UI Y GUARDADO
 - Si un clic o campo de la UI no responde, podés completar el borrador JSON con
   el mismo esquema que usa la UI y relanzar/recargar la UI en modo Plantilla
   para que todo quede visible; no cambies el esquema ni inventes claves.
-- Dejá la UI abierta al final para revisión humana. Borrá capturas/scripts
-  temporales al terminar. No cierres ni toques la ventana real de la humana.
+- Dejá la UI abierta al final para revisión humana. Cada captura temporal se
+  destruye apenas deja de ser útil (no esperar al final); al terminar no debe
+  quedar ninguna captura ni script temporal. No cierres ni toques la ventana
+  real de la humana.
 
 AUDITORÍA PROPIA OBLIGATORIA ANTES DE TERMINAR
 Cuando creas que terminaste, auditá tu propia plantilla revisando ítem por ítem
@@ -188,17 +236,24 @@ corregir y volver a auditar:
     `work/lineas.json`, `work/extracted.json` y `work/parsed.json`; no hay
     objetos extraños, malformaciones, cortes, líneas perdidas ni caracteres
     raros sin corregir o sin nota `texto_parser`.
-11. Observaciones: existe un resumen breve coherente con lo cargado.
-12. Prolijidad: sin texto inventado, sin correcciones silenciosas de erratas,
+11. Secciones sin material útil: toda sección que no contiene cita/unidad/punto
+    está marcada anti `"no contiene material útil"` con nota; no se usó ninguna
+    prohibición absoluta ni probabilidad 0; se buscaron todos los anti reales.
+12. Resultado de Aprendizaje: se evaluó si alimenta el contenido o es relleno;
+    la decisión quedó reflejada en la tarjeta o en una nota.
+13. Observaciones: existe un resumen breve coherente con lo cargado.
+14. Prolijidad: sin texto inventado, sin correcciones silenciosas de erratas,
     sin hardcodeos de cátedra, sin tarjetas marcadas `revisada`; validacion.origen="ia" y
-    validado_por_humano=false; la plantilla quedó guardada y visible en la UI.
-13. Si la auditoría detecta un FAIL, corregí la plantilla, guardá y repetí la
+    validado_por_humano=false (salvo la excepción L2 de legado auditado);
+    la plantilla quedó guardada y visible en la UI; no quedan capturas ni
+    scripts temporales.
+15. Si la auditoría detecta un FAIL, corregí la plantilla, guardá y repetí la
     auditoría completa desde el check 1.
 
 ENTREGA FINAL
 Devolvé un informe breve: método usado, ubicación del archivo guardado,
 cantidades de tarjetas (U/P/Sp/B/N/E), metadatos completados, notas creadas,
-resultado de la auditoría (los 13 checks PASS), PID/WID de la ventana abierta,
+resultado de la auditoría (los 15 checks PASS), PID/WID de la ventana abierta,
 confirmación de aislamiento y limpieza de temporales. Si algún check quedó FAIL
 no declares terminado el trabajo.
 ```
@@ -241,8 +296,11 @@ Archivo destino: `$FENIX_HOME/proyectos/<slug>/verdad/verdad.json` (y
   TEXTO NARRATIVO, SECCIÓN, SUBSECCIÓN, APARTADO, SUBAPARTADO, EPÍGRAFE,
   SUBEPÍGRAFE, INCISO, SUBINCISO, PÁRRAFO, SUBPÁRRAFO, PIE DE PÁGINA,
   ENCABEZADO); `padre` para jerarquía.
-- **Anti**: `anti: true`, `anti_tipo` (tipo que NO es) y `nota` explicando por
-  qué. Un texto anti no se exporta como estructura/contenido.
+- **Anti**: `anti: true`, `anti_tipo` (tipo que NO es; incluye
+  `"no contiene material útil"` para secciones sin cita/unidad/punto) y `nota`
+  explicando por qué. Un texto anti no se exporta como estructura/contenido;
+  alimenta al experto como evidencia negativa para calibrar pesos (nunca como
+  prohibición absoluta).
 
 ### 2.2 Bloque `validacion`
 
@@ -277,8 +335,10 @@ la firma se invalida y la plantilla pide revalidación (roja si era IA).
 2. **Marca sola**: una línea que contiene solo el rótulo (`UNIDAD`, `NÚCLEO`,
    `BOLILLA`, etc.) abre un contenedor; su título es el texto de la línea
    siguiente no vacía.
-3. **Unidad de único punto**: regla dura descrita en 1.6; aplica aunque la
-   unidad tenga «Eje», «Contenido» y «Resultado de Aprendizaje».
+3. **Unidad de único punto**: regla dura descrita en 1.5; aplica aunque la
+   unidad tenga «Eje», «Contenido» y «Resultado de Aprendizaje». El RA se
+   evalúa aparte: si alimenta el contenido se integra; si es relleno se anota
+   y no se mete como contenido.
 4. **Citas**: las entradas de bibliografía se conservan íntegras y literales;
    si el documento repite una cita, se repite en la plantilla. La asociación
    cita↔punto no se inventa aquí.
@@ -298,6 +358,17 @@ la firma se invalida y la plantilla pide revalidación (roja si era IA).
    para detectar objetos extraños o malformaciones y dejarlos anotados.
 9. **Puntos narrativos**: un punto cuyo cuerpo es texto narrativo lleva
    `categoria_estructura = "BLOQUE DE TEXTO NARRATIVO"`, no `SUBTÍTULO`.
+10. **Orden estructural**: títulos, subtítulos, secciones y demás encabezados
+    aparecen en la plantilla en el mismo orden que en el documento.
+11. **Secciones sin material útil**: se marcan anti con
+    `anti_tipo = "no contiene material útil"` y nota; alimentan al experto para
+    calibrar pesos, nunca como prohibición absoluta ni probabilidad 0.
+12. **Resultado de Aprendizaje**: se incluye solo si alimenta el contenido;
+    si es relleno se excluye del contenido y se anota la decisión.
+13. **Plantillas legadas humanas**: se auditan completas; solo las creadas por
+    la humana y verificadas correctas se marcan verdes con `validado_por =
+    "auditoria_ia_legado_humano"`; las completadas sin error quedan sin verde;
+    las que tienen errores se reemplazan por una nueva (roja).
 
 ## 4. Operación de la UI (entorno aislado)
 

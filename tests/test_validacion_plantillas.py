@@ -21,6 +21,7 @@ from fenix_engine.verdad import (  # noqa: E402
     validar,
 )
 from verificador import (  # noqa: E402
+    ANTI_TIPOS,
     COLORES_VISIBLE,
     VISIBLE_FALTAN,
     VISIBLE_IA,
@@ -206,3 +207,24 @@ def test_check_revisada_no_invalida_la_firma_humana():
     assert firma_plantilla(datos) == firma_antes
     assert validacion_esta_firmada(datos) is True
     assert plantilla_apta_para_produccion(datos) is True
+
+
+def test_anti_tipo_seccion_sin_material_util_es_green_legado_auditado(tmp_path):
+    from fenix_engine.verdad import marcar_validacion_humana
+    from verificador import VISIBLE_VALIDADA, info_plantilla_en_verdad
+
+    assert "no contiene material útil" in ANTI_TIPOS
+    datos = _verdad(con_validacion=False)
+    marcar_validacion_humana(
+        datos,
+        validado_por="auditoria_ia_legado_humano",
+        origen_defecto="legado",
+    )
+    assert datos["validacion"]["origen"] == "legado"
+    assert datos["validacion"]["validado_por"] == "auditoria_ia_legado_humano"
+    assert datos["validacion"]["validado_por_humano"] is True
+    assert validacion_esta_firmada(datos) is True
+    assert plantilla_apta_para_produccion(datos) is True
+    verdad = _escribir(tmp_path / "legado-auditado", datos)
+    info = info_plantilla_en_verdad(verdad)
+    assert info["clave"] == VISIBLE_VALIDADA

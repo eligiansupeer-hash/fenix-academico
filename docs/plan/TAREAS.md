@@ -89,3 +89,7 @@ Comando de reproducción: `python tools/aceptacion.py --aceptacion --detalle`.
 
 - [x] UI revisión: Metadatos, Notas y Observaciones como ventanas flotantes movibles/redimensionables; check `revisada` por tarjeta (persistente y fuera de la firma); campo `respuesta_humana` en notas y `tipo` conservado; selector estructural con todos los niveles y `BLOQUE DE TEXTO NARRATIVO` (puntos ya no nacen SUBTÍTULO).
 - [x] Protocolo IA v2: formato literal de viñetas/enumeraciones/guiones + nota `formato_vinetas`; contraste final contra texto del parser + nota `texto_parser`; categoría narrativa; auditoría ampliada a 13 checks.
+
+- [x] Selector de programas: relee la carpeta al abrir el popup (26/26 en corpus-pruebas); el caso de un solo programa era la ventana aislada con un solo PDF y la ventana real con proceso anterior.
+- [x] Protocolo v3: orden estructural exacto, anti_tipo `no contiene material útil` (sin prohibiciones absolutas), evaluación de Resultado de Aprendizaje y borrado inmediato de capturas; excepción trazable de verde para legado humano auditado correcto.
+- [x] Plantilla IA 09-ingenieria-utn-simulacion-2023 promovida a producción (validada por humana, firma íntegra, respaldo de verdad v2 y borrador previos, hash actualizado en manifiesto).

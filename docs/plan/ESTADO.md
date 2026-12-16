@@ -61,3 +61,8 @@ El selector de programas usa 4 colores visibles: **rojo** (plantilla creada por 
 ## Mejoras de revisión humana (2026-12-16)
 
 Modo Plantilla abre Metadatos, Notas y Observaciones en ventanas flotantes movibles/redimensionables; cada tarjeta tiene check `revisada`; las notas incluyen `respuesta_humana` para comunicación asincrónica con la IA (y conservan `tipo`); el catálogo estructural suma `BLOQUE DE TEXTO NARRATIVO` y los puntos ya no nacen como SUBTÍTULO. El protocolo para IA (`docs/PROTOCOLO_LLENADO_PLANTILLAS.md`, v2) exige preservar formato de viñetas/numeraciones/guiones, anotarlo y contrastar las tarjetas contra el texto que lee el parser antes de terminar.
+
+
+## Producción (2026-12-16)
+
+La plantilla IA `09-ingenieria-utn-simulacion-2023` validada por la humana fue promovida a producción en `~/.fenix-academico` con respaldo de la verdad v2 previa y hash actualizado en el manifiesto. El protocolo de IA v3 incorpora orden estructural exacto, anti `no contiene material útil` (evidencia negativa sin prohibiciones absolutas), evaluación de Resultado de Aprendizaje y borrado inmediato de capturas. Se lanzan agentes de a poco, uno por programa; las plantillas legadas humanas se auditan y completan con la regla de verde solo para legado correcto auditado.
