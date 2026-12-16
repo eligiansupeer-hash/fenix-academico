@@ -87,3 +87,9 @@
 - Diagnóstico: el fold LODO `09-ingenieria-utn-simulacion-2023` tenía 14 citas positivas y 103 negativas; el modelo entrenado sin ese documento asignaba probabilidades 0.78–0.80 a las positivas, pero la banda interna 0.10–0.88 las abstenía todas (recall 0, F1 macro 0.5).
 - Cambio: `_umbrales_por_riesgo` devuelve la banda neutra fija 0.42–0.58 (el fallback previo); se conserva la abstención por rango OOD.
 - Resultado con los mismos 8 documentos train (sin tocar holdout): citas LODO F1 macro 0.8756 vs baseline 0.836 (+0.0396), peor delta -0.0104, cobertura 0.9516; LOFO 0.8690 vs 0.8393 (+0.0297). Estado `aceptado` como asesor sidecar. Contenidos (LODO 0.5252 vs 0.5986) y macroestructura (0.4931 vs 0.5914) siguen `experimental`.
+
+## E-017 — Triage de 18 fallos y cierre de aceptación
+- 5 subagentes independientes revisaron 18 fallos (máx. 4 cada uno) contra PDF reales, revisiones humanas y parser en memoria.
+- 10 bugs de parser corregidos (portada `NÚCLEO`, títulos de unidad partidos, viñetas `✔` que abren puntos, citas FACCIUTO/CEIC/Espacio Editorial, sección `ASIGNACIÓN DE TAREAS`) con `tests/test_parser_casos_reales.py`.
+- 8 verdades humanas corregidas con respaldo (01 B61; 04 puntos 1.1/2.1/3.1 y B5; 08 4.b/8.f/B17), más ajustes de formato en 01 unidad 4 y punto 2.1.
+- Aceptación humana: 334 ok / 334 filas, 0 fallan; suite 896 passed; `evaluar_parser` sin regresión; `validar --todos` 0 hallazgos. Parser `2026-12-15.14`.

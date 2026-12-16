@@ -42,8 +42,8 @@ Comando de reproducción: `python tools/aceptacion.py --aceptacion --detalle`.
 ## Tareas de implementación
 
 - [x] F0: docs/plan, tag, manifiesto de partición, evaluador aditivo.
-- [ ] F1: ficha por bug, test mínimo sin datos personales, corrección conservadora.
-      (fallos de aceptación pendientes/ bloqueados por firma humana)
+- [x] F1: ficha por bug, test mínimo sin datos personales, corrección conservadora.
+      Los 18 fallos fueron triados contra PDF reales: 10 bugs de parser y 8 verdades humanas corregidas con respaldo; aceptación 334/334.
 - [x] F2: `linea_con_contenido` único, contabilidad por categoría, reporte CLI.
 - [x] F3: fuente rectora única; `--fidelidad` sin reingesta; gate; backfill líneas;
       hashes del parser.

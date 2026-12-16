@@ -20,7 +20,7 @@ from .segmentar import segmentar
 
 # Versión del parser. Cambiarla invalida todo caché: el verificador reprocesa
 # cuando ``work/parsed.json`` no tiene exactamente esta versión.
-PARSER_VERSION = "2026-12-14.13"
+PARSER_VERSION = "2026-12-15.14"
 
 # Huella del código de este archivo, calculada al importar. El verificador la
 # compara con la guardada en parsed.json para no auditar un código distinto.
@@ -213,6 +213,10 @@ _OBJETIVOS = re.compile(
 )
 
 # Encabezados que CIERRAN la bibliografía (cronograma, actas, firmas...).
+_ASIGNACION_TAREAS = re.compile(
+    r"^\s*(?:\d{1,2}[\.\)\-]\s*)?ASIGNACI[OÓ]N\s+DE\s+TAREAS\b",
+    re.IGNORECASE,
+)
 _CIERRE_BIB = re.compile(
     r"^\s*(?:\d+[\.\)\-]\s*)?(?:CRONOGRAMA|DICTADO\s+DE\s+CLASES|MODALIDAD|EVALUACI[OÓ]N"
     r"|METODOLOG[IÍ]A|R[EÉ]GIMEN|FIRMAS?|ACREDITACI[OÓ]N|ANEXO|AP[EÉ]NDICE"
@@ -285,7 +289,7 @@ _PARECE_ENTRADA = re.compile(
 # entrada; una viñeta SOLA es un separador entre entradas (no una cita).
 # \uf0b7 es la viñeta de la fuente Symbol que usa PyMuPDF en varios PDFs.
 _VINETA_BIB = re.compile(
-    r"^\s*[-–—•●○◦*➢➤⮚►▶▸■□▪▫·\uf0b7\uf0a7\uf0d8]\s*(.*)$"
+    r"^\s*[-–—•●○◦*➢➤⮚►▶▸■□▪▫·\uf0b7\uf0a7\uf0d8✔✓]\s*(.*)$"
 )
 # Rótulos de sección dentro de la bibliografía: cierran la entrada abierta y no
 # se citan ("ESPECIAL" hoy se pegaba al final de la entrada anterior).
@@ -471,6 +475,24 @@ def _es_palabra_mayusculas(token: str) -> bool:
     return all(c.isalpha() or c in "'’.-" for c in token)
 
 
+_NO_APELLIDOS_MIXTA = {
+    "revista", "rev", "editorial", "editora", "ediciones", "editores", "papeles",
+    "ceic", "cuaderno", "cuadernos", "anales", "coleccion", "serie", "biblioteca",
+    "universidad", "facultad", "escuela", "instituto", "consejo", "ministerio",
+    "gobierno", "documento", "informe", "actas", "congreso", "jornadas", "seminario",
+    "vol", "tomo", "cap", "capitulo", "pp", "pag", "pagina", "paginas",
+}
+
+
+def _primer_token_es_autor_mixto(linea: str) -> bool:
+    """Descarta títulos de revista/editorial que empiezan como ``Palabra,``."""
+    partes = linea.strip().split(None, 1)
+    if not partes:
+        return False
+    primero = normalizar(partes[0].strip(",;:."))
+    return primero not in _NO_APELLIDOS_MIXTA
+
+
 def _entrada_cerrada(texto: str) -> bool:
     """¿La entrada acumulada parece terminada? (año, cifra o punto final).
 
@@ -512,6 +534,10 @@ def _inicia_por_apellido_mayusculas(linea: str) -> bool:
     if not _es_palabra_mayusculas(partes[0].strip(".,:;()[]{}")):
         return False
     resto = partes[1] if len(partes) > 1 else ""
+    if not resto.strip():
+        # "CEIC," o "FACCIUTO," sueltos son fragmentos de una línea partida
+        # por el PDF, no una entrada de autor completa.
+        return False
     # Un numeral romano es rótulo de sección ("XVI. CONTENIDOS"), salvo que
     # venga seguido de coma o dos puntos: "DIX, Robert" es un apellido, no el
     # ordinal "IX". La coma manda porque es la forma de una entrada.
@@ -564,7 +590,14 @@ def _parece_entrada_vineta(texto: str) -> bool:
         return True
     if _inicia_por_apellido_mayusculas(t) or _inicia_por_rotulo_obra(t):
         return True
-    return bool(_ENTRADA_MIXTA.match(t) and "," in t[:80])
+    if re.fullmatch(r"[A-ZÁÉÍÓÚÑÜ][A-ZÁÉÍÓÚÑÜ'’\.\-]{1,30},", t.strip()):
+        # "-MATA," / "-RESTREPO,": autor partido en líneas por el PDF; la
+        # viñeta indica entrada nueva, a diferencia de un fragmento "CEIC,"
+        # sin viñeta dentro de una cita abierta.
+        return True
+    return bool(
+        _ENTRADA_MIXTA.match(t) and "," in t[:80] and _primer_token_es_autor_mixto(t)
+    )
 
 
 def inicia_entrada_bibliografia(linea: str, previo: str = "") -> bool:
@@ -597,7 +630,7 @@ def inicia_entrada_bibliografia(linea: str, previo: str = "") -> bool:
         return False
     if _inicia_por_rotulo_obra(t) or _inicia_por_apellido_mayusculas(t):
         return True
-    if _ENTRADA_MIXTA.match(t) and "," in t[:40]:
+    if _ENTRADA_MIXTA.match(t) and "," in t[:40] and _primer_token_es_autor_mixto(t):
         # Un año entre paréntesis tras el nombre ("Kandel, Eric (2007)") es
         # señal fuerte: no hace falta que la entrada anterior esté cerrada.
         if _entrada_cerrada(previo) or re.search(r"\(\d{4}[a-z]?\)", t[:70]):
@@ -702,6 +735,8 @@ def _categoria_generica(rotulo: str) -> str | None:
     plano = normalizar(limpio)
     if not plano or _ANIO.search(limpio) or "http" in plano:
         return None
+    if any(caracter in limpio for caracter in ",;()[]"):
+        return None
     resto = _PREFIJO_CATEGORIA_BIB.sub("", plano).strip()
     prefijado = resto != plano
     if not prefijado:
@@ -755,9 +790,15 @@ def categoria_de_rotulo(linea: str) -> str | None:
     return _categoria_literal(texto_de_rotulo(linea))
 
 
+_VINETA_ROTULO = re.compile(
+    r"^\s*[-–—•●○◦*➢➤⮚►▶▸■□▪▫·\uf0b7\uf0a7\uf0d8✔✓]+\s*"
+)
+
+
 def texto_de_rotulo(linea: str) -> str:
     """Texto del rótulo tal como está escrito (sin viñeta ni puntuación de borde)."""
-    return colapsar(linea).strip(_BORDE_ROTULO)
+    limpio = _VINETA_ROTULO.sub("", colapsar(linea))
+    return limpio.strip(_BORDE_ROTULO)
 
 
 def _es_prefijo_de_categoria(rotulo: str) -> bool:
@@ -963,7 +1004,9 @@ _PREFIJO_REF_BIB = re.compile(
 # mayúscula, pertenece a la entrada abierta: editorial, páginas, colección,
 # lugar de edición o un número (rango de páginas partido por el ancho).
 _CONTINUACION_BIB = re.compile(
-    r"^\s*(?:Editorial\b|Ed\.|Eds?\.|Pp?\.|P[áa]g\.|P[áa]gs?\.|Cap\.|Vol\."
+    r"^\s*(?:Editorial\b|Editora\b|Ediciones\b|Editores\b|Ed\.|Eds?\.|Pp?\.|P[áa]g\.|P[áa]gs?\.|Cap\.|Vol\."
+    r"|(?:[A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü'’\.\-]+\s+){0,2}(?:Editorial|Editora|Ediciones|Editores)\b"
+    r"|Revista\b|Rev\.|Papeles\b|CEIC\b|Cuadernos?\b|Anales\b|Colecci[oó]n\b|Serie\b"
     r"|Madrid\b|Buenos\s+Aires\b|Bs\.\s*As\.|M[ée]xico\b|Barcelona\b|C\.A\.B\.A\b"
     r"|Argentina\b|En\s+[A-ZÁÉÍÓÚÑ]|[-–—]|\d)"
 )
@@ -981,7 +1024,8 @@ _SECCION_NOMBRADA = re.compile(
     r"^\s*(?:OBJETIVOS?|CONTENIDOS?|BIBLIOGRAF[IÍ]A|REFERENCIAS|FUNDAMENTACI[OÓ]N"
     r"|ORGANIZACI[OÓ]N|SECUENCIA|INSERCI[OÓ]N|ARTICULACI[OÓ]N|ESTRATEGIA|SISTEMA"
     r"|CRONOGRAMA|METODOLOG[IÍ]A|EVALUACI[OÓ]N|R[EÉ]GIMEN|PROP[OÓ]SITOS|MODALIDAD"
-    r"|INTRODUCCI[OÓ]N|PRESENTACI[OÓ]N|CONCLUSIONES?|ANEXOS?|AP[EÉ]NDICE)\b",
+    r"|INTRODUCCI[OÓ]N|PRESENTACI[OÓ]N|CONCLUSIONES?|ANEXOS?|AP[EÉ]NDICE"
+    r"|ASIGNACI[OÓ]N\s+DE\s+TAREAS)\b",
     re.IGNORECASE,
 )
 
@@ -1457,6 +1501,14 @@ def _recorte_titulo(texto: str, limite: int = MAX_TITULO) -> tuple[str, str]:
     return cabeza, cola
 
 
+def _palabra_compuesta_continua(token: str) -> bool:
+    """``Teórico-`` continúa una oración; ``1.-`` es un marcador de ítem."""
+    if not token or not token[0].isalpha() or not token.endswith(("-", "–", "—")):
+        return False
+    letras = [c for c in token if c.isalpha()]
+    return len(letras) >= 3
+
+
 def continua_titulo(acumulado: str, linea: str) -> bool:
     """¿La línea sigue el párrafo-título abierto?
 
@@ -1474,6 +1526,9 @@ def continua_titulo(acumulado: str, linea: str) -> bool:
     if not previo:
         return True
     if previo[-1] in ",;:—–-":
+        return True
+    primera = t.split()[0]
+    if _palabra_compuesta_continua(primera):
         return True
     ultima = normalizar(previo.split()[-1]) if previo.split() else ""
     if ultima in _CONECTORES_FINALES:
@@ -2547,6 +2602,14 @@ def _texto_sin_vineta(linea: str) -> str:
     return colapsar(t)
 
 
+def _vineta_es_cita(linea: str) -> bool:
+    """Una viñeta con forma de cita bibliográfica no abre un punto curricular."""
+    if not _ABRE_VINETA.match(linea):
+        return False
+    contenido = _texto_sin_vineta(linea)
+    return bool(_DETECTOR_CITA.search(contenido) or inicia_entrada_bibliografia(contenido))
+
+
 def _texto_de_salida(resultado: dict) -> str:
     """Todo el texto que la salida conserva en títulos, cuerpos y citas."""
     partes: list[str] = []
@@ -3597,6 +3660,32 @@ def _membrete_repetido(paginas: list[dict]) -> set[str]:
 _EJE_UNIDAD = re.compile(r"^\s*eje\s+de\s+la\s+unidad\s*:\s*(.+)$", re.IGNORECASE)
 
 
+_PORTADA_LABEL = re.compile(
+    r"(?i)\b(?:UNIVERSIDAD|FACULTAD|DEPARTAMENTO|LICENCIATURA|CARRERA"
+    r"|PROGRAMA\s+DE\s+(?:ESTUDIO|EXAMEN|ASIGNATURA|LA\s+ASIGNATURA)"
+    r"|CURSO\s*:|REGIMEN\s*:|DESPLIEGUE\s*:|PLAN\s+DE\s+ESTUDIOS?"
+    r"|CR[EÉ]DITO\s+HORARIO|EQUIPO\s+C[AÁ]TEDRA|HORARIOS?)\b"
+)
+_PORTADA_CONTENIDO = re.compile(
+    r"(?i)\b(?:CONTENIDOS?|OBJETIVOS?|BIBLIOGRAF[IÍ]A(?:S)?"
+    r"|UNIDAD(?:ES)?(?:\s+TEM[AÁ]TICAS?)?\s+(?:[IVXLCDM]+|\d+))\b"
+)
+
+
+def _paginas_portada(paginas: list[dict]) -> set[int]:
+    """Páginas de portada sin contenido curricular (solo metadatos)."""
+    resultado: set[int] = set()
+    for bloque in paginas:
+        try:
+            numero = int(bloque.get("pagina") or 0)
+        except (TypeError, ValueError):
+            continue
+        texto = str(bloque.get("texto") or "")
+        if len(_PORTADA_LABEL.findall(texto)) >= 3 and not _PORTADA_CONTENIDO.search(texto):
+            resultado.add(numero)
+    return resultado
+
+
 def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     """paginas: [{"pagina": 1, "texto": "..."}] en orden."""
     membrete = _membrete_repetido(paginas)
@@ -3611,6 +3700,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 lineas.append((bloque["pagina"], linea))
     desfase_folio = _desplazamiento_de_folio(lineas)
     folios = _indices_de_folio(lineas, desfase_folio)
+    paginas_portada = _paginas_portada(paginas)
 
     tiene_contenedores = any(_MACRO.fullmatch(linea.strip()) for _, linea in lineas)
     familia_letras = (
@@ -4009,6 +4099,10 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 titulo and titulo[0].isupper() and len(titulo) >= 3
             ):
                 m = None
+        if m is not None and pagina in paginas_portada:
+            # "NÚCLEO III: ..." en la portada es un dato del plan de estudios,
+            # no una unidad del programa.
+            continue
         if m is not None:
             cerrar_item()
             if bib_buffer:
@@ -4182,6 +4276,17 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
             continue
 
         if estado == "POST_BIB":
+            continue
+
+        # Sección administrativa terminal ("8. ASIGNACIÓN DE TAREAS"): todo lo
+        # que sigue (roles del equipo, firmas) no son puntos curriculares.
+        if _ASIGNACION_TAREAS.match(linea):
+            cerrar_item()
+            if bib_buffer:
+                volcar_bib()
+            estado = "POST_BIB"
+            punto = None
+            subpunto = None
             continue
 
         # Encabezado de sección: el documento numera sus secciones con el
@@ -4424,8 +4529,52 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 estado = "CABECERA_UNIDAD"
             continue
 
+        # Cita inline. Una línea de continuación ("Editorial…", "Pp.…",
+        # "…geografía y" → "otras disciplinas…") pertenece a la cita de la
+        # línea anterior, no abre una cita nueva.
+        if (
+            ultima_inline is not None
+            and ultima_inline_idx == idx - 1
+            and separar_prefijo_bibliografia(linea) is None
+            and not es_entrada_numerada(linea)
+            and continua_cita_abierta(ultima_inline.cruda, linea)
+        ):
+            cita = ultima_inline
+            cita.cruda = colapsar(f"{cita.cruda} {linea}")
+            apellido = apellido_canonico(cita.autores[0] if cita.autores else "")
+            cita.titulo = _titulo_de_cita(cita.cruda, apellido, cita.anio)
+            rango = _RANGO_PAGINAS.search(cita.cruda)
+            desde = int(rango.group(1)) if rango else None
+            hasta = (
+                int(rango.group(2)) if rango and rango.group(2) else desde
+            ) if rango else None
+            cita.paginas = (desde, hasta)
+            cita.id = _cita_id(apellido, cita.anio, cita.titulo)
+            ultima_inline_idx = idx
+            continue
+        # Viñeta de contenido en la cabecera de la unidad ("✔ ..."): abre el
+        # primer punto real en vez de quedar como prosa y fabricar después un
+        # punto sintético con el título de la unidad.
+        if (
+            estado == "CABECERA_UNIDAD"
+            and unidad is not None
+            and _ABRE_VINETA.match(linea)
+            and not _vineta_es_cita(linea)
+        ):
+            contenido_vineta = _texto_sin_vineta(linea)
+            cerrar_item()
+            nuevo_punto_libre(contenido_vineta, idx, vineta=True)
+            # Las viñetas siguientes de la misma unidad abren nuevos puntos;
+            # el estado de contenidos ya sabe manejarlas.
+            estado = "CONTENIDOS"
+            continue
+
         # Contenidos de la unidad
-        if estado == "CONTENIDOS" and unidad is not None:
+        if (
+            estado == "CONTENIDOS"
+            and unidad is not None
+            and not _vineta_es_cita(linea)
+        ):
             letrado = _ITEM_LETRADO.fullmatch(linea)
             decimal = _DECIMAL.fullmatch(linea)
             codigo_decimal = decimal.group(1).strip() if decimal else None
@@ -4502,29 +4651,32 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                     nuevo_punto_libre(linea, idx)
             continue
 
-        # Cita inline. Una línea de continuación ("Editorial…", "Pp.…",
-        # "…geografía y" → "otras disciplinas…") pertenece a la cita de la
-        # línea anterior, no abre una cita nueva.
+        # Continuación de la cabecera de unidad antes de mirar citas inline:
+        # "Teórico- Metodológica..." continúa el título aunque tenga coma.
         if (
-            ultima_inline is not None
-            and ultima_inline_idx == idx - 1
-            and separar_prefijo_bibliografia(linea) is None
-            and not es_entrada_numerada(linea)
-            and continua_cita_abierta(ultima_inline.cruda, linea)
+            estado == "CABECERA_UNIDAD"
+            and unidad is not None
+            and acumulador is not None
+            and acumulador.tipo == "unidad"
+            and not _ABRE_VINETA.match(linea)
         ):
-            cita = ultima_inline
-            cita.cruda = colapsar(f"{cita.cruda} {linea}")
-            apellido = apellido_canonico(cita.autores[0] if cita.autores else "")
-            cita.titulo = _titulo_de_cita(cita.cruda, apellido, cita.anio)
-            rango = _RANGO_PAGINAS.search(cita.cruda)
-            desde = int(rango.group(1)) if rango else None
-            hasta = (
-                int(rango.group(2)) if rango and rango.group(2) else desde
-            ) if rango else None
-            cita.paginas = (desde, hasta)
-            cita.id = _cita_id(apellido, cita.anio, cita.titulo)
-            ultima_inline_idx = idx
-            continue
+            previo_titulo = colapsar(" ".join(acumulador.partes))
+            primera_palabra = linea.strip().split()[0] if linea.strip() else ""
+            cita_recien_abierta = (
+                ultima_inline is not None and ultima_inline_idx == idx - 1
+            )
+            if not cita_recien_abierta and (
+                linea[:1].islower()
+                or _palabra_compuesta_continua(primera_palabra)
+                or (previo_titulo and previo_titulo[-1] in ",;:—–-")
+                or (
+                    previo_titulo
+                    and normalizar(previo_titulo.split()[-1]) in _CONECTORES_FINALES
+                )
+            ):
+                acumulador.partes.append(linea)
+                continue
+
         if (
             (_DETECTOR_CITA.search(linea) or es_autor_sin_coma(linea))
             and unidad is not None

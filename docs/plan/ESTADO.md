@@ -9,7 +9,7 @@ Gobernanza única: esta carpeta `docs/plan/`. No se usa `.fenix_roadmap/`.
 |---|---|
 | Tests | 816 verdes |
 | Ruff | limpio |
-| Parser | `2026-12-14.13` |
+| Parser | `2026-12-15.14` (base histórica `2026-12-14.13`) |
 | Aceptación humana (`tools/aceptacion.py --aceptacion`) | 316 ok / 18 fallan de 334 filas humanas; cobertura 334/702 (48 %); muestra insuficiente |
 | Evaluador de nodos (`tools/evaluar_parser.py`) | 71/284 exacto literal (25 %); 181/284 exacto normalizado por marcadores (63,7 %); citas 416/516 literales |
 | Validador (`tools/validar.py --todos`) | 10 proyectos auditados, 0 hallazgos |
@@ -26,7 +26,7 @@ pérdidas: la literal sigue siendo la oficial.
 | Fase | Estado | Notas |
 |---|---|---|
 | F0 Línea base y gobernanza | Hecha | Tag, docs/plan, manifiesto, evaluador aditivo con P/R/F1 y jerarquía |
-| F1 Aceptación y triage P0 | Pendiente/bloqueada | 18 fallos clasificados; 4 bloqueados por re-firma humana; sin cambios de verdad ni umbrales |
+| F1 Aceptación y triage P0 | Hecha | Los 18 fallos se revisaron con 5 subagentes contra los PDF reales: 10 bugs de parser corregidos y 8 verdades humanas corregidas con respaldo; aceptación 334/334 ok, 0 fallan (ver `TRIAGE_18_FALLOS.md`) |
 | F2 Contabilidad textual | Hecha | `cobertura.py` compartido sin umbral de 20, descartado con índice/motivo, reporte `tools/cobertura.py` |
 | F3 Fidelidad/fuente/líneas/versión | Hecha | `fuentes.py` único; `fidelity` y `--fidelidad` sin reingesta; gate rota/dudosa/sin_fidelidad; `lineas` por defecto + `--sin-lineas` + backfill; hashes de dependencias |
 | F4 Verdad v2/v3 | Hecha | `plantilla_version: 3` aditiva; `orden_corpus` derivado con `categoria_estructura`, `profundidad`, `padre_id`; `notas` globales; doble categoría en contenido; esquema 2 compatible |

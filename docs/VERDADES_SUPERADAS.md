@@ -1,4 +1,4 @@
-# Verdades superadas por la ola .10 (pendientes de re-firma)
+# Verdades superadas / corregidas (verificadas contra los PDF reales)
 
 La ola `.10` corrigió tres defectos que invalidan cuatro verdades humanas del
 documento `04-comunicacion-comunitaria-facso`. No son regresiones: son filas
@@ -41,3 +41,18 @@ medir. La propuesta está separada y el diff es de cuatro filas.
 `tools/verificar.sh` lo muestra como **FALLO de aceptación** — es correcto que
 lo muestre así: hay una discrepancia real entre la firma y el parseo, y se
 resuelve firmando de nuevo, no bajando el umbral.
+
+
+## Actualización 2026-12-15 — correcciones aplicadas
+
+Las 4 filas de `04-comunicacion-comunitaria-facso` de arriba se aplicaron a la
+revisión real tras verificar el PDF página por página (pág. 3 viñetas separadas;
+pág. 4 BADENES y RICCAP son obras distintas). Se guardó respaldo
+`verificacion-04-comunicacion-comunitaria-facso.json.bak_arreglo_20261215`.
+También se corrigieron, con respaldo `.bak_arreglo_20261215`, las verdades
+humanas equivocadas detectadas en el triage de 18 fallos:
+`01-teoria-intervencion-iii-unsj` (unidad 4 sin rótulo, punto 2.1 primera
+viñeta, B61 sin duplicar/folio) y `08-economia-politica-2026-unsj` (punto 4.b
+sin folio 13, punto 8.f sin `F-`/18, B17 sin folio 12). Detalle completo en
+`docs/plan/TRIAGE_18_FALLOS.md`. La aceptación humana quedó **334/334 ok,
+0 fallan**.

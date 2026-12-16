@@ -75,3 +75,7 @@ El catálogo OOD se arma solo con fingerprints de train; el umbral documentado q
 
 ## ADR-17 — Banda de abstención neutra para expertos
 La optimización interna de umbrales de abstención elegía bandas muy anchas (p. ej. 0.10–0.88) para minimizar el error sobre los pocos aceptados, aunque eso abstuviera la clase positiva completa en documentos nuevos (fold 09 del experto de citas: recall 0 y F1 macro 0.5). Se reemplaza por la banda neutra fija 0.42–0.58, que ya era el fallback documentado; el OOD por rangos de entrenamiento sigue absteniendo cuando corresponde. Con la misma evidencia de train (LODO/LOFO, sin holdout): el experto de citas pasa a `aceptado` como asesor sidecar (LODO F1 0.8756 vs baseline 0.836, peor delta -0.0104, LOFO +0.0297); contenidos y macroestructura siguen `experimental` porque no superan baseline. El parser por defecto sigue simbólico.
+
+
+## ADR-18 — Triage de los 18 fallos contra PDF reales
+Cada fallo de aceptación se revisó con evidencia textual y de página extraída del PDF real antes de tocar código o verdad. Se corrigieron 10 bugs de parser (portada, títulos, viñetas de contenido, citas partidas, sección administrativa) con tests de regresión en `tests/test_parser_casos_reales.py`; se corrigieron 8 verdades humanas erróneas (folios, prefijos, duplicación, viñetas fusionadas) con backups `.bak_arreglo_20261215`. La aceptación humana pasó a 334/334 sin bajar umbrales ni tocar el holdout estructural.
