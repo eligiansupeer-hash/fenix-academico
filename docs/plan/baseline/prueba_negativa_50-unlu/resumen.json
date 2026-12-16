@@ -1,0 +1,145 @@
+{
+  "documento": "50-unlu-plantilla-programas.docx",
+  "fecha": "2026-12-16",
+  "proposito": "línea base negativa: plantilla institucional en blanco que no es un programa",
+  "parser_version": "2026-12-15.15",
+  "parser_hash": "e5ef26620c49cc4a7dbfd21a31ede0d3bb12dafe762673a5e507d1c804114659",
+  "sha256_parsed": "725371c061b09e4f4706eefb424cb5a6ae91b279439729e82e438a2f55db1bc1",
+  "simbolico": {
+    "unidades": 1,
+    "puntos": 24,
+    "citas": 0,
+    "descartado": 4,
+    "estilo_jerarquia": "SUBTITULOS_TEMATICOS_LIBRES",
+    "calidad": {
+      "nivel": "dudoso",
+      "motivos": [
+        "unidad_implicita",
+        "una_sola_unidad_con_24_puntos",
+        "bibliografia_no_encontrada",
+        "titulo_con_numeral"
+      ],
+      "unidades": 1,
+      "puntos": 24,
+      "unidades_con_pocos_puntos": 0,
+      "citas": 0,
+      "citas_rechazadas": 1,
+      "puntos_titulo_vacio": 0,
+      "puntos_con_numeral": 2,
+      "puntos_titulo_mutilado": 0,
+      "citas_sin_titulo": 0,
+      "citas_con_autor_en_titulo": 0,
+      "citas_obras_fusionadas": 0
+    },
+    "metadatos": {
+      "universidad": "UNIVERSIDAD NACIONAL DE LUJÁN",
+      "facultad": null,
+      "departamento": "Elija un elemento",
+      "carrera": "[Nombre",
+      "plan_estudios": null,
+      "asignatura": null,
+      "titulo_interno": null,
+      "catedra": null,
+      "anio_documento": null,
+      "regimen": null,
+      "carga_horaria": "TOTAL",
+      "equipo": [],
+      "vigencia_declarada": "vigencia DE VIGENCIA DEL PRESENTE PROGRAMA: [Máximo dos años] 1 VER: Documento IF-2021-123533751-APN-CONEAUME",
+      "vigencia_origen": "documento"
+    },
+    "primeros_puntos": [
+      {
+        "codigo": "1.1",
+        "titulo": "DOCENTE RESPONSABLE: [Apellido y Nombres, título de grado] – [Categoría docente, sin mención de dedicación]"
+      },
+      {
+        "codigo": "1.2",
+        "titulo": "EQUIPO DOCENTE: [Apellido y Nombres, solamente el título de mayor grado] – [Categoría docente, sin mención de dedicación]"
+      },
+      {
+        "codigo": "1.3",
+        "titulo": "ACTIVIDADES CORRELATIVAS PRECEDENTES: Para los Planes de Estudio: [Código de los Planes de Estudios que se corresponden con el régimen de correlatividades detal"
+      },
+      {
+        "codigo": "1.4",
+        "titulo": "CARGA HORARIA TOTAL: HORAS SEMANALES: [Como figura en el PE]- HORAS TOTALES [Como figura en el PE]"
+      },
+      {
+        "codigo": "1.5",
+        "titulo": "ACTIVIDADES ASINCRÓNICAS Y SINCRÓNICAS].1"
+      },
+      {
+        "codigo": "1.6",
+        "titulo": "CONTENIDOS M"
+      },
+      {
+        "codigo": "1.7",
+        "titulo": "Í NIMOS O DESCRIPTORES"
+      },
+      {
+        "codigo": "1.8",
+        "titulo": "FUNDAMENTACI"
+      },
+      {
+        "codigo": "1.9",
+        "titulo": "ÓN, OBJETIVOS, COMPETENCIAS"
+      },
+      {
+        "codigo": "1.10",
+        "titulo": "[En este apartado se consignará los contenidos a desarrollar durante la actividad académica. Se sugiere una organización por unidades temáticas]"
+      }
+    ]
+  },
+  "validate": {
+    "resultado": "FALLA",
+    "restricciones": {
+      "cobertura": 10
+    },
+    "severidad": {
+      "alta": 10
+    },
+    "hallazgos_cobertura": [
+      "DEPARTAMENTO DE Elija un elemento.",
+      "PROGRAMA OFICIAL (repetido por página)"
+    ]
+  },
+  "grafo": {
+    "nodos": 28,
+    "aristas": 33,
+    "hallazgos": []
+  },
+  "hibrido": {
+    "unidades": 32,
+    "citas": 29,
+    "revisiones": 12,
+    "hallazgos": 83,
+    "perdidas": 0,
+    "aplicadas": 0
+  },
+  "expertos": {
+    "modelos": {
+      "citas": {
+        "version": 1,
+        "estado": "aceptado",
+        "experimental": false
+      },
+      "contenidos": {
+        "version": 1,
+        "estado": "experimental",
+        "experimental": true
+      },
+      "macroestructura": {
+        "version": 1,
+        "estado": "experimental",
+        "experimental": true
+      }
+    },
+    "predicciones": 720,
+    "por_experto": {
+      "citas": 240,
+      "contenidos": 240,
+      "macroestructura": 240
+    }
+  },
+  "nota": "Los archivos parsed.json y parsed_hibrido.json son la foto completa del resultado; el work/ original está en ~/.fenix-academico/proyectos/50-unlu-plantilla-programas/work/"
+}

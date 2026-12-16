@@ -1,0 +1,592 @@
+{
+  "parser_version": "2026-12-15.15",
+  "parser_hash": "e5ef26620c49cc4a7dbfd21a31ede0d3bb12dafe762673a5e507d1c804114659",
+  "tipo_documento": "programa",
+  "calidad": {
+    "nivel": "dudoso",
+    "motivos": [
+      "unidad_implicita",
+      "una_sola_unidad_con_24_puntos",
+      "bibliografia_no_encontrada",
+      "titulo_con_numeral"
+    ],
+    "unidades": 1,
+    "puntos": 24,
+    "unidades_con_pocos_puntos": 0,
+    "citas": 0,
+    "citas_rechazadas": 1,
+    "puntos_titulo_vacio": 0,
+    "puntos_con_numeral": 2,
+    "puntos_titulo_mutilado": 0,
+    "citas_sin_titulo": 0,
+    "citas_con_autor_en_titulo": 0,
+    "citas_obras_fusionadas": 0
+  },
+  "metadatos": {
+    "universidad": "UNIVERSIDAD NACIONAL DE LUJÁN",
+    "facultad": null,
+    "departamento": "Elija un elemento",
+    "carrera": "[Nombre",
+    "plan_estudios": null,
+    "asignatura": null,
+    "titulo_interno": null,
+    "catedra": null,
+    "anio_documento": null,
+    "regimen": null,
+    "carga_horaria": "TOTAL",
+    "equipo": [],
+    "vigencia_declarada": "vigencia DE VIGENCIA DEL PRESENTE PROGRAMA: [Máximo dos años] 1 VER: Documento IF-2021-123533751-APN-CONEAUME",
+    "vigencia_origen": "documento"
+  },
+  "fuente_rectora": "F01",
+  "estilo_jerarquia": "SUBTITULOS_TEMATICOS_LIBRES",
+  "bibliografia_general": [],
+  "tiene_general": false,
+  "bibliografia_general_sin_vincular": false,
+  "unidades": [
+    {
+      "numero": 1,
+      "etiqueta": "UNIDAD 1",
+      "titulo": "Contenidos Analíticos Unidad 1",
+      "titulo_largo": false,
+      "tipo_contenedor": "unidad",
+      "pagina": 1,
+      "implicita": true,
+      "cuerpo": "DENOMINACIÓN DE LA ACTIVIDAD: [Código – Nombre de la actividad tal como TIPO DE ACTIVIDAD ACADÉMICA: [Asignatura, Taller, Seminario, Otra]",
+      "bibliografia_unidad": [],
+      "puntos": [
+        {
+          "codigo": "1.1",
+          "titulo": "DOCENTE RESPONSABLE: [Apellido y Nombres, título de grado] – [Categoría docente, sin mención de dedicación]",
+          "titulo_largo": false,
+          "pagina": 1,
+          "contenido": "DOCENTE RESPONSABLE: [Apellido y Nombres, título de grado] – [Categoría docente, sin mención de dedicación] [OTROS DEPARTAMENTOS PARTICIPANTES DEL DICTADO: Completar sólo en caso de actividades compartidas. CASO CONTRARIO BORRAR TODO EL ITEM. Se asume membrete del departamento al que pertenece el Responsable]",
+          "conceptos": [
+            "DOCENTE RESPONSABLE: [Apellido y Nombres, título de grado] – [Categoría docente, sin mención de dedicación]",
+            "[OTROS DEPARTAMENTOS PARTICIPANTES DEL DICTADO: Completar sólo en caso",
+            "de actividades compartidas",
+            "CASO CONTRARIO BORRAR TODO EL ITEM",
+            "Se asume",
+            "membrete del departamento al que pertenece el Responsable]"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.2",
+          "titulo": "EQUIPO DOCENTE: [Apellido y Nombres, solamente el título de mayor grado] – [Categoría docente, sin mención de dedicación]",
+          "titulo_largo": false,
+          "pagina": 1,
+          "contenido": "EQUIPO DOCENTE: [Apellido y Nombres, solamente el título de mayor grado] – [Categoría docente, sin mención de dedicación] [Completar solo hasta 10 renglones. Los excedentes deben consignarse al final del programa como lista complementaria]",
+          "conceptos": [
+            "EQUIPO DOCENTE: [Apellido y Nombres, solamente el título de mayor grado] – [Categoría docente, sin mención de dedicación]",
+            "[Completar solo hasta 10 renglones",
+            "Los excedentes deben consignarse al final del",
+            "programa como lista complementaria]"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.3",
+          "titulo": "ACTIVIDADES CORRELATIVAS PRECEDENTES: Para los Planes de Estudio: [Código de los Planes de Estudios que se corresponden con el régimen de correlatividades detallado]",
+          "titulo_largo": false,
+          "pagina": 1,
+          "contenido": "ACTIVIDADES CORRELATIVAS PRECEDENTES: Para los Planes de Estudio: [Código de los Planes de Estudios que se corresponden con el régimen de correlatividades detallado]. PARA CURSAR: [Código y nombre como figura en el plan de Estudios] PARA APROBAR. [Código y nombre como figura en el plan de Estudios] [Agregar nuevo detalle de plan y correlatividades en caso de diferir para otros Planes de Estudio].",
+          "conceptos": [
+            "ACTIVIDADES CORRELATIVAS PRECEDENTES: Para los Planes de Estudio: [Código de los Planes de Estudios que se corresponden con el régimen de correlatividades detallado]",
+            "PARA CURSAR: [Código y nombre como figura en el plan de Estudios]",
+            "PARA APROBAR",
+            "[Código y nombre como figura en el plan de Estudios]",
+            "[Agregar nuevo detalle de plan y correlatividades en caso de diferir para otros Planes",
+            "de Estudio]"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.4",
+          "titulo": "CARGA HORARIA TOTAL: HORAS SEMANALES: [Como figura en el PE]- HORAS TOTALES [Como figura en el PE]",
+          "titulo_largo": false,
+          "pagina": 1,
+          "contenido": "CARGA HORARIA TOTAL: HORAS SEMANALES: [Como figura en el PE]- HORAS TOTALES [Como figura en el PE] DISTRIBUCIÓN INTERNA DE LA CARGA HORARIA: [Completar en caso que corresponda] [TIPO DE ACTIVIDAD: En % y horas. Reemplazar “TIPO DE ACTIVIDAD” por el tipo, p.ej. TEÓRICO] [TIPO DE ACTIVIDAD: En porcentaje y horas] [TIPO DE ACTIVIDAD: En porcentaje y horas – Ver artículo 48, inc. e) del RGE para más datos] Para los espacios curriculares que desarrollen actividades a distancia se debe aclarar la modalidad en la distribución de la carga horaria total (porcentajes de actividades presenciales, presenciales remotas, a distancia y las estrategias de hibridación: estrategia de “Alternancia”, estrategia “Híbrida” o estrategia “Mixta”). En función de las estrategias de hibridación adoptada se debe aclarar la distribución del tiempo [%",
+          "conceptos": [
+            "CARGA HORARIA TOTAL: HORAS SEMANALES: [Como figura en el PE]- HORAS TOTALES [Como figura en el PE]",
+            "DISTRIBUCIÓN INTERNA DE LA CARGA HORARIA: [Completar en caso que",
+            "corresponda]",
+            "[TIPO DE ACTIVIDAD: En % y horas",
+            "Reemplazar “TIPO DE ACTIVIDAD” por el tipo,",
+            "p.ej",
+            "TEÓRICO]",
+            "[TIPO DE ACTIVIDAD: En porcentaje y horas]",
+            "[TIPO DE ACTIVIDAD: En porcentaje y horas – Ver artículo 48, inc",
+            "e) del RGE para",
+            "más datos]",
+            "Para los espacios curriculares que desarrollen actividades a distancia se debe aclarar",
+            "la modalidad en la distribución de la carga horaria total (porcentajes de actividades",
+            "presenciales, presenciales remotas, a distancia y las estrategias de hibridación",
+            "estrategia de “Alternancia”, estrategia “Híbrida” o estrategia “Mixta”)",
+            "En función de",
+            "las estrategias de hibridación adoptada se debe aclarar la distribución del tiempo [%"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.5",
+          "titulo": "ACTIVIDADES ASINCRÓNICAS Y SINCRÓNICAS].1",
+          "titulo_largo": false,
+          "pagina": 1,
+          "contenido": "ACTIVIDADES ASINCRÓNICAS Y SINCRÓNICAS].1 PERÍODO DE VIGENCIA DEL PRESENTE PROGRAMA: [Máximo dos años] 1 VER: Documento IF-2021-123533751-APN-CONEAUME. Disponible en: https://www.coneau.gob.ar/coneau/wp-content/uploads/2021/12/IF-2021-123533751-APN- CONEAUME.pdf y Consejo de Universidades. Acuerdo Plenario N°269 – Educación a Distancia – 30/10/23 2 /5 www.unlu.edu.ar – Luján, Buenos Aires, República Argentina",
+          "conceptos": [
+            "ACTIVIDADES ASINCRÓNICAS Y SINCRÓNICAS].1",
+            "PERÍODO DE VIGENCIA DEL PRESENTE PROGRAMA: [Máximo dos años]",
+            "1 VER: Documento IF-2021-123533751-APN-CONEAUME",
+            "Disponible en",
+            "https://www.coneau.gob.ar/coneau/wp-content/uploads/2021/12/IF-2021-123533751-APN-",
+            "CONEAUME.pdf",
+            "y Consejo de Universidades",
+            "Acuerdo Plenario N°269 – Educación a Distancia – 30/10/23",
+            "2 /5",
+            "www.unlu.edu.ar – Luján, Buenos Aires, República Argentina"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.6",
+          "titulo": "CONTENIDOS M",
+          "titulo_largo": false,
+          "pagina": 2,
+          "contenido": "CONTENIDOS M",
+          "conceptos": [
+            "CONTENIDOS M"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.7",
+          "titulo": "Í NIMOS O DESCRIPTORES",
+          "titulo_largo": false,
+          "pagina": 2,
+          "contenido": "Í NIMOS O DESCRIPTORES [A completar por el docente responsable y/o el equipo docente, según lo establecido por cada Plan de Estudios para los que se oferte la actividad académica].",
+          "conceptos": [
+            "Í NIMOS O DESCRIPTORES",
+            "[A completar por el docente responsable y/o el equipo docente, según lo establecido",
+            "por cada Plan de Estudios para los que se oferte la actividad académica]"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.8",
+          "titulo": "FUNDAMENTACI",
+          "titulo_largo": false,
+          "pagina": 2,
+          "contenido": "FUNDAMENTACI",
+          "conceptos": [
+            "FUNDAMENTACI"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.9",
+          "titulo": "ÓN, OBJETIVOS, COMPETENCIAS",
+          "titulo_largo": false,
+          "pagina": 2,
+          "contenido": "ÓN, OBJETIVOS, COMPETENCIAS [En este apartado se consignarán todas aquellas consideraciones que el equipo docente estime necesarias para fundamentar el contenido del programa] De corresponder, se sugiere hacer referencia a objetivos vinculados a la opción pedagógica a distancia (el motivo por el cual se ha decidido utilizar y en qué grado).",
+          "conceptos": [
+            "ÓN, OBJETIVOS, COMPETENCIAS",
+            "[En este apartado se consignarán todas aquellas consideraciones que el equipo",
+            "docente estime necesarias para fundamentar el contenido del programa]",
+            "De corresponder, se sugiere hacer referencia a objetivos vinculados a la opción",
+            "pedagógica a distancia (el motivo por el cual se ha decidido utilizar y en qué grado)"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.10",
+          "titulo": "[En este apartado se consignará los contenidos a desarrollar durante la actividad académica. Se sugiere una organización por unidades temáticas]",
+          "titulo_largo": false,
+          "pagina": 2,
+          "contenido": "[En este apartado se consignará los contenidos a desarrollar durante la actividad académica. Se sugiere una organización por unidades temáticas]",
+          "conceptos": [
+            "[En este apartado se consignará los contenidos a desarrollar durante la actividad académica",
+            "Se sugiere una organización por unidades temáticas]"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.11",
+          "titulo": "METODOLOGÍ A [En este apartado se consignará la metodología que el equipo docente utilizará para desarrollar la actividad académica y satisfacer el contenido del programa]",
+          "titulo_largo": false,
+          "pagina": 2,
+          "contenido": "METODOLOGÍ A [En este apartado se consignará la metodología que el equipo docente utilizará para desarrollar la actividad académica y satisfacer el contenido del programa]",
+          "conceptos": [
+            "METODOLOGÍ A [En este apartado se consignará la metodología que el equipo docente utilizará para desarrollar la actividad académica y satisfacer el contenido del programa]"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.12",
+          "titulo": "En caso que se proponga el desarrollo de actividades en la opción pedagógica a distancia: Se sugiere describir las actividades que se realizarán en las horas presenciales y en las a distancia (presencialidad remota incluida), según corresponda, además de las estrategias mixtas y/o de integración/articulación de ambas instancias si existieran",
+          "titulo_largo": false,
+          "pagina": 2,
+          "contenido": "En caso que se proponga el desarrollo de actividades en la opción pedagógica a distancia: Se sugiere describir las actividades que se realizarán en las horas presenciales y en las a distancia (presencialidad remota incluida), según corresponda, además de las estrategias mixtas y/o de integración/articulación de ambas instancias si existieran.",
+          "conceptos": [
+            "En caso que se proponga el desarrollo de actividades en la opción pedagógica a distancia: Se sugiere describir las actividades que se realizarán en las horas presenciales y en las a distancia (presencialidad remota incluida), según corresponda, además de las estrategias mixtas y/o de integración/articulación de ambas instancias si existieran"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.13",
+          "titulo": "Para los espacios curriculares que se desarrollen en modalidad a distancia se debe aclarar la distribución de la carga horaria total en relación con actividades sincrónicas y asincrónicas (indicar porcentaje respecto a la carga horaria total)",
+          "titulo_largo": false,
+          "pagina": 2,
+          "contenido": "Para los espacios curriculares que se desarrollen en modalidad a distancia se debe aclarar la distribución de la carga horaria total en relación con actividades sincrónicas y asincrónicas (indicar porcentaje respecto a la carga horaria total).",
+          "conceptos": [
+            "Para los espacios curriculares que se desarrollen en modalidad a distancia se debe aclarar la distribución de la carga horaria total en relación con actividades sincrónicas y asincrónicas (indicar porcentaje respecto a la carga horaria total)"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.14",
+          "titulo": "Respecto a las actividades de tipo sincrónicas, indicar si se realizarán en las aulas sedes de la universidad y/o mediatizadas a través de sistemas de videoconferencia. Si se opta por la alternancia indicar su secuenciación; es decir, cantidad de encuentros en aula-sede de la universidad y cantidad de encuentros mediatizados a través de sistemas de videoconferencia",
+          "titulo_largo": false,
+          "pagina": 2,
+          "contenido": "Respecto a las actividades de tipo sincrónicas, indicar si se realizarán en las aulas sedes de la universidad y/o mediatizadas a través de sistemas de videoconferencia. Si se opta por la alternancia indicar su secuenciación; es decir, cantidad de encuentros en aula-sede de la universidad y cantidad de encuentros mediatizados a través de sistemas de videoconferencia.",
+          "conceptos": [
+            "Respecto a las actividades de tipo sincrónicas, indicar si se realizarán en las aulas sedes de la universidad y/o mediatizadas a través de sistemas de videoconferencia",
+            "Si se opta por la alternancia indicar su secuenciación",
+            "es decir, cantidad de encuentros en aula-sede de la universidad y cantidad de encuentros mediatizados a través de sistemas de videoconferencia"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.15",
+          "titulo": "Detallar en cada caso, los momentos de trabajo asincrónico en aula virtual, los de sincronía y sus soportes y mediaciones, la forma en que se propiciarán los intercambios, los roles y actividades para el acompañamiento a las trayectorias estudiantiles y los mecanismos de seguimiento de los aprendizajes en las unidades curriculares. Se recomienda el agregado de un plan de trabajo y cronograma que permita describir el desarrollo de las actividades de enseñanza, las consignas de aprendizaje, las mediaciones a utilizar y los instrumentos de evaluación, a modo de hoja de ruta para docentes y estudiantes.2",
+          "titulo_largo": false,
+          "pagina": 2,
+          "contenido": "Detallar en cada caso, los momentos de trabajo asincrónico en aula virtual, los de sincronía y sus soportes y mediaciones, la forma en que se propiciarán los intercambios, los roles y actividades para el acompañamiento a las trayectorias estudiantiles y los mecanismos de seguimiento de los aprendizajes en las unidades curriculares. Se recomienda el agregado de un plan de trabajo y cronograma que permita describir el desarrollo de las actividades de enseñanza, las consignas de aprendizaje, las mediaciones a utilizar y los instrumentos de evaluación, a modo de hoja de ruta para docentes y estudiantes.2",
+          "conceptos": [
+            "Detallar en cada caso, los momentos de trabajo asincrónico en aula virtual, los de sincronía y sus soportes y mediaciones, la forma en que se propiciarán los intercambios, los roles y actividades para el acompañamiento a las trayectorias estudiantiles y los mecanismos de seguimiento de los aprendizajes en las unidades curriculares",
+            "Se recomienda el agregado de un plan de trabajo y cronograma que permita describir el desarrollo de las actividades de enseñanza, las consignas de aprendizaje, las mediaciones a utilizar y los instrumentos de evaluación, a modo de hoja de ruta para docentes y estudiantes.2"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.16",
+          "titulo": "De realizar prácticas profesionales o profesionalizantes, se puede detallar la naturaleza de las mismas, los escenarios en los que se llevarán a cabo (presenciales o a distancia) y el procedimiento para acceder a esos escenarios por parte de estudiantes que residen en localidades alejadas de la unidad académica",
+          "titulo_largo": false,
+          "pagina": 2,
+          "contenido": "De realizar prácticas profesionales o profesionalizantes, se puede detallar la naturaleza de las mismas, los escenarios en los que se llevarán a cabo (presenciales o a distancia) y el procedimiento para acceder a esos escenarios por parte de estudiantes que residen en localidades alejadas de la unidad académica.",
+          "conceptos": [
+            "De realizar prácticas profesionales o profesionalizantes, se puede detallar la naturaleza de las mismas, los escenarios en los que se llevarán a cabo (presenciales o a distancia) y el procedimiento para acceder a esos escenarios por parte de estudiantes que residen en localidades alejadas de la unidad académica"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.17",
+          "titulo": "TRABAJOS PRÁ CTICOS",
+          "titulo_largo": false,
+          "pagina": 2,
+          "contenido": "TRABAJOS PRÁ CTICOS",
+          "conceptos": [
+            "TRABAJOS PRÁ CTICOS"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.18",
+          "titulo": "[En este apartado se consignará la cantidad de trabajos prácticos, su descripción general y, en caso de que resulte necesario, sus características principales. De la misma forma, se puede indicar si se tratan de trabajos presenciales, presenciales remotos, asincrónicos, de campo, individuales o grupales]",
+          "titulo_largo": false,
+          "pagina": 2,
+          "contenido": "[En este apartado se consignará la cantidad de trabajos prácticos, su descripción general y, en caso de que resulte necesario, sus características principales. De la misma forma, se puede indicar si se tratan de trabajos presenciales, presenciales remotos, asincrónicos, de campo, individuales o grupales]",
+          "conceptos": [
+            "[En este apartado se consignará la cantidad de trabajos prácticos, su descripción general y, en caso de que resulte necesario, sus características principales",
+            "De la misma forma, se puede indicar si se tratan de trabajos presenciales, presenciales remotos, asincrónicos, de campo, individuales o grupales]"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.19",
+          "titulo": "2 Modelo de Plan de trabajo-Cronograma - SIED UNLu: https://docs.google.com/spreadsheets/d/1Z2roxPCyisV9w8YwV3y8q6ioueNjwQd5/edit? usp=sharing&ouid=104914010521866983955&rtpof=true&sd=true",
+          "titulo_largo": false,
+          "pagina": 2,
+          "contenido": "2 Modelo de Plan de trabajo-Cronograma - SIED UNLu: https://docs.google.com/spreadsheets/d/1Z2roxPCyisV9w8YwV3y8q6ioueNjwQd5/edit? usp=sharing&ouid=104914010521866983955&rtpof=true&sd=true",
+          "conceptos": [
+            "2 Modelo de Plan de trabajo-Cronograma - SIED UNLu: https://docs.google.com/spreadsheets/d/1Z2roxPCyisV9w8YwV3y8q6ioueNjwQd5/edit?",
+            "usp=sharing&ouid=104914010521866983955&rtpof=true&sd=true"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.20",
+          "titulo": "3 /5 www.unlu.edu.ar – Luján, Buenos Aires, República Argentina",
+          "titulo_largo": false,
+          "pagina": 3,
+          "contenido": "3 /5 www.unlu.edu.ar – Luján, Buenos Aires, República Argentina",
+          "conceptos": [
+            "3 /5 www.unlu.edu.ar – Luján, Buenos Aires, República Argentina"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.21",
+          "titulo": "REQUISITOS DE APROBACI Ó N Y CRITERIOS DE CALIFICACI ÓN: [ASIGNATURAS - Si no se trata de una asignatura eliminar este sector: título, art 23 y art 24]",
+          "titulo_largo": false,
+          "pagina": 3,
+          "contenido": "REQUISITOS DE APROBACI Ó N Y CRITERIOS DE CALIFICACI ÓN: [ASIGNATURAS - Si no se trata de una asignatura eliminar este sector: título, art 23 y art 24]",
+          "conceptos": [
+            "REQUISITOS DE APROBACI Ó N Y CRITERIOS DE CALIFICACI ÓN: [ASIGNATURAS - Si no se trata de una asignatura eliminar este sector: título, art 23 y art 24]"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.22",
+          "titulo": "Se espera que se indiquen las condiciones vinculadas a la opción pedagógica a distancia, para la aprobación del espacio curricular en condición de PROMOVIDO, REGULAR o LIBRE (de existir esta posibilidad). Deberá indicarse para cada instancia evaluativa si será presencial o a distancia y se describirá la forma en que se llevará a cabo (actividades, instrumentos e interfases tecnológicas)",
+          "titulo_largo": false,
+          "pagina": 3,
+          "contenido": "Se espera que se indiquen las condiciones vinculadas a la opción pedagógica a distancia, para la aprobación del espacio curricular en condición de PROMOVIDO, REGULAR o LIBRE (de existir esta posibilidad). Deberá indicarse para cada instancia evaluativa si será presencial o a distancia y se describirá la forma en que se llevará a cabo (actividades, instrumentos e interfases tecnológicas).",
+          "conceptos": [
+            "Se espera que se indiquen las condiciones vinculadas a la opción pedagógica a distancia, para la aprobación del espacio curricular en condición de PROMOVIDO, REGULAR o LIBRE (de existir esta posibilidad)",
+            "Deberá indicarse para cada instancia evaluativa si será presencial o a distancia y se describirá la forma en que se llevará a cabo (actividades, instrumentos e interfases tecnológicas)"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.23",
+          "titulo": "CONDICIONES PARA PROMOVER (SIN EL REQUISITO DE EXAMEN FINAL) DE ACUERDO AL ART.23 DEL RÉGIMEN GENERAL DE ESTUDIOS RESHCS 261-21 y su ANEXO PARA CARRERAS CON MODALIDAD PEDAGÓGICA A DISTANCIA a)",
+          "titulo_largo": false,
+          "pagina": 3,
+          "contenido": "CONDICIONES PARA PROMOVER (SIN EL REQUISITO DE EXAMEN FINAL) DE ACUERDO AL ART.23 DEL RÉGIMEN GENERAL DE ESTUDIOS RESHCS 261-21 y su ANEXO PARA CARRERAS CON MODALIDAD PEDAGÓGICA A DISTANCIA a)",
+          "conceptos": [
+            "CONDICIONES PARA PROMOVER (SIN EL REQUISITO DE EXAMEN FINAL) DE ACUERDO AL ART.23 DEL RÉGIMEN GENERAL DE ESTUDIOS RESHCS 261-21 y su ANEXO PARA CARRERAS CON MODALIDAD PEDAGÓGICA A DISTANCIA a)"
+          ],
+          "subpuntos": [],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        },
+        {
+          "codigo": "1.24",
+          "titulo": "Tener aprobadas las actividades correlativas al finalizar el turno de examen extraordinario de ese cuatrimestre",
+          "titulo_largo": false,
+          "pagina": 3,
+          "contenido": "Tener aprobadas las actividades correlativas al finalizar el turno de examen extraordinario de ese cuatrimestre.",
+          "conceptos": [
+            "Tener aprobadas las actividades correlativas al finalizar el turno de examen extraordinario de ese cuatrimestre"
+          ],
+          "subpuntos": [
+            {
+              "codigo": "1.24.b",
+              "titulo": "Cumplir con un mínimo del [Ingresar el Valor] % de asistencia para las actividades [Completar con tipo de actividad] c) Aprobar todos los [indicar trabajos prácticos/monografía, etc] previstos en este programa, pudiendo recuperarse hasta un 25% del total por ausencias o aplazos",
+              "pagina": 3,
+              "contenido": "Cumplir con un mínimo del [Ingresar el Valor] % de asistencia para las actividades [Completar con tipo de actividad] c) Aprobar todos los [indicar trabajos prácticos/monografía, etc] previstos en este programa, pudiendo recuperarse hasta un 25% del total por ausencias o aplazos.",
+              "conceptos": [
+                "Cumplir con un mínimo del [Ingresar el Valor] % de asistencia para las actividades [Completar con tipo de actividad] c) Aprobar todos los [indicar trabajos prácticos/monografía, etc] previstos en este programa, pudiendo recuperarse hasta un 25% del total por ausencias o aplazos"
+              ],
+              "bibliografia": [],
+              "titulo_largo": false
+            },
+            {
+              "codigo": "1.24.d",
+              "titulo": "Aprobar el 100% de las evaluaciones previstas con un promedio no inferior a seis (6) puntos sin recuperar ninguna. e) Aprobar una evaluación integradora de la asignatura con calificación no inferior a siete (7) puntos. [Si corresponde, agregar: Esta evaluación es el último parcial, ya que es acumulativo en sus contenidos.o borrar] CONDICIONES PARA APROBAR COMO REGULAR (CON REQUISITO DE EXAMEN FINAL) DE ACUERDO AL ART.24 DEL RÉGIMEN GENERAL DE ESTUDIOS RESHCS 261-21 y su ANEXO PARA CARRERAS CON MODALIDAD PEDAGÓGICA A DISTANCIA a) Encontrarse en condición de regular en las actividades correlativas al momento de su inscripción al cursado de la asignatura",
+              "pagina": 3,
+              "contenido": "Aprobar el 100% de las evaluaciones previstas con un promedio no inferior a seis (6) puntos sin recuperar ninguna. e) Aprobar una evaluación integradora de la asignatura con calificación no inferior a siete (7) puntos. [Si corresponde, agregar: Esta evaluación es el último parcial, ya que es acumulativo en sus contenidos.o borrar] CONDICIONES PARA APROBAR COMO REGULAR (CON REQUISITO DE EXAMEN FINAL) DE ACUERDO AL ART.24 DEL RÉGIMEN GENERAL DE ESTUDIOS RESHCS 261-21 y su ANEXO PARA CARRERAS CON MODALIDAD PEDAGÓGICA A DISTANCIA a) Encontrarse en condición de regular en las actividades correlativas al momento de su inscripción al cursado de la asignatura.",
+              "conceptos": [
+                "Aprobar el 100% de las evaluaciones previstas con un promedio no inferior a seis (6) puntos sin recuperar ninguna",
+                "e) Aprobar una evaluación integradora de la asignatura con calificación no inferior a siete (7) puntos",
+                "[Si corresponde, agregar: Esta evaluación es el último parcial, ya que es acumulativo en sus contenidos.o borrar] CONDICIONES PARA APROBAR COMO REGULAR (CON REQUISITO DE EXAMEN FINAL) DE ACUERDO AL ART.24 DEL RÉGIMEN GENERAL DE ESTUDIOS RESHCS 261-21 y su ANEXO PARA CARRERAS CON MODALIDAD PEDAGÓGICA A DISTANCIA a) Encontrarse en condición de regular en las actividades correlativas al momento de su inscripción al cursado de la asignatura"
+              ],
+              "bibliografia": [],
+              "titulo_largo": false
+            },
+            {
+              "codigo": "1.24.b",
+              "titulo": "Cumplir con un mínimo del [Valor] % de asistencia para las actividades [Completar con tipo de actividad] c) Aprobar todos los [indicar trabajos prácticos/monografía, etc.]previstos en este programa, pudiendo recuperarse hasta un 40% del total por ausencias o aplazos",
+              "pagina": 3,
+              "contenido": "Cumplir con un mínimo del [Valor] % de asistencia para las actividades [Completar con tipo de actividad] c) Aprobar todos los [indicar trabajos prácticos/monografía, etc.]previstos en este programa, pudiendo recuperarse hasta un 40% del total por ausencias o aplazos.",
+              "conceptos": [
+                "Cumplir con un mínimo del [Valor] % de asistencia para las actividades [Completar con tipo de actividad] c) Aprobar todos los [indicar trabajos prácticos/monografía, etc.]previstos en este programa, pudiendo recuperarse hasta un 40% del total por ausencias o aplazos"
+              ],
+              "bibliografia": [],
+              "titulo_largo": false
+            },
+            {
+              "codigo": "1.24.d",
+              "titulo": "Aprobar el 100% de las evaluaciones previstas con un promedio no inferior a cuatro (4) puntos, pudiendo recuperar el 50% de las mismas. Cada evaluación sólo podrá recuperarse en una oportunidad. [TALLERES / SEMINARIOS - Si no se trata de un taller o seminario eliminar este sector: título, art 27 y art 28] CONDICIONES PARA PROMOVER (SIN EL REQUISITO DE EXAMEN FINAL) DE ACUERDO AL ART.27 DEL RÉGIMEN GENERAL DE ESTUDIOS RESHCS 261-21 y su ANEXO PARA CARRERAS CON MODALIDAD PEDAGÓGICA A DISTANCIA a) Tener aprobadas las actividades correlativas al finalizar el turno de examen extraordinario de ese cuatrimestre o del segundo cuatrimestre en caso de actividad anual",
+              "pagina": 3,
+              "contenido": "Aprobar el 100% de las evaluaciones previstas con un promedio no inferior a cuatro (4) puntos, pudiendo recuperar el 50% de las mismas. Cada evaluación sólo podrá recuperarse en una oportunidad. [TALLERES / SEMINARIOS - Si no se trata de un taller o seminario eliminar este sector: título, art 27 y art 28] CONDICIONES PARA PROMOVER (SIN EL REQUISITO DE EXAMEN FINAL) DE ACUERDO AL ART.27 DEL RÉGIMEN GENERAL DE ESTUDIOS RESHCS 261-21 y su ANEXO PARA CARRERAS CON MODALIDAD PEDAGÓGICA A DISTANCIA a) Tener aprobadas las actividades correlativas al finalizar el turno de examen extraordinario de ese cuatrimestre o del segundo cuatrimestre en caso de actividad anual",
+              "conceptos": [
+                "Aprobar el 100% de las evaluaciones previstas con un promedio no inferior a cuatro (4) puntos, pudiendo recuperar el 50% de las mismas",
+                "Cada evaluación sólo podrá recuperarse en una oportunidad",
+                "[TALLERES / SEMINARIOS - Si no se trata de un taller o seminario eliminar este sector: título, art 27 y art 28] CONDICIONES PARA PROMOVER (SIN EL REQUISITO DE EXAMEN FINAL) DE ACUERDO AL ART.27 DEL RÉGIMEN GENERAL DE ESTUDIOS RESHCS 261-21 y su ANEXO PARA CARRERAS CON MODALIDAD PEDAGÓGICA A DISTANCIA a) Tener aprobadas las actividades correlativas al finalizar el turno de examen extraordinario de ese cuatrimestre o del segundo cuatrimestre en caso de actividad anual"
+              ],
+              "bibliografia": [],
+              "titulo_largo": false
+            },
+            {
+              "codigo": "1.24.b",
+              "titulo": "Cumplir con un mínimo del 80 % de asistencia para las actividades [Completar con tipo de actividad] Atender a que en las propuestas a distancia la asistencia puede ser registrada por medio de la participación en los encuentros sincrónicos y/o con la entrega de las actividades o trabajos prácticos, según las características de la propuesta pedagógica. Se espera que el equipo docente pueda prever estrategias didácticas que le permitan validar la asistencia de los estudiantes a las actividades asincrónicas. 4 /5 www.unlu.edu.ar – Luján, Buenos Aires, República Argentina c) Aprobar todos los [indicar trabajos prácticos/monografía, etc] previstos en este programa, pudiendo recuperarse hasta un 25% del total por ausencias o aplazos",
+              "pagina": 3,
+              "contenido": "Cumplir con un mínimo del 80 % de asistencia para las actividades [Completar con tipo de actividad] Atender a que en las propuestas a distancia la asistencia puede ser registrada por medio de la participación en los encuentros sincrónicos y/o con la entrega de las actividades o trabajos prácticos, según las características de la propuesta pedagógica. Se espera que el equipo docente pueda prever estrategias didácticas que le permitan validar la asistencia de los estudiantes a las actividades asincrónicas. 4 /5 www.unlu.edu.ar – Luján, Buenos Aires, República Argentina c) Aprobar todos los [indicar trabajos prácticos/monografía, etc] previstos en este programa, pudiendo recuperarse hasta un 25% del total por ausencias o aplazos",
+              "conceptos": [
+                "Cumplir con un mínimo del 80 % de asistencia para las actividades [Completar con tipo de actividad] Atender a que en las propuestas a distancia la asistencia puede ser registrada por medio de la participación en los encuentros sincrónicos y/o con la entrega de las actividades o trabajos prácticos, según las características de la propuesta pedagógica",
+                "Se espera que el equipo docente pueda prever estrategias didácticas que le permitan validar la asistencia de los estudiantes a las actividades asincrónicas",
+                "4 /5 www.unlu.edu.ar – Luján, Buenos Aires, República Argentina c) Aprobar todos los [indicar trabajos prácticos/monografía, etc] previstos en este programa, pudiendo recuperarse hasta un 25% del total por ausencias o aplazos"
+              ],
+              "bibliografia": [],
+              "titulo_largo": false
+            },
+            {
+              "codigo": "1.24.d",
+              "titulo": "Aprobar un trabajo final, de acuerdo a las siguientes pautas: [Describir las condiciones. Borrar el ítem si no existe esta condición] CONDICIONES PARA APROBAR COMO REGULAR (CON REQUISITO DE EXAMEN FINAL) DE ACUERDO AL ART.28 DEL RÉGIMEN GENERAL DE ESTUDIOS RESHCS 261-21 y su ANEXO PARA CARRERAS CON MODALIDAD PEDAGÓGICA A DISTANCIA a) Encontrarse en condición de regular en las actividades correlativas al momento de su inscripción al cursado de la asignatura",
+              "pagina": 4,
+              "contenido": "Aprobar un trabajo final, de acuerdo a las siguientes pautas: [Describir las condiciones. Borrar el ítem si no existe esta condición] CONDICIONES PARA APROBAR COMO REGULAR (CON REQUISITO DE EXAMEN FINAL) DE ACUERDO AL ART.28 DEL RÉGIMEN GENERAL DE ESTUDIOS RESHCS 261-21 y su ANEXO PARA CARRERAS CON MODALIDAD PEDAGÓGICA A DISTANCIA a) Encontrarse en condición de regular en las actividades correlativas al momento de su inscripción al cursado de la asignatura.",
+              "conceptos": [
+                "Aprobar un trabajo final, de acuerdo a las siguientes pautas: [Describir las condiciones",
+                "Borrar el ítem si no existe esta condición] CONDICIONES PARA APROBAR COMO REGULAR (CON REQUISITO DE EXAMEN FINAL) DE ACUERDO AL ART.28 DEL RÉGIMEN GENERAL DE ESTUDIOS RESHCS 261-21 y su ANEXO PARA CARRERAS CON MODALIDAD PEDAGÓGICA A DISTANCIA a) Encontrarse en condición de regular en las actividades correlativas al momento de su inscripción al cursado de la asignatura"
+              ],
+              "bibliografia": [],
+              "titulo_largo": false
+            },
+            {
+              "codigo": "1.24.b",
+              "titulo": "Cumplir con un mínimo del 80 % de asistencia para las actividades [Completar con tipo de actividad] c) Aprobar todos los [indicar trabajos prácticos/monografía, etc.] previstos en este programa, pudiendo recuperarse hasta un 40% del total por ausencia o aplazo",
+              "pagina": 4,
+              "contenido": "Cumplir con un mínimo del 80 % de asistencia para las actividades [Completar con tipo de actividad] c) Aprobar todos los [indicar trabajos prácticos/monografía, etc.] previstos en este programa, pudiendo recuperarse hasta un 40% del total por ausencia o aplazo",
+              "conceptos": [
+                "Cumplir con un mínimo del 80 % de asistencia para las actividades [Completar con tipo de actividad] c) Aprobar todos los [indicar trabajos prácticos/monografía, etc.] previstos en este programa, pudiendo recuperarse hasta un 40% del total por ausencia o aplazo"
+              ],
+              "bibliografia": [],
+              "titulo_largo": false
+            },
+            {
+              "codigo": "1.24.d",
+              "titulo": "Obtener una calificación no inferior a cuatro puntos en el trabajo final EXÁMENES PARA ESTUDIANTES EN CONDICIÓN DE LIBRES 1) Para aquellos estudiantes que, habiéndose inscriptos oportunamente en la presente actividad hayan quedado en condición de libres por aplicación de los artículos 22,25, 27, 29 o 32 del Régimen General de Estudios, [indicar SI o NO] podrán rendir en tal condición la presente actividad. 2) Para aquellos estudiantes que no cursaron la asignatura y se presenten en condición de alumnos libres en la Carrera, por aplicación de los artículos 10 o 19 del Régimen General de Estudios, [indicar SI o NO] podrán rendir en tal condición la presente actividad. 3) [si al menos en uno de los dos ítems anteriores se ha colocado un SI, desarrollar el presente punto, caso contrario, borrar] Las características del examen libre son las siguientes: [indicar si se trata de un único examen teórico/práctico), o dos exámenes (uno práctico y otro teórico, condicionando el último por el resultado del primero) u otro mecanismo. Resulta importante también indicar si el estudiante debe comunicarse primeramente con el equipo docente para recibir indicaciones concretas sobre día, horario y llamado] [En caso de haber indicado NO incorporar una breve fundamentación]3 BIBLIOGRAF ÍA [El esquema de presentación de la BIBLIOGRAFÍA queda a criterio del equipo docente, pudiendo adoptarse básicamente dos (2) formatos",
+              "pagina": 4,
+              "contenido": "Obtener una calificación no inferior a cuatro puntos en el trabajo final EXÁMENES PARA ESTUDIANTES EN CONDICIÓN DE LIBRES 1) Para aquellos estudiantes que, habiéndose inscriptos oportunamente en la presente actividad hayan quedado en condición de libres por aplicación de los artículos 22,25, 27, 29 o 32 del Régimen General de Estudios, [indicar SI o NO] podrán rendir en tal condición la presente actividad. 2) Para aquellos estudiantes que no cursaron la asignatura y se presenten en condición de alumnos libres en la Carrera, por aplicación de los artículos 10 o 19 del Régimen General de Estudios, [indicar SI o NO] podrán rendir en tal condición la presente actividad. 3) [si al menos en uno de los dos ítems anteriores se ha colocado un SI, desarrollar el presente punto, caso contrario, borrar] Las características del examen libre son las siguientes: [indicar si se trata de un único examen teórico/práctico), o dos exámenes (uno práctico y otro teórico, condicionando el último por el resultado del primero) u otro mecanismo. Resulta importante también indicar si el estudiante debe comunicarse primeramente con el equipo docente para recibir indicaciones concretas sobre día, horario y llamado] [En caso de haber indicado NO incorporar una breve fundamentación]3 BIBLIOGRAF ÍA [El esquema de presentación de la BIBLIOGRAFÍA queda a criterio del equipo docente, pudiendo adoptarse básicamente dos (2) formatos: -",
+              "conceptos": [
+                "Obtener una calificación no inferior a cuatro puntos en el trabajo final EXÁMENES PARA ESTUDIANTES EN CONDICIÓN DE LIBRES 1) Para aquellos estudiantes que, habiéndose inscriptos oportunamente en la presente actividad hayan quedado en condición de libres por aplicación de los artículos 22,25, 27, 29 o 32 del Régimen General de Estudios, [indicar SI o NO] podrán rendir en tal condición la presente actividad",
+                "2) Para aquellos estudiantes que no cursaron la asignatura y se presenten en condición de alumnos libres en la Carrera, por aplicación de los artículos 10 o 19 del Régimen General de Estudios, [indicar SI o NO] podrán rendir en tal condición la presente actividad",
+                "3) [si al menos en uno de los dos ítems anteriores se ha colocado un SI, desarrollar el presente punto, caso contrario, borrar] Las características del examen libre son las siguientes: [indicar si se trata de un único examen teórico/práctico), o dos exámenes (uno práctico y otro teórico, condicionando el último por el resultado del primero) u otro mecanismo",
+                "Resulta importante también indicar si el estudiante debe comunicarse primeramente con el equipo docente para recibir indicaciones concretas sobre día, horario y llamado] [En caso de haber indicado NO incorporar una breve fundamentación]3 BIBLIOGRAF ÍA [El esquema de presentación de la BIBLIOGRAFÍA queda a criterio del equipo docente, pudiendo adoptarse básicamente dos (2) formatos: -"
+              ],
+              "bibliografia": [],
+              "titulo_largo": false
+            }
+          ],
+          "bibliografia": [],
+          "fuente_bibliografia": "ninguna",
+          "sin_bibliografia": true
+        }
+      ]
+    }
+  ],
+  "citas_rechazadas": [
+    {
+      "pagina": 4,
+      "cruda": "referencie con subtítulos a cada unidad del programa. Independientemente de la opción adoptada, en caso que exista Bibliograf í a obligatoria y complementaria, incorporar un sub ítem con el título que aplique y – si corresponde – con los títulos adecuados (Recomendada, Parcial, etc.) a criterio del equipo docente][Adecuar a norma ISO 690] 3 Ver Artículos 8, y 10 del Anexo al Régimen General de Estudios para las carreras de Pregrado y Grado, que se desarrollen con modalidad pedagógica a distancia (RESHCS: 470/23). 5 /5 www.unlu.edu.ar – Luján, Buenos Aires, República Argentina [nómina complementaria del equipo docente, SI CORRESPONDE POR CAUSA DE QUE EL NÚMERO DE DOCENTES SEA SUPERIOR A 11] DISPOSICIÓN DE APROBACIÓN: CD[A COMPLETAR POR EL DEPARTAMENTO]",
+      "motivo": "no_es_cita"
+    }
+  ],
+  "citas": [],
+  "descartado": [
+    {
+      "indice": 5,
+      "pagina": 1,
+      "texto": "CARRERA: [Nombre de la carrera]",
+      "motivo": "portada_metadatos"
+    },
+    {
+      "indice": 6,
+      "pagina": 1,
+      "texto": "PLAN DE ESTUDIOS: [Código del plan o planes de estudios para la vigencia del",
+      "motivo": "portada_metadatos"
+    },
+    {
+      "indice": 208,
+      "pagina": 4,
+      "texto": "Bibliografía secuencialmente presentada a continuación por orden alfabético.",
+      "motivo": "rotulo_bibliografia"
+    },
+    {
+      "indice": 210,
+      "pagina": 4,
+      "texto": "Bibliografía presentada a continuación en bloques, dónde cada bloque",
+      "motivo": "rotulo_bibliografia"
+    }
+  ],
+  "fidelidad": {
+    "estado": "sin_fidelidad",
+    "bandera": null,
+    "motivo": "sin_fidelidad"
+  },
+  "parser_dependencias": {
+    "parse.py": "e5ef26620c49cc4a7dbfd21a31ede0d3bb12dafe762673a5e507d1c804114659",
+    "segmentar.py": "9c76481c3f3f6b29d82a645f38e3e872fca32066307d269acba8de0e20308966",
+    "cobertura.py": "96e9d1db005d52a1856ab4ddcbba2c752e58d32e82848aaeedbbd7d731812eac",
+    "fuentes.py": "0bd1e98e6dd85ffd928ca88473a1a2972c6f1a70c5949a889470d77cb6da0dd8"
+  }
+}
