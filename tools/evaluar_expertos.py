@@ -87,6 +87,7 @@ def _metricas_grupo(
                     modelo,
                     c,
                     contexto_estructura=r.get("contexto_estructura") or None,
+                    secuencia_estructura=r.get("secuencia_estructura") or None,
                 )
                 prob_modelo.append(pred["prediccion"]["probabilidad"])
                 abst.append(bool(pred["prediccion"]["abstener"]))

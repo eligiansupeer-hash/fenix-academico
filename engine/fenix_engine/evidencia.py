@@ -19,7 +19,7 @@ from .fuentes import fuente_de_extraido
 from .paths import escribir_json
 from .verdad import normalizar_nivel_estructural
 
-FEATURES_VERSION = 2
+FEATURES_VERSION = 3
 FEATURES = (
     "tamano_rel",
     "negrita",
@@ -42,6 +42,7 @@ FEATURES = (
     "cambio_estilo_previo",
     "linea_larga",
     "utilidad_contexto",
+    "utilidad_secuencia",
 )
 EXPERTOS = ("citas", "contenidos", "macroestructura")
 TIPOS_CONTENIDO = {"punto", "subpunto", "contenido"}
@@ -91,8 +92,73 @@ def normalizar(texto: object) -> str:
     return " ".join(plano.split())
 
 
+_MARCAS_ESTRUCTURA = {
+    "unidad", "unidad tematica", "unidades", "unidades tematicas",
+    "bolilla", "bolillas", "eje", "eje tematico", "ejes", "ejes tematicos",
+    "nucleo", "nucleo problematico", "nucleos problematicos",
+    "modulo", "modulos", "bloque", "bloques", "bloque tematico",
+    "bloque curricular", "tema", "temas", "parte", "partes",
+    "seccion", "secciones", "capitulo", "capitulos",
+    "guia", "guia de aprendizaje", "guias de aprendizaje", "taller", "talleres",
+}
+
+
 def _sin_prefijo(texto: str) -> str:
     return normalizar(_NUMERAL.sub("", str(texto or ""), count=1))
+
+
+def cue_estructural(
+    texto: object, *, es_vineta: bool = False, en_bibliografia: bool = False
+) -> str:
+    """Pista estructural genérica de una línea (para aprender orden/secuencia).
+
+    No es una prohibición: es una etiqueta de contexto que el experto de
+    macroestructura usa para aprender ``si viene de X y ahora es Y entonces...``
+    acumulando conteos por secuencia en el conjunto de entrenamiento.
+    """
+    bruto = str(texto or "")
+    plano = normalizar(bruto)
+    if not plano:
+        return "vacia"
+    if en_bibliografia or _BIB_HEADER.match(bruto):
+        return "bibliografia"
+    if plano in _MARCAS_ESTRUCTURA:
+        return "marca_sola"
+    if any(plano.startswith(marca + " ") for marca in _MARCAS_ESTRUCTURA):
+        return "inicio_contenedor"
+    if bruto.rstrip().endswith(":"):
+        return "encabezado_dos_puntos"
+    if _NUMERAL.match(bruto) or es_vineta:
+        return "item"
+    tokens = plano.split()
+    letras = [c for c in bruto if c.isalpha()]
+    mayusculas = sum(1 for c in letras if c.isupper()) / len(letras) if letras else 0.0
+    if len(tokens) <= 5 and mayusculas >= 0.8:
+        return "titulo_mayusculas"
+    if len(tokens) <= 6:
+        return "linea_corta"
+    return "prosa"
+
+
+def secuencias_estructura(lineas: list[dict]) -> list[str]:
+    """Devuelve ``previa>actual`` por línea, en orden de lectura."""
+    salida: list[str] = []
+    previa = "inicio"
+    en_bib = False
+    for linea in lineas:
+        texto = str(linea.get("texto") or "")
+        if _BIB_HEADER.match(texto):
+            en_bib = True
+        elif re.match(r"^\s*(?:unidad|m[óo]dulo|parte|programa)\b", texto, re.IGNORECASE):
+            en_bib = False
+        actual = cue_estructural(
+            texto,
+            es_vineta=bool(linea.get("es_vineta")),
+            en_bibliografia=en_bib,
+        )
+        salida.append(f"{previa}>{actual}")
+        previa = actual
+    return salida
 
 
 def tipo_efectivo(tipo: object) -> str:
@@ -202,9 +268,10 @@ def features_documento(lineas: list[dict]) -> list[dict[str, float]]:
             "salto_pagina_previo": salto_pagina,
             "cambio_estilo_previo": cambio_estilo,
             "linea_larga": 1.0 if len(texto) > 80 else 0.0,
-            # La utilidad del contexto se completa en el experto con la
-            # categoría estructural aprendida; 0.5 es neutro.
+            # Las utilidades de contexto y secuencia se completan en el
+            # experto con los conteos aprendidos del train; 0.5 es neutro.
             "utilidad_contexto": 0.5,
+            "utilidad_secuencia": 0.5,
         }
         salida.append({clave: round(float(valores[clave]), 4) for clave in FEATURES})
     return salida
@@ -391,6 +458,7 @@ def construir_ejemplos_documento(
 ) -> tuple[list[dict], dict]:
     """Devuelve (registros, informe_alineacion) para un documento."""
     matrices = features_documento(lineas)
+    secuencias = secuencias_estructura(lineas)
     registros: list[dict] = []
     positivos_por_experto: dict[str, set[int]] = defaultdict(set)
     positivos_meta: dict[str, dict[int, dict]] = defaultdict(dict)
@@ -699,6 +767,11 @@ def construir_ejemplos_documento(
                     **{k: v for k, v in r.items() if k not in {"familia", "split"}},
                 }
             )
+
+    for registro in registros:
+        pos = registro.get("pos_inicio")
+        if isinstance(pos, int) and 0 <= pos < len(secuencias):
+            registro["secuencia_estructura"] = secuencias[pos]
 
     informe = {
         "doc_id": doc_id,

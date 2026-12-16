@@ -1,7 +1,7 @@
 {
   "calibracion": {
-    "a": -0.043222,
-    "b": 0.903005,
+    "a": -0.026028,
+    "b": 1.436915,
     "identidad": false,
     "tipo": "platt"
   },
@@ -36,7 +36,8 @@
     0.153186,
     0.355305,
     0.480647,
-    1.0
+    1.0,
+    0.10459
   ],
   "experto": "macroestructura",
   "features": [
@@ -60,9 +61,10 @@
     "salto_pagina_previo",
     "cambio_estilo_previo",
     "linea_larga",
-    "utilidad_contexto"
+    "utilidad_contexto",
+    "utilidad_secuencia"
   ],
-  "features_version": 2,
+  "features_version": 3,
   "media": [
     1.00198,
     0.145342,
@@ -84,33 +86,35 @@
     0.024044,
     0.148207,
     0.362239,
-    0.0272
+    0.0272,
+    0.024272
   ],
   "pesos": [
-    -0.088997,
-    0.251626,
-    0.382934,
-    -0.200059,
-    -0.032151,
-    -0.031306,
-    0.014396,
-    -0.000819,
-    -0.027353,
-    -0.024648,
-    -0.140751,
-    -0.121124,
-    -0.063583,
-    -0.010037,
-    0.108492,
-    0.231396,
-    -0.22052,
-    0.017322,
-    -0.035664,
-    -0.111267,
-    -0.0
+    -0.035919,
+    0.20576,
+    0.209413,
+    -0.10327,
+    -0.014843,
+    -0.016487,
+    -0.000364,
+    0.00125,
+    -0.018045,
+    0.010812,
+    -0.061057,
+    -0.064634,
+    -0.026272,
+    0.00836,
+    0.081784,
+    0.067198,
+    -0.100257,
+    -0.000584,
+    -0.046889,
+    -0.064842,
+    -0.0,
+    0.617821
   ],
   "provenance": {
-    "commit": "dc313b2",
+    "commit": "2b81eb9",
     "documentos": [
       "01-filosofia-social-2026-programa",
       "01-humanidades-unlp-introduccion-filosofia-2023",
@@ -126,104 +130,104 @@
     "experimental": true,
     "fecha": "2026-12-15",
     "metricas_lodo": {
-      "brier": 0.0235,
-      "cobertura": 0.9996,
-      "ece": 0.0272,
-      "f1_macro": 0.4931,
+      "brier": 0.0135,
+      "cobertura": 0.9926,
+      "ece": 0.0181,
+      "f1_macro": 0.7127,
       "f1_macro_baseline": 0.5914,
       "folds": 8,
-      "mejora_f1_macro": -0.0983,
-      "peor_delta": -0.2702,
+      "mejora_f1_macro": 0.1213,
+      "peor_delta": -0.0693,
       "por_fold": {
         "01-filosofia-social-2026-programa": {
-          "brier": 0.0238,
-          "cobertura": 1.0,
-          "delta_f1_macro": -0.074,
-          "ece": 0.028,
-          "error_aceptado": 0.0314,
-          "especificidad": 1.0,
-          "f1_macro": 0.492,
+          "brier": 0.0183,
+          "cobertura": 0.9937,
+          "delta_f1_macro": 0.2053,
+          "ece": 0.0145,
+          "error_aceptado": 0.0253,
+          "especificidad": 0.987,
+          "f1_macro": 0.7713,
           "f1_macro_baseline": 0.566,
           "n": 318,
-          "precision": 0.0,
-          "recall": 0.0,
+          "precision": 0.5556,
+          "recall": 0.5556,
           "tasa_rechazo_anti": null
         },
         "01-humanidades-unlp-introduccion-filosofia-2023": {
-          "brier": 0.0221,
-          "cobertura": 0.9967,
-          "delta_f1_macro": -0.2012,
-          "ece": 0.0238,
-          "error_aceptado": 0.0235,
-          "especificidad": 1.0,
-          "f1_macro": 0.4941,
+          "brier": 0.0188,
+          "cobertura": 0.9833,
+          "delta_f1_macro": -0.0005,
+          "ece": 0.0185,
+          "error_aceptado": 0.0204,
+          "especificidad": 0.9965,
+          "f1_macro": 0.6948,
           "f1_macro_baseline": 0.6953,
           "n": 299,
-          "precision": 0.0,
-          "recall": 0.0,
+          "precision": 0.6667,
+          "recall": 0.2857,
           "tasa_rechazo_anti": null
         },
         "02-programa-de-estudia-2026rsa": {
-          "brier": 0.028,
+          "brier": 0.0207,
           "cobertura": 1.0,
-          "delta_f1_macro": 0.0058,
-          "ece": 0.0073,
-          "error_aceptado": 0.029,
+          "delta_f1_macro": 0.1066,
+          "ece": 0.0212,
+          "error_aceptado": 0.0258,
           "especificidad": 1.0,
-          "f1_macro": 0.4926,
+          "f1_macro": 0.5934,
           "f1_macro_baseline": 0.4868,
           "n": 310,
-          "precision": 0.0,
-          "recall": 0.0,
+          "precision": 1.0,
+          "recall": 0.1111,
           "tasa_rechazo_anti": null
         },
         "03-programa-de-estudio-y-de-examen-2026": {
-          "brier": 0.0147,
+          "brier": 0.0045,
           "cobertura": 1.0,
-          "delta_f1_macro": -0.0441,
-          "ece": 0.0401,
-          "error_aceptado": 0.0191,
+          "delta_f1_macro": 0.3881,
+          "ece": 0.0117,
+          "error_aceptado": 0.0048,
           "especificidad": 1.0,
-          "f1_macro": 0.4952,
+          "f1_macro": 0.9274,
           "f1_macro_baseline": 0.5393,
           "n": 418,
-          "precision": 0.0,
-          "recall": 0.0,
+          "precision": 1.0,
+          "recall": 0.75,
           "tasa_rechazo_anti": null
         },
         "04-programa-de-la-asignatura-2026": {
-          "brier": 0.0371,
-          "cobertura": 1.0,
-          "delta_f1_macro": -0.1649,
-          "ece": 0.034,
-          "error_aceptado": 0.047,
+          "brier": 0.0231,
+          "cobertura": 0.9843,
+          "delta_f1_macro": -0.0693,
+          "ece": 0.0226,
+          "error_aceptado": 0.0287,
           "especificidad": 1.0,
-          "f1_macro": 0.488,
+          "f1_macro": 0.5836,
           "f1_macro_baseline": 0.6529,
           "n": 319,
-          "precision": 0.0,
-          "recall": 0.0,
+          "precision": 1.0,
+          "recall": 0.1,
           "tasa_rechazo_anti": null
         },
         "05-economicas-uncuyo-contabilidad-avanzada-2020": {
-          "brier": 0.0208,
-          "cobertura": 1.0,
-          "delta_f1_macro": -0.0844,
-          "ece": 0.0176,
-          "error_aceptado": 0.0237,
-          "especificidad": 1.0,
-          "f1_macro": 0.494,
+          "brier": 0.0121,
+          "cobertura": 0.9968,
+          "delta_f1_macro": 0.1553,
+          "ece": 0.0069,
+          "error_aceptado": 0.0174,
+          "especificidad": 0.9968,
+          "f1_macro": 0.7337,
           "f1_macro_baseline": 0.5784,
           "n": 633,
-          "precision": 0.0,
-          "recall": 0.0,
+          "precision": 0.7143,
+          "recall": 0.3571,
           "tasa_rechazo_anti": null
         },
         "07-exactas-unc-fisica-general-2026": {
-          "brier": 0.0032,
+          "brier": 0.0,
           "cobertura": 1.0,
           "delta_f1_macro": 0.0467,
-          "ece": 0.041,
+          "ece": 0.0034,
           "error_aceptado": 0.0,
           "especificidad": 1.0,
           "f1_macro": 0.5,
@@ -234,17 +238,17 @@
           "tasa_rechazo_anti": null
         },
         "09-ingenieria-utn-simulacion-2023": {
-          "brier": 0.0383,
-          "cobertura": 1.0,
-          "delta_f1_macro": -0.2702,
-          "ece": 0.0256,
-          "error_aceptado": 0.0427,
+          "brier": 0.0108,
+          "cobertura": 0.9829,
+          "delta_f1_macro": 0.1385,
+          "ece": 0.0457,
+          "error_aceptado": 0.0087,
           "especificidad": 1.0,
-          "f1_macro": 0.4891,
+          "f1_macro": 0.8978,
           "f1_macro_baseline": 0.7593,
           "n": 117,
-          "precision": 0.0,
-          "recall": 0.0,
+          "precision": 1.0,
+          "recall": 0.6667,
           "tasa_rechazo_anti": null
         }
       },
@@ -334,12 +338,387 @@
       0.0272,
       0.0272
     ],
+    "utilidad_secuencia": [
+      0.0001,
+      0.7322
+    ],
     "y_rel": [
       0.0442,
       0.9577
     ]
   },
-  "sesgo": -3.834564,
+  "secuencias_utilidad": {
+    "global": 0.0272,
+    "secuencias": {
+      "bibliografia>bibliografia": {
+        "consecuencia": "baja_utilidad",
+        "n": 889,
+        "positivos": 0,
+        "utilidad": 0.0001
+      },
+      "bibliografia>inicio_contenedor": {
+        "consecuencia": "sube_utilidad",
+        "n": 21,
+        "positivos": 14,
+        "utilidad": 0.6111
+      },
+      "bibliografia>vacia": {
+        "consecuencia": "baja_utilidad",
+        "n": 2,
+        "positivos": 0,
+        "utilidad": 0.0136
+      },
+      "encabezado_dos_puntos>encabezado_dos_puntos": {
+        "consecuencia": "baja_utilidad",
+        "n": 10,
+        "positivos": 0,
+        "utilidad": 0.0045
+      },
+      "encabezado_dos_puntos>inicio_contenedor": {
+        "consecuencia": "sube_utilidad",
+        "n": 2,
+        "positivos": 1,
+        "utilidad": 0.2636
+      },
+      "encabezado_dos_puntos>item": {
+        "consecuencia": "baja_utilidad",
+        "n": 52,
+        "positivos": 0,
+        "utilidad": 0.001
+      },
+      "encabezado_dos_puntos>linea_corta": {
+        "consecuencia": "baja_utilidad",
+        "n": 18,
+        "positivos": 0,
+        "utilidad": 0.0027
+      },
+      "encabezado_dos_puntos>marca_sola": {
+        "consecuencia": "baja_utilidad",
+        "n": 1,
+        "positivos": 0,
+        "utilidad": 0.0181
+      },
+      "encabezado_dos_puntos>prosa": {
+        "consecuencia": "baja_utilidad",
+        "n": 35,
+        "positivos": 0,
+        "utilidad": 0.0015
+      },
+      "encabezado_dos_puntos>titulo_mayusculas": {
+        "consecuencia": "baja_utilidad",
+        "n": 3,
+        "positivos": 0,
+        "utilidad": 0.0109
+      },
+      "encabezado_dos_puntos>vacia": {
+        "consecuencia": "baja_utilidad",
+        "n": 6,
+        "positivos": 0,
+        "utilidad": 0.0068
+      },
+      "inicio>linea_corta": {
+        "consecuencia": "baja_utilidad",
+        "n": 2,
+        "positivos": 0,
+        "utilidad": 0.0136
+      },
+      "inicio>prosa": {
+        "consecuencia": "baja_utilidad",
+        "n": 1,
+        "positivos": 0,
+        "utilidad": 0.0181
+      },
+      "inicio>titulo_mayusculas": {
+        "consecuencia": "baja_utilidad",
+        "n": 4,
+        "positivos": 0,
+        "utilidad": 0.0091
+      },
+      "inicio>vacia": {
+        "consecuencia": "baja_utilidad",
+        "n": 1,
+        "positivos": 0,
+        "utilidad": 0.0181
+      },
+      "inicio_contenedor>bibliografia": {
+        "consecuencia": "baja_utilidad",
+        "n": 1,
+        "positivos": 0,
+        "utilidad": 0.0181
+      },
+      "inicio_contenedor>encabezado_dos_puntos": {
+        "consecuencia": "sube_utilidad",
+        "n": 21,
+        "positivos": 4,
+        "utilidad": 0.1763
+      },
+      "inicio_contenedor>inicio_contenedor": {
+        "consecuencia": "sube_utilidad",
+        "n": 5,
+        "positivos": 1,
+        "utilidad": 0.1506
+      },
+      "inicio_contenedor>item": {
+        "consecuencia": "baja_utilidad",
+        "n": 12,
+        "positivos": 0,
+        "utilidad": 0.0039
+      },
+      "inicio_contenedor>linea_corta": {
+        "consecuencia": "sube_utilidad",
+        "n": 7,
+        "positivos": 4,
+        "utilidad": 0.4505
+      },
+      "inicio_contenedor>prosa": {
+        "consecuencia": "sube_utilidad",
+        "n": 18,
+        "positivos": 8,
+        "utilidad": 0.4027
+      },
+      "inicio_contenedor>titulo_mayusculas": {
+        "consecuencia": "sube_utilidad",
+        "n": 8,
+        "positivos": 6,
+        "utilidad": 0.6054
+      },
+      "item>bibliografia": {
+        "consecuencia": "baja_utilidad",
+        "n": 4,
+        "positivos": 0,
+        "utilidad": 0.0091
+      },
+      "item>encabezado_dos_puntos": {
+        "consecuencia": "baja_utilidad",
+        "n": 8,
+        "positivos": 0,
+        "utilidad": 0.0054
+      },
+      "item>inicio_contenedor": {
+        "consecuencia": "sube_utilidad",
+        "n": 20,
+        "positivos": 8,
+        "utilidad": 0.3661
+      },
+      "item>item": {
+        "consecuencia": "baja_utilidad",
+        "n": 138,
+        "positivos": 0,
+        "utilidad": 0.0004
+      },
+      "item>linea_corta": {
+        "consecuencia": "baja_utilidad",
+        "n": 51,
+        "positivos": 0,
+        "utilidad": 0.001
+      },
+      "item>prosa": {
+        "consecuencia": "baja_utilidad",
+        "n": 89,
+        "positivos": 0,
+        "utilidad": 0.0006
+      },
+      "item>titulo_mayusculas": {
+        "consecuencia": "baja_utilidad",
+        "n": 3,
+        "positivos": 0,
+        "utilidad": 0.0109
+      },
+      "item>vacia": {
+        "consecuencia": "baja_utilidad",
+        "n": 1,
+        "positivos": 0,
+        "utilidad": 0.0181
+      },
+      "linea_corta>bibliografia": {
+        "consecuencia": "baja_utilidad",
+        "n": 12,
+        "positivos": 0,
+        "utilidad": 0.0039
+      },
+      "linea_corta>encabezado_dos_puntos": {
+        "consecuencia": "baja_utilidad",
+        "n": 39,
+        "positivos": 0,
+        "utilidad": 0.0013
+      },
+      "linea_corta>inicio_contenedor": {
+        "consecuencia": "sube_utilidad",
+        "n": 13,
+        "positivos": 9,
+        "utilidad": 0.6036
+      },
+      "linea_corta>item": {
+        "consecuencia": "baja_utilidad",
+        "n": 67,
+        "positivos": 0,
+        "utilidad": 0.0008
+      },
+      "linea_corta>linea_corta": {
+        "consecuencia": "baja_utilidad",
+        "n": 194,
+        "positivos": 0,
+        "utilidad": 0.0003
+      },
+      "linea_corta>marca_sola": {
+        "consecuencia": "baja_utilidad",
+        "n": 1,
+        "positivos": 0,
+        "utilidad": 0.0181
+      },
+      "linea_corta>prosa": {
+        "consecuencia": "baja_utilidad",
+        "n": 54,
+        "positivos": 0,
+        "utilidad": 0.001
+      },
+      "linea_corta>titulo_mayusculas": {
+        "consecuencia": "baja_utilidad",
+        "n": 19,
+        "positivos": 0,
+        "utilidad": 0.0026
+      },
+      "linea_corta>vacia": {
+        "consecuencia": "baja_utilidad",
+        "n": 16,
+        "positivos": 0,
+        "utilidad": 0.003
+      },
+      "marca_sola>encabezado_dos_puntos": {
+        "consecuencia": "baja_utilidad",
+        "n": 1,
+        "positivos": 0,
+        "utilidad": 0.0181
+      },
+      "marca_sola>linea_corta": {
+        "consecuencia": "baja_utilidad",
+        "n": 1,
+        "positivos": 0,
+        "utilidad": 0.0181
+      },
+      "prosa>bibliografia": {
+        "consecuencia": "baja_utilidad",
+        "n": 8,
+        "positivos": 0,
+        "utilidad": 0.0054
+      },
+      "prosa>encabezado_dos_puntos": {
+        "consecuencia": "baja_utilidad",
+        "n": 36,
+        "positivos": 0,
+        "utilidad": 0.0014
+      },
+      "prosa>inicio_contenedor": {
+        "consecuencia": "sube_utilidad",
+        "n": 9,
+        "positivos": 8,
+        "utilidad": 0.7322
+      },
+      "prosa>item": {
+        "consecuencia": "baja_utilidad",
+        "n": 37,
+        "positivos": 0,
+        "utilidad": 0.0014
+      },
+      "prosa>linea_corta": {
+        "consecuencia": "baja_utilidad",
+        "n": 124,
+        "positivos": 1,
+        "utilidad": 0.0084
+      },
+      "prosa>prosa": {
+        "consecuencia": "baja_utilidad",
+        "n": 326,
+        "positivos": 0,
+        "utilidad": 0.0002
+      },
+      "prosa>titulo_mayusculas": {
+        "consecuencia": "sube_utilidad",
+        "n": 17,
+        "positivos": 3,
+        "utilidad": 0.1608
+      },
+      "prosa>vacia": {
+        "consecuencia": "baja_utilidad",
+        "n": 13,
+        "positivos": 0,
+        "utilidad": 0.0036
+      },
+      "titulo_mayusculas>bibliografia": {
+        "consecuencia": "baja_utilidad",
+        "n": 2,
+        "positivos": 0,
+        "utilidad": 0.0136
+      },
+      "titulo_mayusculas>encabezado_dos_puntos": {
+        "consecuencia": "baja_utilidad",
+        "n": 12,
+        "positivos": 0,
+        "utilidad": 0.0039
+      },
+      "titulo_mayusculas>inicio_contenedor": {
+        "consecuencia": "sube_utilidad",
+        "n": 2,
+        "positivos": 2,
+        "utilidad": 0.5136
+      },
+      "titulo_mayusculas>item": {
+        "consecuencia": "baja_utilidad",
+        "n": 8,
+        "positivos": 0,
+        "utilidad": 0.0054
+      },
+      "titulo_mayusculas>linea_corta": {
+        "consecuencia": "baja_utilidad",
+        "n": 14,
+        "positivos": 0,
+        "utilidad": 0.0034
+      },
+      "titulo_mayusculas>prosa": {
+        "consecuencia": "baja_utilidad",
+        "n": 16,
+        "positivos": 0,
+        "utilidad": 0.003
+      },
+      "titulo_mayusculas>titulo_mayusculas": {
+        "consecuencia": "baja_utilidad",
+        "n": 22,
+        "positivos": 0,
+        "utilidad": 0.0023
+      },
+      "titulo_mayusculas>vacia": {
+        "consecuencia": "baja_utilidad",
+        "n": 1,
+        "positivos": 0,
+        "utilidad": 0.0181
+      },
+      "vacia>bibliografia": {
+        "consecuencia": "baja_utilidad",
+        "n": 2,
+        "positivos": 0,
+        "utilidad": 0.0136
+      },
+      "vacia>linea_corta": {
+        "consecuencia": "baja_utilidad",
+        "n": 4,
+        "positivos": 0,
+        "utilidad": 0.0091
+      },
+      "vacia>prosa": {
+        "consecuencia": "baja_utilidad",
+        "n": 32,
+        "positivos": 0,
+        "utilidad": 0.0016
+      },
+      "vacia>titulo_mayusculas": {
+        "consecuencia": "baja_utilidad",
+        "n": 2,
+        "positivos": 0,
+        "utilidad": 0.0136
+      }
+    }
+  },
+  "sesgo": -4.070762,
   "tipo_modelo": "scorecard_lineal_l2+platt",
   "umbral_abstencion": {
     "alta": 0.58,

@@ -79,3 +79,7 @@ La optimización interna de umbrales de abstención elegía bandas muy anchas (p
 
 ## ADR-18 — Triage de los 18 fallos contra PDF reales
 Cada fallo de aceptación se revisó con evidencia textual y de página extraída del PDF real antes de tocar código o verdad. Se corrigieron 10 bugs de parser (portada, títulos, viñetas de contenido, citas partidas, sección administrativa) con tests de regresión en `tests/test_parser_casos_reales.py`; se corrigieron 8 verdades humanas erróneas (folios, prefijos, duplicación, viñetas fusionadas) con backups `.bak_arreglo_20261215`. La aceptación humana pasó a 334/334 sin bajar umbrales ni tocar el holdout estructural.
+
+
+## ADR-19 — Enseñar estructura en vez de restringir por página o forma
+Se retiró la prohibición de macro-contenedores en la primera página: un programa de dos páginas puede abrir con `NÚCLEO I`. La señal para no confundir el campo `NÚCLEO` de una ficha de portada es estructural (está entre etiquetas de metadatos con valor, como `PLAN DE ESTUDIOS:` y `CRÉDITO HORARIO:`), no por número de página. Se agregó soporte para una marca de contenedor sola (`UNIDAD`, `NÚCLEO`, `BOLILLA`...) con el título en la línea siguiente, y un test explícito de que dos citas iguales en el mismo documento/unidad se conservan (el parser solo desambigua IDs; no deduplica). El experto de macroestructura suma `utilidad_secuencia` (FEATURES v3): aprende del train conteos `previa>actual`, su utilidad y la consecuencia (`sube_utilidad`/`baja_utilidad`), guardados en `secuencias_utilidad`; no son reglas hardcodeadas ni usan holdout.

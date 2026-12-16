@@ -20,7 +20,7 @@ from .segmentar import segmentar
 
 # Versión del parser. Cambiarla invalida todo caché: el verificador reprocesa
 # cuando ``work/parsed.json`` no tiene exactamente esta versión.
-PARSER_VERSION = "2026-12-15.14"
+PARSER_VERSION = "2026-12-15.15"
 
 # Huella del código de este archivo, calculada al importar. El verificador la
 # compara con la guardada en parsed.json para no auditar un código distinto.
@@ -152,6 +152,24 @@ _TIPO_POR_NOMBRE = {
     normalizar(nombre): spec.tipo for spec in CONTENEDORES for nombre in (spec.nombre, *spec.alias)
 }
 _DEBIL_POR_TIPO = {spec.tipo: spec.debil for spec in CONTENEDORES}
+_MARCAS_POR_NORMALIZADO = {
+    normalizar(nombre): nombre
+    for spec in CONTENEDORES
+    for nombre in (spec.nombre, *spec.alias)
+}
+
+
+def _marca_contenedor_sola(linea: str) -> str | None:
+    """Devuelve el nombre canónico si la línea es SOLO una marca de contenedor.
+
+    Un documento puede escribir ``UNIDAD`` en una línea y el título en la
+    siguiente. No es una restricción de forma: es una marca estructural que el
+    parser convierte en unidad leyendo el título de la línea siguiente.
+    """
+    t = linea.strip().rstrip(".:;-–— ").strip()
+    if not t:
+        return None
+    return _MARCAS_POR_NORMALIZADO.get(normalizar(t))
 
 
 def tipo_contenedor(nombre: str) -> str:
@@ -3660,30 +3678,44 @@ def _membrete_repetido(paginas: list[dict]) -> set[str]:
 _EJE_UNIDAD = re.compile(r"^\s*eje\s+de\s+la\s+unidad\s*:\s*(.+)$", re.IGNORECASE)
 
 
-_PORTADA_LABEL = re.compile(
-    r"(?i)\b(?:UNIVERSIDAD|FACULTAD|DEPARTAMENTO|LICENCIATURA|CARRERA"
+_META_ETIQUETA = re.compile(
+    r"^\s*(?:UNIVERSIDAD|FACULTAD|DEPARTAMENTO|LICENCIATURA|CARRERA"
     r"|PROGRAMA\s+DE\s+(?:ESTUDIO|EXAMEN|ASIGNATURA|LA\s+ASIGNATURA)"
-    r"|CURSO\s*:|REGIMEN\s*:|DESPLIEGUE\s*:|PLAN\s+DE\s+ESTUDIOS?"
-    r"|CR[EÉ]DITO\s+HORARIO|EQUIPO\s+C[AÁ]TEDRA|HORARIOS?)\b"
-)
-_PORTADA_CONTENIDO = re.compile(
-    r"(?i)\b(?:CONTENIDOS?|OBJETIVOS?|BIBLIOGRAF[IÍ]A(?:S)?"
-    r"|UNIDAD(?:ES)?(?:\s+TEM[AÁ]TICAS?)?\s+(?:[IVXLCDM]+|\d+))\b"
+    r"|CURSO|DESPLIEGUE|REGIMEN|PLAN\s+DE\s+ESTUDIOS?|CR[EÉ]DITO\s+HORARIO"
+    r"|CARGA\s+HORARIA|HORARIOS?(?:\s+DE\s+[^:]+)?|EQUIPO\s+C[AÁ]TEDRA"
+    r"|A[ÑN]O(?:\s+LECTIVO)?|VIGENCIA)\s*[:.]",
+    re.IGNORECASE,
 )
 
 
-def _paginas_portada(paginas: list[dict]) -> set[int]:
-    """Páginas de portada sin contenido curricular (solo metadatos)."""
-    resultado: set[int] = set()
-    for bloque in paginas:
-        try:
-            numero = int(bloque.get("pagina") or 0)
-        except (TypeError, ValueError):
-            continue
-        texto = str(bloque.get("texto") or "")
-        if len(_PORTADA_LABEL.findall(texto)) >= 3 and not _PORTADA_CONTENIDO.search(texto):
-            resultado.add(numero)
-    return resultado
+def _en_bloque_metadatos(lineas: list[tuple[int, str]], idx: int) -> bool:
+    """¿La línea está dentro de un bloque de etiquetas de portada?
+
+    No depende del número de página: un programa de dos páginas puede tener
+    ``NÚCLEO I`` en la primera hoja y ser una unidad legítima. La señal es
+    estructural: la línea está entre dos etiquetas de metadatos con valor
+    (``PLAN DE ESTUDIOS: ...`` / ``CRÉDITO HORARIO: ...``), como un campo más
+    de la ficha de portada.
+    """
+    def etiqueta_cercana(paso: int) -> bool:
+        j = idx + paso
+        vistos = 0
+        while 0 <= j < len(lineas) and vistos < 2:
+            texto = lineas[j][1].strip()
+            if texto:
+                vistos += 1
+                if _META_ETIQUETA.match(texto):
+                    return True
+            j += paso
+        return False
+
+    return etiqueta_cercana(-1) and etiqueta_cercana(1)
+
+
+_TOKEN_TITULO_CONTENEDOR = re.compile(
+    r"^\s*(?P<token>[IVXLCDM]{1,6}|\d{1,2}|[A-Z])(?:\s*[.:\-–—)]\s*|\s+)"
+    r"(?P<titulo>\S.*)$"
+)
 
 
 def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
@@ -3700,9 +3732,11 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 lineas.append((bloque["pagina"], linea))
     desfase_folio = _desplazamiento_de_folio(lineas)
     folios = _indices_de_folio(lineas, desfase_folio)
-    paginas_portada = _paginas_portada(paginas)
 
-    tiene_contenedores = any(_MACRO.fullmatch(linea.strip()) for _, linea in lineas)
+    tiene_contenedores = any(
+        _MACRO.fullmatch(linea.strip()) or _marca_contenedor_sola(linea) is not None
+        for _, linea in lineas
+    )
     familia_letras = (
         not tiene_contenedores
         and sum(1 for _, linea in lineas if _LETRA_UNIDAD.fullmatch(linea.strip())) >= 3
@@ -3754,6 +3788,7 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
     ultima_inline: Cita | None = None
     ultima_inline_idx = -10
     estado = "PREAMBULO"
+    marca_contenedor_pendiente: str | None = None
     unidad: Unidad | None = None
     punto: Punto | None = None
     subpunto: dict | None = None
@@ -4099,9 +4134,9 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
                 titulo and titulo[0].isupper() and len(titulo) >= 3
             ):
                 m = None
-        if m is not None and pagina in paginas_portada:
-            # "NÚCLEO III: ..." en la portada es un dato del plan de estudios,
-            # no una unidad del programa.
+        if m is not None and _en_bloque_metadatos(lineas, idx):
+            # Un campo "NÚCLEO ..." entre etiquetas de portada (plan de
+            # estudios, crédito horario) es parte de la ficha de metadatos.
             continue
         if m is not None:
             cerrar_item()
@@ -4277,6 +4312,54 @@ def parsear(paginas: list[dict], fuente_id: str = "F01") -> dict:
 
         if estado == "POST_BIB":
             continue
+
+        # Marca de contenedor sola ("UNIDAD", "NÚCLEO", "BOLILLA"...) leída en
+        # la línea anterior: el título está en esta línea. Es estructura
+        # documental, no una prohibición ni una lista cerrada de formatos.
+        if marca_contenedor_pendiente is not None and linea:
+            nombre = marca_contenedor_pendiente
+            marca_contenedor_pendiente = None
+            token_match = _TOKEN_TITULO_CONTENEDOR.match(linea)
+            if token_match:
+                token = token_match.group("token")
+                titulo = limpiar_titulo(token_match.group("titulo"))
+                numero = a_entero(token, len(unidades) + 1)
+                etiqueta = f"{nombre.upper()} {token.upper()}"
+            else:
+                numero = len(unidades) + 1
+                titulo = limpiar_titulo(linea)
+                etiqueta = f"{nombre.upper()} {numero}"
+            cerrar_item()
+            if bib_buffer:
+                volcar_bib()
+            tipo = tipo_contenedor(nombre)
+            estilo = nombre.upper()
+            unidad = nueva_unidad(numero, etiqueta, "", pagina, tipo=tipo, linea=idx)
+            punto = None
+            subpunto = None
+            bib_puntos = []
+            bib_nodo = nodo_unidad_de(unidad)
+            bib_categoria = None
+            bib_rotulo = None
+            estado = "CABECERA_UNIDAD"
+            bib_anexo = False
+            abrir_item("unidad", unidad, titulo)
+            continue
+
+        m_sola = _marca_contenedor_sola(linea)
+        if m_sola is not None and _MACRO.fullmatch(linea) is None:
+            previo_tabla = lineas[idx - 1][1].strip() if idx else ""
+            siguiente_tabla = lineas[idx + 1][1].strip() if idx + 1 < len(lineas) else ""
+            # Una celda de cronograma ("3 / GUIA / PRACTICA") no es una marca
+            # de contenedor: la estructura de tabla manda sobre la palabra.
+            es_celda_tabla = bool(
+                re.fullmatch(r"\d{1,3}", previo_tabla)
+                and normalizar(siguiente_tabla)
+                in {"practica", "teoria", "clase", "actividad", "horario"}
+            )
+            if not es_celda_tabla:
+                marca_contenedor_pendiente = m_sola
+                continue
 
         # Sección administrativa terminal ("8. ASIGNACIÓN DE TAREAS"): todo lo
         # que sigue (roles del equipo, firmas) no son puntos curriculares.

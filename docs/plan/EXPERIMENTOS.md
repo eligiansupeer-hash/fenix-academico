@@ -93,3 +93,8 @@
 - 10 bugs de parser corregidos (portada `NÚCLEO`, títulos de unidad partidos, viñetas `✔` que abren puntos, citas FACCIUTO/CEIC/Espacio Editorial, sección `ASIGNACIÓN DE TAREAS`) con `tests/test_parser_casos_reales.py`.
 - 8 verdades humanas corregidas con respaldo (01 B61; 04 puntos 1.1/2.1/3.1 y B5; 08 4.b/8.f/B17), más ajustes de formato en 01 unidad 4 y punto 2.1.
 - Aceptación humana: 334 ok / 334 filas, 0 fallan; suite 896 passed; `evaluar_parser` sin regresión; `validar --todos` 0 hallazgos. Parser `2026-12-15.14`.
+
+## E-018 — Estructura aprendida: secuencias, marcas solas y sin restricción por página
+- Portada: reemplazada la prohibición por página por contexto estructural de bloque de metadatos (vecinos etiqueta:valor). Test de programa de dos páginas con `NÚCLEO I` en la primera hoja: se parsea como unidad.
+- Marca sola: `UNIDAD` en una línea + título en la siguiente (y variante con numeral `I:`) crea la unidad correctamente. Test de citas duplicadas en la misma unidad/documento: se conservan 2 citas con IDs distintos (no se deduplica).
+- Experto de estructura: FEATURES v3 con `utilidad_secuencia`; `_prior_secuencias` aprende del train 61 secuencias `previa>actual` con `n`, `positivos`, `utilidad` y `consecuencia` (`sube_utilidad`/`baja_utilidad`), guardadas en `profiles/expertos/macroestructura.json`. Macroestructura LODO F1 0.7127 vs baseline 0.5914 (+0.1213); LOFO 0.6857 vs 0.6141 (+0.0716); peor delta -0.0693 (sigue `experimental` porque no cumple el límite de -0.05 en el peor documento). Citas sigue `aceptado` (LODO 0.8756, LOFO 0.8690); contenidos sigue `experimental`. Parser `2026-12-15.15`.

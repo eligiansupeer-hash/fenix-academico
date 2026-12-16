@@ -77,3 +77,8 @@ train. No se volvió a usar el holdout para ajustar ni promover el default; el
 parser sigue en modo simbólico. El estado del experto de citas pasó a
 `aceptado` como asesor sidecar; contenidos y macroestructura siguen
 `experimental` porque no superan el baseline.
+
+## Actualización 2026-12-15 (posterior al triage)
+
+- Se retiró la restricción por página en portada (reemplazada por bloque estructural de metadatos), se agregó soporte de marca sola (`UNIDAD` + título en la línea siguiente), y se fijó test de citas duplicadas conservadas.
+- El experto de macroestructura aprendió secuencias `previa>actual` con conteos y consecuencias (`utilidad_secuencia`, FEATURES v3): LODO 0.7127 vs 0.5914, LOFO 0.6857 vs 0.6141, aunque queda `experimental` por peor delta -0.0693. Citas sigue `aceptado`; parser `2026-12-15.15`.

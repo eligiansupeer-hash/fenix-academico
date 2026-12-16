@@ -36,6 +36,7 @@
     0.153186,
     0.355305,
     0.480647,
+    1.0,
     1.0
   ],
   "experto": "citas",
@@ -60,9 +61,10 @@
     "salto_pagina_previo",
     "cambio_estilo_previo",
     "linea_larga",
-    "utilidad_contexto"
+    "utilidad_contexto",
+    "utilidad_secuencia"
   ],
-  "features_version": 2,
+  "features_version": 3,
   "media": [
     1.00198,
     0.145342,
@@ -84,7 +86,8 @@
     0.024044,
     0.148207,
     0.362239,
-    0.2531
+    0.2531,
+    0.5
   ],
   "pesos": [
     0.038771,
@@ -107,10 +110,11 @@
     -0.106187,
     -0.272123,
     -0.035512,
+    0.0,
     0.0
   ],
   "provenance": {
-    "commit": "dc313b2",
+    "commit": "2b81eb9",
     "documentos": [
       "01-filosofia-social-2026-programa",
       "01-humanidades-unlp-introduccion-filosofia-2023",
@@ -334,10 +338,18 @@
       0.2531,
       0.2531
     ],
+    "utilidad_secuencia": [
+      0.5,
+      0.5
+    ],
     "y_rel": [
       0.0442,
       0.9577
     ]
+  },
+  "secuencias_utilidad": {
+    "global": 0.5,
+    "secuencias": {}
   },
   "sesgo": -1.716781,
   "tipo_modelo": "scorecard_lineal_l2+platt",

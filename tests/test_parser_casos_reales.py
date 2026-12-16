@@ -139,3 +139,65 @@ def test_asignacion_de_tareas_cierra_puntos_administrativos():
     assert [p["codigo"] for p in u["puntos"]] == ["5.a", "5.b"]
     assert all("PROFESOR TITULAR" not in p["titulo"] for p in u["puntos"])
     assert all("JEFE DE TRABAJOS" not in p["titulo"] for p in u["puntos"])
+
+
+def test_programa_de_dos_paginas_con_nucleo_en_primera_hoja_se_parsea():
+    paginas = [
+        {
+            "pagina": 1,
+            "texto": (
+                "NÚCLEO I: Fundamentos de la intervención\n"
+                "CONTENIDOS:\n"
+                "1.1. Concepto de comunidad.\n"
+                "La comunidad se define por vínculos.\n"
+            ),
+        },
+        {"pagina": 2, "texto": "1.2. Intervención en territorio.\n"},
+    ]
+    r = parsear(paginas, "F01")
+    assert [(u["numero"], u["titulo"]) for u in r["unidades"]] == [
+        (1, "Fundamentos de la intervención")
+    ]
+    assert [p["codigo"] for u in r["unidades"] for p in u["puntos"]] == ["1.1", "1.2"]
+
+
+def test_marca_unidad_sola_en_linea_y_titulo_en_la_siguiente():
+    r = _p(
+        "UNIDAD\n"
+        "Introducción a la disciplina\n"
+        "CONTENIDOS:\n"
+        "1.1. Objeto de estudio.\n"
+    )
+    u = r["unidades"][0]
+    assert (u["numero"], u["titulo"]) == (1, "Introducción a la disciplina")
+    assert [(p["codigo"], p["titulo"]) for p in u["puntos"]] == [
+        ("1.1", "Objeto de estudio")
+    ]
+
+
+def test_marca_contenedor_con_numero_en_linea_siguiente():
+    r = _p("UNIDAD\nI: Primer tema\nCONTENIDOS:\n1.1. Contenido.\n")
+    u = r["unidades"][0]
+    assert (u["numero"], u["etiqueta"], u["titulo"]) == (
+        1,
+        "UNIDAD I",
+        "Primer tema",
+    )
+
+
+def test_citas_duplicadas_en_el_documento_se_respetan():
+    r = _p(
+        "UNIDAD 1. TEMA\n"
+        "CONTENIDOS:\n"
+        "1.1. Un tema.\n"
+        "Bibliografía Obligatoria\n"
+        "AUTOR, A. (2020). Obra de prueba para duplicados.\n"
+        "AUTOR, A. (2020). Obra de prueba para duplicados.\n"
+    )
+    assert len(r["citas"]) == 2
+    assert [c["cruda"] for c in r["citas"]] == [
+        "AUTOR, A. (2020). Obra de prueba para duplicados.",
+        "AUTOR, A. (2020). Obra de prueba para duplicados.",
+    ]
+    ids = [c["id"] for c in r["citas"]]
+    assert len(set(ids)) == 2

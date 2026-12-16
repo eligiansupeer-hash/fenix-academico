@@ -9,7 +9,7 @@ Gobernanza única: esta carpeta `docs/plan/`. No se usa `.fenix_roadmap/`.
 |---|---|
 | Tests | 816 verdes |
 | Ruff | limpio |
-| Parser | `2026-12-15.14` (base histórica `2026-12-14.13`) |
+| Parser | `2026-12-15.15` (base histórica `2026-12-14.13`) |
 | Aceptación humana (`tools/aceptacion.py --aceptacion`) | 316 ok / 18 fallan de 334 filas humanas; cobertura 334/702 (48 %); muestra insuficiente |
 | Evaluador de nodos (`tools/evaluar_parser.py`) | 71/284 exacto literal (25 %); 181/284 exacto normalizado por marcadores (63,7 %); citas 416/516 literales |
 | Validador (`tools/validar.py --todos`) | 10 proyectos auditados, 0 hallazgos |
@@ -31,7 +31,7 @@ pérdidas: la literal sigue siendo la oficial.
 | F3 Fidelidad/fuente/líneas/versión | Hecha | `fuentes.py` único; `fidelity` y `--fidelidad` sin reingesta; gate rota/dudosa/sin_fidelidad; `lineas` por defecto + `--sin-lineas` + backfill; hashes de dependencias |
 | F4 Verdad v2/v3 | Hecha | `plantilla_version: 3` aditiva; `orden_corpus` derivado con `categoria_estructura`, `profundidad`, `padre_id`; `notas` globales; doble categoría en contenido; esquema 2 compatible |
 | F5 UI plantilla | Hecha (unificada) | Una sola lista de tarjetas: contenido + estructura (`E`), doble categoría contenido/estructura en unidad/punto/subpunto/nodo, citas como antes, anti en la tarjeta, nota global referenciada, catálogo global de categorías libres; versión anterior marcada para rehacer |
-| F6 Evidencia y expertos | Hecha (mixto) | Corpus y expertos; citas `aceptado` como asesor sidecar tras corregir banda de abstención (LODO/LOFO); contenidos y macroestructura siguen `experimental` porque no superan baseline; features v2 con `utilidad_contexto`; notas/metadatos no entran a features |
+| F6 Evidencia y expertos | Hecha (mixto) | Corpus y expertos; citas `aceptado` como asesor sidecar (LODO/LOFO); macroestructura mejoró con `utilidad_secuencia` (LODO 0.7127 vs 0.5914; LOFO 0.6857 vs 0.6141) pero sigue `experimental` por peor documento -0.0693; contenidos sigue `experimental`; features v3; notas/metadatos no entran a features |
 | F7 Calibración | Evaluada sin cambios | `calibrar_senales`: LODO no mejora todas las clases ni peor caso; `pesos.json`/`bosque.json` siguen `calibrado:false`; bosque pospuesto (4 docs, sin split estable) |
 | F10 Resiliencia IA/layout/OCR/tablas | Hecha | Circuit breaker/cooldown y probe HTTP real; `layout.py` para dos columnas; `ocr.py` condicional; `tablas.py` detecta cronogramas/filas y las manda a descartado con motivo en el camino híbrido |
 | F11 Aprendizaje/lab/OOD | Hecha | `errores.jsonl` append-only + `--sugerir-revision`; `inducir --escribir` exige `--holdout` separado; `ood.py` + `tools/catalogo_ood.py` con LOO/holdout (umbral 0.15, conservador, no bloquea parseo) |

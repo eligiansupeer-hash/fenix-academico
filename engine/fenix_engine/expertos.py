@@ -24,6 +24,7 @@ from .evidencia import (
     cargar_ejemplos,
     cargar_lineas_proyecto,
     features_documento,
+    secuencias_estructura,
 )
 from .paths import escribir_json
 
@@ -107,8 +108,62 @@ def _utilidad_contexto(prior: dict | None, contexto: object) -> float:
     return sum(valores) / len(valores)
 
 
+def _prior_secuencias(registros: list[dict]) -> dict:
+    """Conteos acumulados por secuencia ``previa>actual`` (solo train).
+
+    Cada entrada es una regla enseñada del tipo
+    ``si previa>actual entonces utilidad=... (n=..., positivos=...)``;
+    el experto de macroestructura la usa como feature y conserva el conteo
+    en el modelo para poder explicar la consecuencia.
+    """
+    if not registros:
+        return {"global": 0.5, "secuencias": {}}
+    total = len(registros)
+    positivos = sum(1 for r in registros if r.get("polaridad") == "positiva")
+    base = positivos / total
+    cuentas: dict[str, list[int]] = {}
+    for registro in registros:
+        secuencia = str(registro.get("secuencia_estructura") or "").strip()
+        if not secuencia:
+            continue
+        par = cuentas.setdefault(secuencia, [0, 0])
+        par[0] += 1
+        if registro.get("polaridad") == "positiva":
+            par[1] += 1
+    alpha = 2.0
+    secuencias: dict[str, dict] = {}
+    for secuencia, (n, pos) in sorted(cuentas.items()):
+        utilidad = round((pos + alpha * base) / (n + alpha), 4)
+        if utilidad > base:
+            consecuencia = "sube_utilidad"
+        elif utilidad < base:
+            consecuencia = "baja_utilidad"
+        else:
+            consecuencia = "neutra"
+        secuencias[secuencia] = {
+            "n": n,
+            "positivos": pos,
+            "utilidad": utilidad,
+            "consecuencia": consecuencia,
+        }
+    return {"global": round(base, 4), "secuencias": secuencias}
+
+
+def _utilidad_secuencia(prior: dict | None, secuencia: object) -> float:
+    if not isinstance(prior, dict):
+        return 0.5
+    base = float(prior.get("global", 0.5))
+    info = (prior.get("secuencias") or {}).get(str(secuencia or "").strip())
+    if isinstance(info, dict):
+        return float(info.get("utilidad", base))
+    return base
+
+
 def _matriz(
-    registros: list[dict], prior: dict | None = None
+    registros: list[dict],
+    prior: dict | None = None,
+    sec_prior: dict | None = None,
+    experto: str | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     if not registros:
         return np.zeros((0, len(FEATURES))), np.zeros(0)
@@ -119,6 +174,13 @@ def _matriz(
             caracteristicas["utilidad_contexto"] = _utilidad_contexto(
                 prior, r.get("contexto_estructura")
             )
+        if "utilidad_secuencia" in FEATURES:
+            if experto == "macroestructura":
+                caracteristicas["utilidad_secuencia"] = _utilidad_secuencia(
+                    sec_prior, r.get("secuencia_estructura")
+                )
+            else:
+                caracteristicas["utilidad_secuencia"] = 0.5
         filas.append([float(caracteristicas.get(f, 0.0)) for f in FEATURES])
     x = np.array(filas, dtype=float)
     y = np.array([1.0 if r.get("polaridad") == "positiva" else 0.0 for r in registros])
@@ -190,7 +252,11 @@ def entrenar_experto(
     if not datos:
         return None
     prior = _prior_categorias(datos)
-    x, y = _matriz(datos, prior)
+    if experto == "macroestructura":
+        sec_prior = _prior_secuencias(datos)
+    else:
+        sec_prior = {"global": 0.5, "secuencias": {}}
+    x, y = _matriz(datos, prior, sec_prior, experto)
     if len(set(y.tolist())) < 2:
         return None
     media = x.mean(axis=0)
@@ -239,6 +305,7 @@ def entrenar_experto(
         "calibracion_interna": cal_info,
         "umbral_abstencion": umbrales,
         "categorias_utilidad": prior,
+        "secuencias_utilidad": sec_prior,
         "rangos_entrenamiento": rangos,
         "provenance": {
             "fecha": (provenance or {}).get("fecha", "2026-12-15"),
@@ -265,6 +332,7 @@ def predecir_vector(
     caracteristicas: dict[str, float] | list[float],
     *,
     contexto_estructura: str | None = None,
+    secuencia_estructura: str | None = None,
 ) -> dict:
     """Predice una línea con explicación y abstención. No lanza si falta feature."""
     if isinstance(caracteristicas, dict):
@@ -274,6 +342,13 @@ def predecir_vector(
             valores["utilidad_contexto"] = _utilidad_contexto(
                 prior, contexto_estructura
             )
+        if "utilidad_secuencia" in modelo["features"]:
+            if modelo.get("experto") == "macroestructura":
+                valores["utilidad_secuencia"] = _utilidad_secuencia(
+                    modelo.get("secuencias_utilidad"), secuencia_estructura
+                )
+            else:
+                valores["utilidad_secuencia"] = 0.5
         x = np.array([float(valores.get(f, 0.0)) for f in modelo["features"]])
     else:
         x = np.array([float(v) for v in caracteristicas], dtype=float)
@@ -419,6 +494,7 @@ def aplicar_modelos(
 ) -> dict:
     """Genera el sidecar de predicciones por línea (solo lectura de verdad)."""
     matrices = features_documento(lineas)
+    secuencias = secuencias_estructura(lineas)
     seleccion = range(len(lineas)) if max_lineas is None else range(min(max_lineas, len(lineas)))
     contextos_por_modelo = {
         experto: _inferir_contextos_modelo(modelo, lineas)
@@ -435,7 +511,12 @@ def aplicar_modelos(
                 continue
             contexto = (contextos_por_modelo.get(experto) or [""] * len(lineas))[pos]
             salida = predecir_vector(
-                modelo, caracteristicas, contexto_estructura=contexto or None
+                modelo,
+                caracteristicas,
+                contexto_estructura=contexto or None,
+                secuencia_estructura=(
+                    secuencias[pos] if pos < len(secuencias) else None
+                ),
             )
             if ejemplos:
                 salida["evidencia"].update(
