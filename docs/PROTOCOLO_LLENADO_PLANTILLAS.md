@@ -1,6 +1,6 @@
 # Protocolo de llenado de plantillas por IA
 
-Versión: 3 (2026-12-16). Aplica a cualquier agente/IA que genere una
+Versión: 4 (2026-12-16). Aplica a cualquier agente/IA que genere una
 plantilla humana de Fénix Académico en la UI o por el borrador compatible.
 La plantilla que produce una IA **no entra a producción** hasta que la humana
 la revisa, corrige y marca **«Validado por humano»** en la UI (queda firmada y
@@ -121,6 +121,21 @@ D. Contenido (tarjetas U/P/Sp/N): cargá cada unidad declarada en una tarjeta U
      encabezado breve; «BLOQUE DE TEXTO NARRATIVO» enseña al sistema que hay
      puntos redactados como texto narrativo. Solo usa SUBTÍTULO si el bloque es
      realmente un encabezado/subtítulo formal del documento.
+   - Caso especial CONTENIDOS sin rótulo UNIDAD: si una sección de contenidos
+     (por ejemplo `III. CONTENIDOS.`) no dice «Unidad» en ningún lado y tiene
+     debajo subtítulos (por ejemplo `LA LENGUA:` y `LOS TEXTOS:`) con viñetas,
+     modelá cada subtítulo como una unidad implícita U (hija de la sección,
+     `categoria_estructura` = SUBSECCIÓN) y cada viñeta como un punto P hijo de
+     esa U, conservando el texto literal de la viñeta (`• ...`). No dejes los
+     temas como nodos N sueltos ni inventes un rótulo «Unidad» ausente. Si la
+     humana prefiere la alternativa de una única unidad que reúna todos los
+     puntos sin división, se puede elegir esa variante, pero debe quedar
+     documentada en una nota de ambigüedad/estructura. Este caso alimenta al
+     sistema para aprender formatos sin la palabra «UNIDAD».
+   - Encabezados/pies repetidos (nombre de la institución, cátedra, docente,
+     ciclo lectivo, número de página) nunca se pegan dentro del cuerpo de las
+     tarjetas de contenido: se aíslan como anti (encabezado/pie) o se excluyen
+     del contenido, dejando constancia en nota si corresponde.
 E. Citas (tarjetas B): cargá todas las entradas bibliográficas completas (texto
    íntegro de cada obra, sin cortar autores, años, títulos ni editoriales) con
    su categoría (obligatoria/complementaria/general/específica/especial/etc.).
@@ -363,6 +378,10 @@ la firma se invalida y la plantilla pide revalidación (roja si era IA).
 11. **Secciones sin material útil**: se marcan anti con
     `anti_tipo = "no contiene material útil"` y nota; alimentan al experto para
     calibrar pesos, nunca como prohibición absoluta ni probabilidad 0.
+11.b. **CONTENIDOS sin rótulo UNIDAD**: si hay subtítulos con viñetas debajo,
+    cada subtítulo se modela como U implícita y sus viñetas como P; se conserva
+    literal la viñeta; si se elige una única unidad sin división, queda nota.
+    Encabezados/pies repetidos nunca entran en el cuerpo de las tarjetas.
 12. **Resultado de Aprendizaje**: se incluye solo si alimenta el contenido;
     si es relleno se excluye del contenido y se anota la decisión.
 13. **Plantillas legadas humanas**: se auditan completas; solo las creadas por
