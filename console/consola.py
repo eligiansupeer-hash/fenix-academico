@@ -36,7 +36,7 @@ from fenix_engine.paths import slug as fenix_slug  # noqa: E402
 from verificador import (  # noqa: E402
     carpeta_programas_por_defecto,
     elegir_programa_selector,
-    estado_plantilla_documento,
+    info_plantilla_documento,
 )
 
 TITULO = "Fénix · Consola de pre-ingesta"
@@ -298,7 +298,7 @@ class Consola(tk.Tk):
         ruta = elegir_programa_selector(
             self,
             carpeta,
-            estado_plantilla_documento,
+            info_plantilla_documento,
             titulo="Elegir programa de cátedra",
         )
         if ruta is None:

@@ -82,3 +82,7 @@ Comando de reproducción: `python tools/aceptacion.py --aceptacion --detalle`.
 - [x] F11 parcial memoria `errores.jsonl` + `--sugerir-revision`.
 - [x] F8 fusión reversible/trazas, F10 tablas/cronogramas, F11 holdout/OOD, F12 validación ciega/CI/CIERRE.
 - [x] Plantillas legacy: `tools/plantillas_legacy.py` y `docs/plan/PLANTILLAS_LEGACY.md`; 10 plantillas con 284 nodos/516 citas recuperables, 0 anti/notas valiosas por rehacer ahora.
+
+- [x] Plantillas por IA con revisión humana: origen `ia`, firma SHA-256 de validación humana, selector propio con colores (rojo IA pendiente, amarillo faltan datos/sin validar, verde validado, blanco sin plantilla), popup superior coloreado, botón «Validado por humano» (permite validar incompletas bajo responsabilidad humana), invalidación al editar y puerta de producción en el corpus; 10 legadas tomadas como están.
+- [x] Bug UI: restaurado el bloque desplegable «Observaciones para el sistema» en Plantilla (antes `_pl_observaciones` quedaba `None` y guardar borraba observaciones).
+- [x] Protocolo/system prompt de llenado de plantillas para IA en `docs/PROTOCOLO_LLENADO_PLANTILLAS.md` (reglas, auditoría propia de 11 checks, notas de razonamiento y operación aislada de UI).

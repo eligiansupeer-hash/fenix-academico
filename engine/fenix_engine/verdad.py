@@ -48,6 +48,7 @@ padre de cada pareja y avisa ``jerarquia_distinta``. Ver :data:`TIPOS_DIF` y
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -63,6 +64,10 @@ ESQUEMA_VERSION = 2
 # (doble categoría + notas globales); las anteriores se conservan legibles y
 # el selector las marca para rehacerlas/versionarlas.
 PLANTILLA_VERSION = 3
+# Versión del bloque aditivo ``validacion``: origen (legado/humano/ia),
+# validación humana explícita y firma SHA-256 del contenido canónico.
+VALIDACION_VERSION = 1
+ORIGENES_VALIDACION = ("legado", "humano", "ia")
 
 # Jerarquía estructural del documento para las tarjetas de estructura. El orden
 # de esta tupla es de mayor a menor jerarquía; las claves se guardan en
@@ -112,6 +117,153 @@ def version_plantilla(datos: object) -> int:
     if isinstance(valor, bool) or not isinstance(valor, (int, float)):
         return 2
     return max(2, int(valor))
+
+
+def validacion_vacia(origen: str = "humano") -> dict[str, Any]:
+    """Bloque ``validacion`` completo y sin firma para una plantilla nueva."""
+    origen_limpio = origen if origen in ORIGENES_VALIDACION else "humano"
+    return {
+        "origen": origen_limpio,
+        "validado_por_humano": False,
+        "fecha_validacion": None,
+        "firma": None,
+        "firma_version": VALIDACION_VERSION,
+        "validado_por": None,
+        "modelo_generador": "",
+        "fecha_generacion": "",
+        "requiere_revalidacion": False,
+    }
+
+
+def normalizar_validacion(
+    valor: object, *, origen_defecto: str = "legado"
+) -> dict[str, Any]:
+    """Lee un bloque ``validacion`` tolerando archivos viejos sin el campo.
+
+    Las plantillas anteriores a este bloque se interpretan como ``legado``:
+    no se reescribe el archivo solo por leerlo. ``origen_defecto`` permite a
+    la UI indicar ``humano`` o ``ia`` al crear una plantilla desde cero.
+    """
+    defecto = origen_defecto if origen_defecto in ORIGENES_VALIDACION else "legado"
+    salida = validacion_vacia(defecto)
+    if not isinstance(valor, dict):
+        return salida
+    origen = valor.get("origen")
+    if isinstance(origen, str) and origen.strip().lower() in ORIGENES_VALIDACION:
+        salida["origen"] = origen.strip().lower()
+    for campo in ("validado_por_humano", "requiere_revalidacion"):
+        if isinstance(valor.get(campo), bool):
+            salida[campo] = valor[campo]
+    for campo in ("fecha_validacion", "firma", "validado_por"):
+        dato = valor.get(campo)
+        if dato is None:
+            salida[campo] = None
+        elif isinstance(dato, str):
+            limpio = dato.strip()
+            salida[campo] = limpio or None
+        elif isinstance(dato, (int, float)) and not isinstance(dato, bool):
+            salida[campo] = str(dato)
+    for campo in ("modelo_generador", "fecha_generacion"):
+        dato = valor.get(campo)
+        if isinstance(dato, str):
+            salida[campo] = dato.strip()
+        elif dato is not None and not isinstance(dato, bool):
+            salida[campo] = str(dato).strip()
+    version = valor.get("firma_version")
+    if isinstance(version, int) and not isinstance(version, bool) and version >= 1:
+        salida["firma_version"] = version
+    return salida
+
+
+def firma_plantilla(datos: dict) -> str:
+    """SHA-256 del contenido canónico, sin ``validacion`` ni ``provenance``.
+
+    Así la firma cubre todo lo que la humana validó (metadatos, nodos, citas,
+    estructura, notas, tarjetas, observaciones) y no metadatos de trámite como
+    la fecha de provenance o la propia firma.
+    """
+    if not isinstance(datos, dict):
+        return ""
+    normalizado = _canonico(datos)
+    if not isinstance(normalizado, dict):
+        return ""
+    contenido = {
+        clave: valor
+        for clave, valor in normalizado.items()
+        if clave not in ("validacion", "provenance")
+    }
+    serializado = json.dumps(
+        contenido,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(serializado.encode("utf-8")).hexdigest()
+
+
+def validacion_esta_firmada(datos: dict) -> bool:
+    """True solo si hay validación humana explícita y la firma coincide."""
+    if not isinstance(datos, dict):
+        return False
+    val = normalizar_validacion(datos.get("validacion"))
+    if not val.get("validado_por_humano") or not val.get("firma"):
+        return False
+    if val.get("firma_version") != VALIDACION_VERSION:
+        return False
+    return val.get("firma") == firma_plantilla(datos)
+
+
+def marcar_validacion_humana(
+    verdad: dict,
+    *,
+    validado_por: str = "humano_ui",
+    fecha: str | None = None,
+    origen_defecto: str = "humano",
+) -> dict:
+    """Marca la plantilla como validada por humana y sella su firma.
+
+    Modifica y devuelve ``verdad``. No decide si la plantilla está completa:
+    la humana es responsable de aprobarla aunque falte algún dato. La UI es
+    la única que llama a esta función; la automatización nunca valida.
+    """
+    if not isinstance(verdad, dict):
+        raise TypeError("la plantilla debe ser un objeto JSON")
+    val = normalizar_validacion(
+        verdad.get("validacion"), origen_defecto=origen_defecto
+    )
+    val["validado_por_humano"] = True
+    val["fecha_validacion"] = (
+        fecha
+        or datetime.now(UTC).isoformat(timespec="seconds")
+    )
+    val["firma"] = firma_plantilla(verdad)
+    val["firma_version"] = VALIDACION_VERSION
+    val["validado_por"] = validado_por
+    val["requiere_revalidacion"] = False
+    verdad["validacion"] = val
+    return verdad
+
+
+def plantilla_apta_para_produccion(datos: dict) -> bool:
+    """Puerta única para corpus/entrenamiento/manifiestos nuevos.
+
+    - ``ia`` y ``humano`` solo pasan con validación humana firmada e íntegra.
+    - ``legado`` (las 10 plantillas previas, creadas por la humana) se toman
+      como están: pasan sin bloquear el corpus histórico. Si una legada se
+      validó y después se editó, queda pendiente de revalidación y no pasa.
+    """
+    if not isinstance(datos, dict):
+        return False
+    if validacion_esta_firmada(datos):
+        return True
+    val = normalizar_validacion(datos.get("validacion"))
+    if val["origen"] == "legado":
+        return (
+            not val.get("validado_por_humano")
+            and not val.get("requiere_revalidacion")
+        )
+    return False
 
 
 def normalizar_notas(notas: object) -> list[dict]:
@@ -324,6 +476,7 @@ def verdad_vacia(documento: str, proyecto: str = "") -> dict[str, Any]:
         "orden_corpus": [],
         "anti_ejemplos": [],
         "notas": [],
+        "validacion": validacion_vacia("humano"),
         "provenance": {
             "fecha": datetime.now(UTC).isoformat(timespec="seconds"),
             "autor": "SOVEREIGN",
@@ -726,6 +879,56 @@ def validar(v: dict) -> list[str]:
                 datetime.fromisoformat(fecha)
             except ValueError:
                 errores.append(f"provenance.fecha: {fecha!r} no es una fecha ISO válida")
+
+    validacion = datos.get("validacion")
+    if validacion is not None:
+        if not isinstance(validacion, dict):
+            errores.append("validacion: debe ser un objeto")
+        else:
+            origen = validacion.get("origen")
+            if origen is not None and (
+                not isinstance(origen, str)
+                or origen not in ORIGENES_VALIDACION
+            ):
+                errores.append(
+                    "validacion.origen: debe ser legado, humano o ia"
+                )
+            for campo in ("validado_por_humano", "requiere_revalidacion"):
+                if campo in validacion and not isinstance(
+                    validacion.get(campo), bool
+                ):
+                    errores.append(
+                        f"validacion.{campo}: debe ser booleano"
+                    )
+            if "firma_version" in validacion:
+                version = validacion.get("firma_version")
+                if (
+                    isinstance(version, bool)
+                    or not isinstance(version, int)
+                    or version < 1
+                ):
+                    errores.append(
+                        "validacion.firma_version: debe ser un entero >= 1"
+                    )
+            for campo in (
+                "fecha_validacion",
+                "firma",
+                "validado_por",
+                "modelo_generador",
+                "fecha_generacion",
+            ):
+                valor = validacion.get(campo)
+                if valor is not None and not isinstance(valor, str):
+                    errores.append(f"validacion.{campo}: debe ser texto o null")
+            for campo in ("fecha_validacion", "fecha_generacion"):
+                fecha = validacion.get(campo)
+                if isinstance(fecha, str) and fecha:
+                    try:
+                        datetime.fromisoformat(fecha.replace("Z", "+00:00"))
+                    except ValueError:
+                        errores.append(
+                            f"validacion.{campo}: {fecha!r} no es una fecha ISO válida"
+                        )
     return errores
 
 

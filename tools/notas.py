@@ -110,6 +110,7 @@ def convertir_nota(proyecto: str, documento: str, nota: dict, indice: int) -> di
         "proyecto": proyecto,
         "nota_id": nota_id,
         "referencia": nota.get("referencia") or {},
+        "tipo_nota": str(nota.get("tipo") or ""),
         "que_vi": nota.get("que_vi") or "",
         "motivo": nota.get("motivo") or "",
         "contenido_demandado": nota.get("contenido_demandado") or "",

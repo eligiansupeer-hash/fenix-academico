@@ -17,7 +17,7 @@ from pathlib import Path
 from .categorias import clave_categoria
 from .fuentes import fuente_de_extraido
 from .paths import escribir_json
-from .verdad import normalizar_nivel_estructural
+from .verdad import normalizar_nivel_estructural, plantilla_apta_para_produccion
 
 FEATURES_VERSION = 3
 FEATURES = (
@@ -814,6 +814,15 @@ def construir_corpus(
         if not verdad_ruta.is_file():
             continue
         verdad = json.loads(verdad_ruta.read_text(encoding="utf-8"))
+        if not plantilla_apta_para_produccion(verdad):
+            informes.append(
+                {
+                    "doc_id": doc_id,
+                    "split": info.get("split"),
+                    "error": "no_validada_por_humano",
+                }
+            )
+            continue
         lineas = cargar_lineas_proyecto(proyecto)
         if not lineas:
             informes.append(

@@ -521,3 +521,56 @@ def test_contexto_estructural_aprende_utilidad_y_ajusta_prediccion():
         modelo, base, contexto_estructura="contenidos"
     )["prediccion"]["probabilidad"]
     assert prob_fund < prob_cont
+
+
+def test_corpus_excluye_plantilla_ia_sin_validar_y_acepta_firmada(tmp_path):
+    from fenix_engine.verdad import (
+        marcar_validacion_humana,
+        validacion_vacia,
+    )
+
+    home = tmp_path / "home"
+    proyecto = _proyecto(tmp_path, "doc-ia", _verdad())
+    ruta_verdad = proyecto / "verdad" / "verdad.json"
+    datos = json.loads(ruta_verdad.read_text(encoding="utf-8"))
+    datos["plantilla_version"] = 3
+    datos["validacion"] = validacion_vacia("ia")
+    ruta_verdad.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+    manifiesto = home / "manifiesto.json"
+    manifiesto.parent.mkdir(parents=True, exist_ok=True)
+    manifiesto.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "train": ["doc-ia"],
+                "holdout": [],
+                "documentos": [
+                    {
+                        "proyecto": "doc-ia",
+                        "documento": "doc-ia.pdf",
+                        "familia": "fam|pdf",
+                        "formato": "pdf",
+                        "split": "train",
+                        "sha256_verdad": hashlib.sha256(
+                            ruta_verdad.read_bytes()
+                        ).hexdigest(),
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    rechazado = construir_corpus(home, manifiesto, tmp_path / "ev-ia")
+    assert rechazado["ejemplos"] == 0
+    assert rechazado["documentos"]["doc-ia"]["error"] == "no_validada_por_humano"
+    assert not (tmp_path / "ev-ia" / "ejemplos.jsonl").read_text(
+        encoding="utf-8"
+    ).strip()
+
+    firmada = marcar_validacion_humana(datos)
+    ruta_verdad.write_text(
+        json.dumps(firmada, ensure_ascii=False), encoding="utf-8"
+    )
+    aceptado = construir_corpus(home, manifiesto, tmp_path / "ev-firmada")
+    assert aceptado["ejemplos"] > 0
+    assert aceptado["documentos"]["doc-ia"]["error"] is None

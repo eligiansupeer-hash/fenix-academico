@@ -3017,6 +3017,45 @@ def test_selector_muestra_plantilla_vieja_como_datos_incompletos(tmp_path, monke
     assert filas[0]["etiqueta"] == "VERSIÓN ANTERIOR"
 
 
+def test_validar_por_humano_firma_ia_y_edicion_pide_revalidar(tmp_path, monkeypatch):
+    monkeypatch.setenv("FENIX_HOME", str(tmp_path / "fenix"))
+    from fenix_engine import verdad as modulo_verdad
+
+    modulo = _ModuloVerdadFalso()
+    monkeypatch.setattr(verificador, "cargar_modulo_verdad", lambda: modulo)
+    app = _app_plantilla(_tarjetas_ejemplo())
+    app._pl_validacion = modulo_verdad.validacion_vacia("ia")
+    app._pl_guardar()
+    verdad, _ruta = modulo.guardados[-1]
+    assert verdad["validacion"]["origen"] == "ia"
+    assert verdad["validacion"]["validado_por_humano"] is False
+    assert modulo_verdad.plantilla_apta_para_produccion(verdad) is False
+
+    monkeypatch.setattr(
+        verificador.messagebox, "askyesno", lambda *_a, **_k: True
+    )
+    app._pl_validar_humano()
+    verdad, _ruta = modulo.guardados[-1]
+    assert verdad["validacion"]["origen"] == "ia"
+    assert verdad["validacion"]["validado_por_humano"] is True
+    assert verdad["validacion"]["fecha_validacion"]
+    assert verdad["validacion"]["validado_por"] == "humano_ui"
+    assert modulo_verdad.validacion_esta_firmada(verdad) is True
+    assert modulo_verdad.plantilla_apta_para_produccion(verdad) is True
+    assert "validada" in app.var_plantilla_estado.get()
+
+    # Si se edita después de validar, la firma vieja no sirve.
+    app._pl_tarjetas[0]["texto"] = "Unidad I editada"
+    app._pl_guardar()
+    verdad, _ruta = modulo.guardados[-1]
+    assert verdad["validacion"]["validado_por_humano"] is False
+    assert verdad["validacion"]["firma"] is None
+    assert verdad["validacion"]["requiere_revalidacion"] is True
+    assert modulo_verdad.validacion_esta_firmada(verdad) is False
+    assert modulo_verdad.plantilla_apta_para_produccion(verdad) is False
+    assert "revalidación" in app.var_plantilla_estado.get()
+
+
 # ------------------------------ inserción incremental de tarjetas en Plantilla
 class _FrameFalso:
     def __init__(self) -> None:

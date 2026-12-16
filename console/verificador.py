@@ -61,8 +61,14 @@ from fenix_engine.verdad import (  # noqa: E402
     NIVELES_ESTRUCTURALES,
     PLANTILLA_VERSION,
     etiqueta_nivel_estructural,
+    firma_plantilla,
+    marcar_validacion_humana,
     normalizar_nivel_estructural,
     normalizar_notas,
+    normalizar_validacion,
+    validacion_esta_firmada,
+    validacion_vacia,
+    version_plantilla,
 )
 from fenix_engine.verdad import normalizar as normalizar_verdad  # noqa: E402
 
@@ -110,6 +116,228 @@ COLORES_ESTADO = {
     ESTADO_BORRADOR: ("#e1f0fc", "#0b4d78", "#7fb4dd"),
     ESTADO_COMPLETA: ("#e2f5e9", "#155c39", "#7cc49b"),
 }
+
+
+# Capa visible del selector: 4 colores con prioridad explícita.
+#   rojo    = plantilla creada por IA, todavía sin validación humana íntegra;
+#   amarillo= faltan datos / versión anterior / borrador / sin validar;
+#   verde   = validada por humano con firma SHA-256 del contenido vigente;
+#   blanco  = no hay plantilla todavía.
+VISIBLE_IA = "ia_pendiente"
+VISIBLE_FALTAN = "faltan_datos"
+VISIBLE_VALIDADA = "validado_humano"
+VISIBLE_SIN = "sin_plantilla"
+COLORES_VISIBLE = {
+    VISIBLE_SIN: ("#ffffff", "#4b5563", "#c7ccd4"),
+    VISIBLE_FALTAN: ("#fff3d1", "#6b4a00", "#e0b44c"),
+    VISIBLE_VALIDADA: ("#e2f5e9", "#155c39", "#7cc49b"),
+    VISIBLE_IA: ("#fde2e2", "#8a1c1c", "#d98282"),
+}
+SIMBOLOS_VISIBLE = {
+    VISIBLE_SIN: "○",
+    VISIBLE_FALTAN: "●",
+    VISIBLE_VALIDADA: "✓",
+    VISIBLE_IA: "!",
+}
+
+
+def origen_plantilla_entorno() -> str:
+    """Origen inicial de una plantilla creada desde cero en esta UI.
+
+    Las automatizaciones lanzan la UI con ``FENIX_ORIGEN_PLANTILLA=ia`` (o
+    ``FENIX_PLANTILLA_ORIGEN=ia`` / ``FENIX_ORIGEN_IA=1``): toda plantilla
+    nueva queda marcada como creada por IA y roja hasta que la humana la
+    valide. Sin esa variable, una persona creando a mano es ``humano``.
+    """
+    valor = (
+        os.environ.get("FENIX_ORIGEN_PLANTILLA")
+        or os.environ.get("FENIX_PLANTILLA_ORIGEN")
+        or os.environ.get("FENIX_ORIGEN_IA")
+        or ""
+    ).strip().lower()
+    if valor in ("ia", "ai", "1", "true", "si", "sí", "yes"):
+        return "ia"
+    return "humano"
+
+
+def _clasificar_visible(
+    *,
+    origen: str,
+    validado_por_humano: bool,
+    firma_ok: bool,
+    requiere_revalidacion: bool,
+    estado_tecnico: str,
+    tiene_plantilla: bool,
+    es_borrador: bool = False,
+) -> dict:
+    """Decide color, etiqueta y prioridad de una plantilla para el selector."""
+    origen = origen if origen in ("legado", "humano", "ia") else "legado"
+    if not tiene_plantilla:
+        clave = VISIBLE_SIN
+        etiqueta = "SIN PLANTILLA"
+    elif firma_ok:
+        clave = VISIBLE_VALIDADA
+        etiqueta = "VALIDADO POR HUMANO"
+    elif origen == "ia":
+        clave = VISIBLE_IA
+        if requiere_revalidacion or (validado_por_humano and not firma_ok):
+            etiqueta = "IA · CAMBIÓ TRAS VALIDAR · REVISAR"
+        else:
+            etiqueta = "IA · PENDIENTE DE REVISIÓN"
+    else:
+        clave = VISIBLE_FALTAN
+        if requiere_revalidacion or (validado_por_humano and not firma_ok):
+            etiqueta = "CAMBIÓ TRAS VALIDAR · REVALIDAR"
+        elif origen == "legado":
+            if estado_tecnico == ESTADO_ANTERIOR:
+                etiqueta = "FALTAN DATOS · VERSIÓN ANTERIOR"
+            elif estado_tecnico == ESTADO_INCOMPLETA:
+                etiqueta = "LEGADO · FALTAN DATOS"
+            elif es_borrador or estado_tecnico == ESTADO_BORRADOR:
+                etiqueta = "LEGADO · BORRADOR SIN VALIDAR"
+            else:
+                etiqueta = "LEGADO · SIN VALIDAR"
+        elif es_borrador or estado_tecnico == ESTADO_BORRADOR:
+            etiqueta = "BORRADOR · SIN VALIDAR"
+        elif estado_tecnico == ESTADO_ANTERIOR:
+            etiqueta = "FALTAN DATOS · VERSIÓN ANTERIOR"
+        elif estado_tecnico == ESTADO_INCOMPLETA:
+            etiqueta = "FALTAN DATOS · SIN VALIDAR"
+        else:
+            etiqueta = "PENDIENTE DE VALIDAR"
+    bg, fg, borde = COLORES_VISIBLE[clave]
+    return {
+        "clave": clave,
+        "estado": clave,
+        "etiqueta": etiqueta,
+        "color": (bg, fg, borde),
+        "bg": bg,
+        "fg": fg,
+        "borde": borde,
+        "simbolo": SIMBOLOS_VISIBLE[clave],
+        "pendiente": clave != VISIBLE_VALIDADA,
+        "origen": origen,
+        "validado": bool(firma_ok),
+        "firma_ok": bool(firma_ok),
+        "validado_por_humano": bool(validado_por_humano),
+        "requiere_revalidacion": bool(requiere_revalidacion),
+        "estado_tecnico": estado_tecnico,
+    }
+
+
+def info_plantilla_en_verdad(carpeta_verdad: Path) -> dict:
+    """Estado visible (color/etiqueta/motivo) de la plantilla de un proyecto."""
+    carpeta = Path(carpeta_verdad)
+    verdad = carpeta / "verdad.json"
+    borrador = carpeta / "borrador.json"
+    fuente = fuente_plantilla(verdad, borrador)
+    if fuente is None:
+        return _clasificar_visible(
+            origen="legado",
+            validado_por_humano=False,
+            firma_ok=False,
+            requiere_revalidacion=False,
+            estado_tecnico=ESTADO_SIN_PLANTILLA,
+            tiene_plantilla=False,
+        )
+    try:
+        datos = json.loads(fuente.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        datos = None
+    if not isinstance(datos, dict):
+        return _clasificar_visible(
+            origen="humano",
+            validado_por_humano=False,
+            firma_ok=False,
+            requiere_revalidacion=False,
+            estado_tecnico=ESTADO_BORRADOR,
+            tiene_plantilla=True,
+            es_borrador=True,
+        )
+    es_borrador = fuente == borrador
+    tiene_contenido = bool(
+        datos.get("nodos")
+        or datos.get("citas_generales")
+        or datos.get("tarjetas_ui")
+    )
+    if es_borrador or not tiene_contenido:
+        estado_tecnico = ESTADO_BORRADOR
+    elif version_plantilla(datos) < PLANTILLA_VERSION:
+        estado_tecnico = ESTADO_ANTERIOR
+    else:
+        orden = datos.get("orden_corpus")
+        anti = datos.get("anti_ejemplos")
+        if (
+            not isinstance(orden, list)
+            or not orden
+            or "anti_ejemplos" not in datos
+            or not isinstance(anti, list)
+        ):
+            estado_tecnico = ESTADO_INCOMPLETA
+        else:
+            estado_tecnico = ESTADO_COMPLETA
+    val = normalizar_validacion(datos.get("validacion"))
+    origen = val["origen"]
+    if not isinstance(datos.get("validacion"), dict) and es_borrador:
+        # Borrador viejo sin bloque: es trabajo humano sin guardar.
+        origen = "humano"
+    return _clasificar_visible(
+        origen=origen,
+        validado_por_humano=val["validado_por_humano"],
+        firma_ok=validacion_esta_firmada(datos),
+        requiere_revalidacion=val["requiere_revalidacion"],
+        estado_tecnico=estado_tecnico,
+        tiene_plantilla=True,
+        es_borrador=es_borrador,
+    )
+
+
+def info_plantilla_proyecto(proyecto: str | None) -> dict:
+    """Estado visible para el proyecto con id/slug ``proyecto``."""
+    if not proyecto:
+        return _clasificar_visible(
+            origen="legado",
+            validado_por_humano=False,
+            firma_ok=False,
+            requiere_revalidacion=False,
+            estado_tecnico=ESTADO_SIN_PLANTILLA,
+            tiene_plantilla=False,
+        )
+    return info_plantilla_en_verdad(
+        fenix_home() / fenix_slug(proyecto) / "verdad"
+    )
+
+
+def info_plantilla_documento(documento: Path) -> dict:
+    """Estado visible de la plantilla que corresponde al archivo ``documento``."""
+    return info_plantilla_proyecto(documento.stem)
+
+
+def programas_visibles_selector(
+    documentos: list[Path],
+    info_de,
+    *,
+    solo_pendientes: bool = False,
+) -> list[dict]:
+    """Filas del selector con color visible; el filtro oculta solo verdes."""
+    filas: list[dict] = []
+    for documento in documentos:
+        try:
+            info = info_de(documento)
+        except Exception:  # noqa: BLE001 - el selector nunca rompe por un estado
+            info = None
+        if not isinstance(info, dict):
+            info = info_plantilla_documento(documento)
+        pendiente = bool(info.get("pendiente", info.get("clave") != VISIBLE_VALIDADA))
+        fila = {
+            "documento": documento,
+            "info": info,
+            **info,
+            "pendiente": pendiente,
+            "visible": pendiente or not solo_pendientes,
+        }
+        filas.append(fila)
+    return filas
 
 
 def carpeta_programas_por_defecto() -> Path:
@@ -231,13 +459,13 @@ def elegir_programa_selector(
     estado_de,
     *,
     titulo: str = "Elegir programa de cátedra",
-    solo_pendientes: bool = True,
+    solo_pendientes: bool = False,
 ) -> Path | None:
     """Abre el selector con colores y filtro; devuelve el archivo elegido.
 
-    El diálogo se puede cerrar con Cancelar o Escape. El filtro por defecto
-    muestra solo programas sin plantilla completa; destildándolo aparecen
-    todos, con color distinto para pendientes, borradores y completos.
+    Por defecto muestra todos los programas con su color visible: rojo (IA
+    pendiente), amarillo (faltan datos/sin validar), verde (validado por
+    humano) y blanco (sin plantilla). El filtro opcional oculta solo verdes.
     """
     dialogo = _SelectorProgramas(
         parent,
@@ -293,10 +521,7 @@ class _SelectorProgramas(tk.Toplevel):
         controles.pack(fill="x", pady=(0, 6))
         ttk.Checkbutton(
             controles,
-            text=(
-                "Solo programas sin plantilla completa "
-                "(sin plantilla, versión anterior, borrador o incompletos)"
-            ),
+            text="Ocultar los ya validados por humano (verdes)",
             variable=self.var_solo,
             command=self._poblar,
         ).pack(side="left")
@@ -321,7 +546,7 @@ class _SelectorProgramas(tk.Toplevel):
         self.arbol.heading("archivo", text="Programa")
         self.arbol.column("estado", width=150, stretch=False, anchor="w")
         self.arbol.column("archivo", width=540, stretch=True, anchor="w")
-        for estado, (bg, fg, _borde) in COLORES_ESTADO.items():
+        for estado, (bg, fg, _borde) in COLORES_VISIBLE.items():
             self.arbol.tag_configure(estado, background=bg, foreground=fg)
         self.arbol.pack(fill="both", expand=True)
         self.arbol.bind("<Double-1>", lambda _e: self._elegir())
@@ -350,11 +575,15 @@ class _SelectorProgramas(tk.Toplevel):
         except tk.TclError:
             pass
 
-    def _estado(self, documento: Path) -> str:
+    def _info(self, documento: Path) -> dict:
         try:
-            return self.estado_de(documento)
+            valor = self.estado_de(documento)
         except Exception:  # noqa: BLE001 - el selector nunca rompe por un estado
-            return ESTADO_SIN_PLANTILLA
+            valor = None
+        if isinstance(valor, dict):
+            return valor
+        # Compatibilidad con callbacks viejos que devolvían estado técnico.
+        return info_plantilla_documento(documento)
 
     def _poblar(self) -> None:
         if not self.carpeta.is_dir():
@@ -363,9 +592,9 @@ class _SelectorProgramas(tk.Toplevel):
             self.var_resumen.set("La carpeta no existe.")
             return
         documentos = listar_documentos(self.carpeta)
-        self._filas = programas_para_selector(
+        self._filas = programas_visibles_selector(
             documentos,
-            self._estado,
+            self._info,
             solo_pendientes=bool(self.var_solo.get()),
         )
         self.arbol.delete(*self.arbol.get_children())
@@ -379,26 +608,22 @@ class _SelectorProgramas(tk.Toplevel):
                 "end",
                 iid=str(visibles),
                 values=(fila["etiqueta"], documento.name),
-                tags=(fila["estado"],),
+                tags=(fila["clave"],),
             )
             visibles += 1
         total = len(self._filas)
-        pendientes = sum(1 for fila in self._filas if fila["pendiente"])
-        incompletas = sum(
-            1
-            for fila in self._filas
-            if fila["estado"] == ESTADO_INCOMPLETA
+        rojos = sum(1 for fila in self._filas if fila["clave"] == VISIBLE_IA)
+        amarillos = sum(
+            1 for fila in self._filas if fila["clave"] == VISIBLE_FALTAN
         )
-        anteriores = sum(
-            1
-            for fila in self._filas
-            if fila["estado"] == ESTADO_ANTERIOR
+        verdes = sum(
+            1 for fila in self._filas if fila["clave"] == VISIBLE_VALIDADA
         )
-        completas = total - pendientes
+        blancos = total - rojos - amarillos - verdes
         self.var_resumen.set(
-            f"{visibles} visibles de {total} · {pendientes} sin plantilla completa"
-            f" ({incompletas} incompletas · {anteriores} versión anterior)"
-            f" · {completas} con plantilla"
+            f"{visibles} visibles de {total} · {rojos} IA por revisar · "
+            f"{amarillos} faltan datos/sin validar · {verdes} validados · "
+            f"{blancos} sin plantilla"
         )
         if visibles:
             primero = "0"
@@ -450,6 +675,121 @@ class _SelectorProgramas(tk.Toplevel):
 
     def _cancelar(self) -> None:
         self.resultado = None
+        self.destroy()
+
+
+class _PopupProgramas(tk.Toplevel):
+    """Desplegable propio del selector superior, con una fila coloreada por programa."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        ancla: tk.Misc,
+        filas: list[dict],
+        actual: Path | None,
+        al_elegir,
+    ) -> None:
+        super().__init__(parent)
+        self.overrideredirect(True)
+        self.configure(bg=BORDER)
+        self.transient(parent)
+        self._filas = list(filas)
+        self._al_elegir = al_elegir
+        self._cerrando = False
+        borde = tk.Frame(self, bg=BORDER, padx=1, pady=1)
+        borde.pack(fill="both", expand=True)
+        interior = tk.Frame(borde, bg=BG)
+        interior.pack(fill="both", expand=True)
+        tk.Label(
+            interior,
+            text=(
+                "Programas de la carpeta · rojo IA · amarillo faltan datos/sin validar"
+                " · verde validado · blanco sin plantilla"
+            ),
+            bg=BG,
+            fg=MUTED,
+            anchor="w",
+            font=("DejaVu Sans", 8),
+        ).pack(fill="x", padx=6, pady=(5, 3))
+        self.arbol = ttk.Treeview(
+            interior,
+            columns=("estado", "archivo"),
+            show="headings",
+            selectmode="browse",
+            height=max(1, min(len(self._filas), 12)),
+        )
+        self.arbol.heading("estado", text="Estado")
+        self.arbol.heading("archivo", text="Programa")
+        self.arbol.column("estado", width=170, stretch=False, anchor="w")
+        self.arbol.column("archivo", width=400, stretch=True, anchor="w")
+        for indice, fila in enumerate(self._filas):
+            etiqueta = f"f{indice}"
+            self.arbol.tag_configure(
+                etiqueta, background=fila.get("bg", "#ffffff"),
+                foreground=fila.get("fg", FG),
+            )
+            self.arbol.insert(
+                "",
+                "end",
+                iid=str(indice),
+                values=(fila.get("etiqueta", ""), fila["documento"].name),
+                tags=(etiqueta,),
+            )
+            if actual is not None and fila["documento"] == actual:
+                self.arbol.selection_set(str(indice))
+                self.arbol.focus(str(indice))
+                self.arbol.see(str(indice))
+        if not self.arbol.selection() and self._filas:
+            self.arbol.selection_set("0")
+            self.arbol.focus("0")
+        self.arbol.pack(fill="both", expand=True, padx=4)
+        self.arbol.bind("<Double-1>", lambda _e: self._elegir())
+        self.arbol.bind("<Return>", lambda _e: self._elegir())
+        pie = tk.Frame(interior, bg=BG)
+        pie.pack(fill="x", padx=6, pady=5)
+        ttk.Button(pie, text="Abrir programa", command=self._elegir).pack(
+            side="right"
+        )
+        ttk.Button(pie, text="Cerrar", command=self._cerrar).pack(
+            side="right", padx=(0, 6)
+        )
+        self.bind("<Escape>", lambda _e: self._cerrar())
+        try:
+            self.update_idletasks()
+            ancho = max(580, ancla.winfo_width())
+            alto = 78 + max(1, min(len(self._filas), 12)) * 24
+            x = ancla.winfo_rootx()
+            y = ancla.winfo_rooty() + ancla.winfo_height() + 2
+            self.geometry(f"{ancho}x{alto}+{x}+{y}")
+            self.lift()
+            self.grab_set()
+            self.arbol.focus_set()
+        except tk.TclError:
+            pass
+
+    def _elegir(self) -> None:
+        seleccion = self.arbol.selection()
+        if not seleccion:
+            return
+        try:
+            indice = int(seleccion[0])
+        except (TypeError, ValueError):
+            return
+        if not (0 <= indice < len(self._filas)):
+            return
+        documento = self._filas[indice]["documento"]
+        self._cerrar()
+        if callable(self._al_elegir):
+            self._al_elegir(documento)
+
+    def _cerrar(self) -> None:
+        if self._cerrando:
+            return
+        self._cerrando = True
+        try:
+            self.grab_release()
+        except tk.TclError:
+            pass
         self.destroy()
 
 
@@ -4961,6 +5301,11 @@ class Verificador(tk.Tk):
             value=titulo_observaciones(False)
         )
         self.var_plantilla_estado = tk.StringVar(value="")
+        self.var_pl_estado_visible = tk.StringVar(value="")
+        self.var_pl_validar_texto = tk.StringVar(value="Validado por humano")
+        self._pl_validacion: dict = validacion_vacia(origen_plantilla_entorno())
+        self._pl_estado_visible_label: tk.Label | None = None
+        self._pl_boton_validar: ttk.Button | None = None
         self._pl_listo = False
         self._pl_aviso: tk.Label | None = None
         self._pl_marco_metadatos: tk.Frame | None = None
@@ -5116,15 +5461,26 @@ class Verificador(tk.Tk):
         ttk.Label(modos, text="programa", style="Muted.TLabel").pack(
             side="right", padx=(8, 4)
         )
-        self._programas_selector: list[tuple[str, Path]] = []
-        self._selector_programa = ttk.Combobox(
+        self._programas_selector: list[tuple[str, Path, dict]] = []
+        self._popup_programas: _PopupProgramas | None = None
+        self._selector_programa = tk.Button(
             modos,
             textvariable=self.var_programa,
-            state="readonly",
-            width=46,
+            width=26,
+            anchor="w",
+            relief="solid",
+            bd=1,
+            padx=6,
+            pady=2,
+            cursor="hand2",
+            font=("DejaVu Sans", 8),
+            bg="#ffffff",
+            fg=FG,
+            activebackground=BG_HUE,
+            activeforeground=FG,
+            command=self._abrir_selector_programa_popup,
         )
         self._selector_programa.pack(side="right")
-        self._selector_programa.bind("<<ComboboxSelected>>", self._elegir_programa)
         ttk.Label(modos, textvariable=self.var_modo, style="Muted.TLabel").pack(
             side="right", padx=(0, 8)
         )
@@ -5884,6 +6240,29 @@ class Verificador(tk.Tk):
             font=("DejaVu Sans", 7),
         ).pack(side="left")
 
+        # Estado visible + validación humana firmada (verde solo tras el botón).
+        self._pl_barra_estado = tk.Frame(columna, bg=BG)
+        self._pl_barra_estado.pack(side="top", fill="x", pady=(2, 2))
+        self._pl_estado_visible_label = tk.Label(
+            self._pl_barra_estado,
+            textvariable=self.var_pl_estado_visible,
+            bg="#ffffff",
+            fg=MUTED,
+            anchor="w",
+            padx=5,
+            pady=3,
+            font=("DejaVu Sans", 7, "bold"),
+        )
+        self._pl_estado_visible_label.pack(
+            side="left", fill="x", expand=True
+        )
+        self._pl_boton_validar = ttk.Button(
+            self._pl_barra_estado,
+            textvariable=self.var_pl_validar_texto,
+            command=self._pl_validar_humano,
+        )
+        self._pl_boton_validar.pack(side="right", padx=(4, 0))
+
         # Metadatos colapsables: una línea; cerrado no come alto de las tarjetas.
         self._pl_cabecera_meta = tk.Frame(columna, bg=BG)
         self._pl_cabecera_meta.pack(fill="x")
@@ -5906,10 +6285,9 @@ class Verificador(tk.Tk):
 
         # Notas globales del documento: una sola sección para todo lo que la
         # humana observa (no se mezcla con contenido, estructura ni expertos).
-        self._pl_observaciones = None
-        self._pl_marco_observaciones = None
-        self._pl_cabecera_observaciones = None
         self._pl_construir_notas(columna)
+        # Observaciones para el sistema/humana: bloque colapsable propio.
+        self._pl_construir_observaciones(columna)
 
         # Revisor previo: submodo de la misma columna. No cambia el tamaño de
         # la consola ni del visor: reemplaza la lista de tarjetas por grupos.
@@ -6056,14 +6434,82 @@ class Verificador(tk.Tk):
             )
             self._pl_metadatos[clave] = campo
 
+    def _pl_construir_observaciones(self, columna: tk.Frame) -> None:
+        """Bloque colapsable «Observaciones para el sistema» (va al JSON)."""
+        self._pl_cabecera_observaciones = tk.Frame(columna, bg=BG)
+        self._pl_cabecera_observaciones.pack(fill="x")
+        self._boton_observaciones = tk.Button(
+            self._pl_cabecera_observaciones,
+            textvariable=self.var_pl_observaciones_titulo,
+            relief="flat",
+            bd=0,
+            bg=BG,
+            fg=FG,
+            activebackground=BG_HUE,
+            anchor="w",
+            cursor="hand2",
+            font=("DejaVu Sans", 9, "bold"),
+            command=self._pl_alternar_observaciones,
+        )
+        self._boton_observaciones.pack(fill="x")
+        self._pl_marco_observaciones = tk.Frame(columna, bg=BG)
+        self._pl_observaciones = tk.Text(
+            self._pl_marco_observaciones,
+            height=3,
+            wrap="word",
+            font=("DejaVu Sans", 9),
+            bg="#ffffff",
+            fg=FG,
+            relief="solid",
+            bd=1,
+            padx=5,
+            pady=2,
+            undo=True,
+            highlightthickness=0,
+        )
+        self._pl_observaciones.pack(fill="x", padx=(0, 4), pady=(2, 4))
+        for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self._pl_observaciones.bind(
+                secuencia,
+                lambda e, w=self._pl_observaciones: self._rueda_texto(e, w),
+            )
+
+    def _pl_siguiente_seccion(self, nombre: str) -> tk.Misc | None:
+        """Widget desplegable que va después de una cabecera al abrirla."""
+        orden = (
+            "_pl_cabecera_notas",
+            "_pl_cabecera_observaciones",
+            "_pl_barra_revisor",
+            "_pl_cabecera_tarjetas",
+        )
+        try:
+            indice = orden.index(nombre)
+        except ValueError:
+            return None
+        for clave in orden[indice + 1 :]:
+            widget = self.__dict__.get(clave)
+            if widget is not None:
+                return widget
+        return None
+
+    def _pl_empaquetar_desplegable(
+        self, marco: tk.Frame, siguiente: tk.Misc | None
+    ) -> None:
+        if siguiente is not None:
+            marco.pack(
+                side="top", fill="x", pady=(2, 4), before=siguiente
+            )
+        else:
+            marco.pack(side="top", fill="x", pady=(2, 4))
+
     def _pl_alternar_metadatos(self) -> None:
         marco = self._pl_marco_metadatos
         if marco is None:
             return
         self._pl_metadatos_abierto = not self._pl_metadatos_abierto
         if self._pl_metadatos_abierto:
-            marco.pack(
-                side="top", fill="x", pady=(2, 4), before=self._pl_cabecera_tarjetas
+            self._pl_empaquetar_desplegable(
+                marco, self._pl_siguiente_seccion("_pl_cabecera_meta")
             )
         else:
             marco.pack_forget()
@@ -6081,8 +6527,9 @@ class Verificador(tk.Tk):
             return
         self._pl_observaciones_abierto = not self._pl_observaciones_abierto
         if self._pl_observaciones_abierto:
-            marco.pack(
-                side="top", fill="x", pady=(2, 4), before=self._pl_cabecera_tarjetas
+            self._pl_empaquetar_desplegable(
+                marco,
+                self._pl_siguiente_seccion("_pl_cabecera_observaciones"),
             )
         else:
             marco.pack_forget()
@@ -6174,12 +6621,10 @@ class Verificador(tk.Tk):
             "_pl_notas_abierto", False
         )
         if self._pl_notas_abierto:
-            antes = self.__dict__.get("_pl_barra_revisor")
             try:
-                if antes is not None:
-                    marco.pack(side="top", fill="x", pady=(2, 4), before=antes)
-                else:
-                    marco.pack(side="top", fill="x", pady=(2, 4))
+                self._pl_empaquetar_desplegable(
+                    marco, self._pl_siguiente_seccion("_pl_cabecera_notas")
+                )
             except tk.TclError:
                 pass
         else:
@@ -8470,6 +8915,7 @@ class Verificador(tk.Tk):
         self._pl_ident = 0
         self._pl_activa = None
         self._pl_listo = False
+        self._pl_validacion = validacion_vacia(origen_plantilla_entorno())
         for widget in self._pl_metadatos.values():
             try:
                 widget.delete("1.0", "end")
@@ -8519,6 +8965,7 @@ class Verificador(tk.Tk):
         self._pl_avisar("")
         if self._pl_canvas is not None:
             self._pl_redibujar()
+        self._pl_actualizar_estado_visible()
 
     def _pl_avisar(self, texto: str, error: bool = False) -> None:
         """Mensaje de la plantilla; en rojo cuando impide guardar o abrir."""
@@ -9690,6 +10137,8 @@ class Verificador(tk.Tk):
                 )
             )
         )
+        if self.__dict__.get("var_pl_estado_visible") is not None:
+            self._pl_actualizar_estado_visible()
 
     def _pl_metadatos_texto(self) -> dict:
         return {
@@ -9723,13 +10172,40 @@ class Verificador(tk.Tk):
         )
         # Las marcas del revisor viajan con la plantilla; el resto del JSON las
         # ignora (son claves de trabajo humano, no de estructura).
-        return aplicar_revision(
+        verdad = aplicar_revision(
             verdad, self.__dict__.get("_pl_revision", set())
         )
+        # Validación humana: si el contenido cambió después de firmar, la
+        # firma deja de valer y la plantilla pide revalidación (rojo si es IA).
+        origen_defecto = origen_plantilla_entorno()
+        val = normalizar_validacion(
+            self.__dict__.get("_pl_validacion"),
+            origen_defecto=origen_defecto,
+        )
+        if val.get("validado_por_humano"):
+            if val.get("firma") != firma_plantilla(verdad):
+                val.update(
+                    {
+                        "validado_por_humano": False,
+                        "fecha_validacion": None,
+                        "firma": None,
+                        "validado_por": None,
+                        "requiere_revalidacion": True,
+                    }
+                )
+            else:
+                val["requiere_revalidacion"] = False
+        verdad["validacion"] = val
+        return verdad
 
-    def _pl_guardar(self) -> None:
+    def _pl_guardar(self, validar_humano: bool = False) -> None:
         self._pl_sincronizar()
         self._pl_registrar_categorias()
+        if validar_humano and not self._pl_tarjetas:
+            self._pl_avisar(
+                "La plantilla está vacía: no hay nada que validar.", error=True
+            )
+            return
         errores = validar_tarjetas(self._pl_tarjetas)
         modulo = cargar_modulo_verdad()
         if modulo is None:
@@ -9740,6 +10216,15 @@ class Verificador(tk.Tk):
             )
             return
         verdad = self._pl_verdad()
+        if verdad is None:
+            self._pl_avisar("No se pudo armar la plantilla.", error=True)
+            return
+        if validar_humano:
+            marcar_validacion_humana(
+                verdad,
+                validado_por="humano_ui",
+                origen_defecto=origen_plantilla_entorno(),
+            )
         try:
             errores_modulo = [str(e) for e in (modulo.validar(verdad) or [])]
         except Exception as exc:  # noqa: BLE001
@@ -9775,11 +10260,108 @@ class Verificador(tk.Tk):
             self._pl_borrador().unlink()
         except OSError:
             pass
-        self._pl_avisar(f"Plantilla guardada: {guardado or destino}")
-        self._estado("plantilla guardada")
+        self._pl_validacion = normalizar_validacion(
+            verdad.get("validacion"),
+            origen_defecto=origen_plantilla_entorno(),
+        )
+        self._pl_actualizar_estado_visible(verdad)
+        val = verdad.get("validacion") or {}
+        if validar_humano:
+            self._pl_avisar(
+                f"Plantilla validada por humano y firmada: {guardado or destino}"
+            )
+            self._estado("plantilla validada por humano")
+        elif val.get("requiere_revalidacion"):
+            self._pl_avisar(
+                f"Plantilla guardada: {guardado or destino} · "
+                "cambió tras validar: requiere revalidación"
+            )
+            self._estado("plantilla guardada · requiere revalidación")
+        else:
+            self._pl_avisar(f"Plantilla guardada: {guardado or destino}")
+            self._estado("plantilla guardada")
         # La plantilla recién completada cambia de estado en los selectores:
-        # deja de figurar entre los pendientes al abrirlos de nuevo.
+        # el selector la vuelve a pintar con su color visible.
         self._refrescar_programas()
+
+    def _pl_validar_humano(self) -> None:
+        """Marca la plantilla como validada por humana y guarda su firma."""
+        if not self._pl_tarjetas:
+            self._pl_avisar(
+                "La plantilla está vacía: no hay nada que validar.", error=True
+            )
+            return
+        pregunta = (
+            "¿Marcar esta plantilla como validada por humano?\n\n"
+            "Se guardará la firma del contenido actual y el programa pasará a "
+            "verde. Si después editás y guardás, volverá a pedir revalidación."
+        )
+        if not messagebox.askyesno(
+            "Validado por humano", pregunta, parent=self
+        ):
+            return
+        self._pl_guardar(validar_humano=True)
+
+    def _pl_actualizar_estado_visible(self, verdad: dict | None = None) -> dict:
+        """Pinta el cartel de estado y el botón de validación de Plantilla."""
+        if verdad is None:
+            try:
+                verdad = self._pl_verdad()
+            except Exception:  # noqa: BLE001 - el cartel nunca rompe la UI
+                verdad = None
+        origen_defecto = origen_plantilla_entorno()
+        datos_val = (
+            verdad.get("validacion")
+            if isinstance(verdad, dict)
+            else self.__dict__.get("_pl_validacion")
+        )
+        val = normalizar_validacion(datos_val, origen_defecto=origen_defecto)
+        if isinstance(verdad, dict):
+            self._pl_validacion = val
+        firma_ok = bool(
+            isinstance(verdad, dict) and validacion_esta_firmada(verdad)
+        )
+        tiene = bool(self._pl_tarjetas) or bool(
+            isinstance(verdad, dict)
+            and (verdad.get("nodos") or verdad.get("citas_generales"))
+        )
+        estado_tecnico = ESTADO_COMPLETA if tiene else ESTADO_BORRADOR
+        info = _clasificar_visible(
+            origen=val["origen"],
+            validado_por_humano=val["validado_por_humano"],
+            firma_ok=firma_ok,
+            requiere_revalidacion=val["requiere_revalidacion"],
+            estado_tecnico=estado_tecnico,
+            tiene_plantilla=tiene,
+            es_borrador=not tiene,
+        )
+        variable = self.__dict__.get("var_pl_estado_visible")
+        if variable is not None:
+            variable.set(info["etiqueta"])
+        etiqueta = self.__dict__.get("_pl_estado_visible_label")
+        if etiqueta is not None:
+            try:
+                etiqueta.configure(
+                    bg=info["bg"], fg=info["fg"],
+                    highlightbackground=info["borde"],
+                )
+            except tk.TclError:
+                pass
+        variable_boton = self.__dict__.get("var_pl_validar_texto")
+        if variable_boton is not None:
+            if firma_ok:
+                variable_boton.set("✓ Validado por humano")
+            elif val.get("requiere_revalidacion"):
+                variable_boton.set("Revalidar (cambió)")
+            else:
+                variable_boton.set("Validado por humano")
+        boton = self.__dict__.get("_pl_boton_validar")
+        if boton is not None:
+            try:
+                boton.configure(state="disabled" if firma_ok else "normal")
+            except tk.TclError:
+                pass
+        return info
 
     def _pl_borrador(self) -> Path:
         return ruta_verdad(self.proyecto).with_name("borrador.json")
@@ -9805,6 +10387,11 @@ class Verificador(tk.Tk):
         try:
             verdad = self._pl_verdad()
             modulo.guardar(verdad, self._pl_borrador())
+            self._pl_validacion = normalizar_validacion(
+                verdad.get("validacion"),
+                origen_defecto=origen_plantilla_entorno(),
+            )
+            self._pl_actualizar_estado_visible(verdad)
         except Exception:  # noqa: BLE001 - el borrador nunca interrumpe
             return
         if avisar:
@@ -9838,6 +10425,15 @@ class Verificador(tk.Tk):
         tarjetas_base, metadatos, formato = tarjetas_desde_verdad(datos)
         tarjetas, notas_cargadas = unificar_tarjetas_ui(datos, tarjetas_base)
         self._pl_tarjetas = tarjetas
+        self._pl_validacion = normalizar_validacion(
+            datos.get("validacion"),
+            origen_defecto=(
+                "humano"
+                if destino.name == "borrador.json"
+                and "validacion" not in datos
+                else "legado"
+            ),
+        )
         self._pl_ident = max((tarjeta["ident"] for tarjeta in tarjetas), default=0)
         self._pl_activa = None
         for clave, widget in self._pl_metadatos.items():
@@ -9868,6 +10464,8 @@ class Verificador(tk.Tk):
             self._pl_actualizar_barra_revisor()
         self._pl_actualizar_titulo_metadatos()
         self._pl_redibujar()
+        self._pl_actualizar_estado_visible()
+        self._refrescar_programas()
         self._pl_avisar(
             f"Plantilla cargada: {len(tarjetas)} tarjetas de {destino}"
         )
@@ -10383,12 +10981,20 @@ class Verificador(tk.Tk):
         return fenix_home() / fenix_slug(documento.stem)
 
     def _estado_plantilla(self, documento: Path) -> str:
-        """Estado de la plantilla del documento (respeta --proyecto)."""
+        """Estado técnico de la plantilla del documento (respeta --proyecto)."""
         try:
             base = self._ruta_proyecto_documento(documento) / "verdad"
         except Exception:  # noqa: BLE001 - nunca rompe el selector
             base = fenix_home() / fenix_slug(documento.stem) / "verdad"
         return estado_plantilla_en_verdad(base)
+
+    def _info_plantilla(self, documento: Path) -> dict:
+        """Estado visible con color (respeta --proyecto)."""
+        try:
+            base = self._ruta_proyecto_documento(documento) / "verdad"
+        except Exception:  # noqa: BLE001 - nunca rompe el selector
+            base = fenix_home() / fenix_slug(documento.stem) / "verdad"
+        return info_plantilla_en_verdad(base)
 
     def _enlazar_rueda(self, widget: tk.Misc) -> None:
         """Engancha la rueda del árbol al panel izquierdo completo.
@@ -10503,7 +11109,7 @@ class Verificador(tk.Tk):
             elegido = elegir_programa_selector(
                 self,
                 carpeta,
-                estado_plantilla_documento,
+                self._info_plantilla,
                 titulo="Elegir programa de cátedra",
             )
             if elegido is None:
@@ -10604,42 +11210,82 @@ class Verificador(tk.Tk):
         return "break"
 
     def _refrescar_programas(self) -> None:
-        """Lista de programas con su estado de plantilla en el selector."""
+        """Lista de programas con su color visible en el selector superior."""
         selector = self.__dict__.get("_selector_programa")
         if selector is None:
             return
-        simbolos = {
-            ESTADO_SIN_PLANTILLA: "●",
-            ESTADO_ANTERIOR: "↻",
-            ESTADO_INCOMPLETA: "!",
-            ESTADO_BORRADOR: "◐",
-            ESTADO_COMPLETA: "✓",
-        }
         self._programas_selector = []
-        textos: list[str] = []
         for documento in self.documentos:
-            estado = self._estado_plantilla(documento)
-            texto = f"{simbolos.get(estado, '·')} {documento.name}"
-            self._programas_selector.append((texto, documento))
-            textos.append(texto)
-        selector.configure(values=textos)
+            info = self._info_plantilla(documento)
+            texto = f"{info.get('simbolo', '·')} {documento.name}"
+            self._programas_selector.append((texto, documento, info))
         if self.documento is not None:
             actual = None
-            for texto, documento in self._programas_selector:
+            info_actual = None
+            for texto, documento, info in self._programas_selector:
                 if documento == self.documento:
                     actual = texto
-                    estado_actual = self._estado_plantilla(documento)
+                    info_actual = info
                     break
-            self.var_programa.set(actual or self.documento.name)
             if actual is not None:
+                self.var_programa.set(f"{actual} ▾")
+                bg, fg, borde = (info_actual or {}).get(
+                    "color", COLORES_VISIBLE[VISIBLE_SIN]
+                )
                 try:
-                    selector.configure(style=f"Estado{estado_actual}.TCombobox")
+                    selector.configure(
+                        bg=bg,
+                        fg=fg,
+                        activebackground=bg,
+                        activeforeground=fg,
+                        highlightbackground=borde,
+                        highlightcolor=borde,
+                    )
                 except tk.TclError:
                     pass
+            else:
+                self.var_programa.set(self.documento.name)
+
+    def _abrir_selector_programa_popup(self) -> None:
+        """Abre el popup coloreado del selector superior."""
+        popup = self.__dict__.get("_popup_programas")
+        if popup is not None:
+            try:
+                if popup.winfo_exists():
+                    popup._cerrar()
+            except tk.TclError:
+                pass
+        if not self.documentos:
+            return
+        filas = programas_visibles_selector(
+            self.documentos,
+            self._info_plantilla,
+            solo_pendientes=False,
+        )
+        for fila in filas:
+            info = fila.get("info") or {}
+            for clave in ("bg", "fg", "etiqueta", "clave", "simbolo"):
+                fila.setdefault(clave, info.get(clave))
+        selector = self.__dict__.get("_selector_programa")
+        if selector is None:
+            return
+        self._popup_programas = _PopupProgramas(
+            self,
+            selector,
+            filas,
+            self.documento,
+            self._elegir_programa_popup,
+        )
+
+    def _elegir_programa_popup(self, documento: Path) -> None:
+        for indice, candidato in enumerate(self.documentos):
+            if candidato == documento:
+                self._ir_a_indice(indice)
+                return
 
     def _elegir_programa(self, _evento: object | None = None) -> None:
-        nombre = self.var_programa.get()
-        for texto, documento in getattr(self, "_programas_selector", []):
+        nombre = self.var_programa.get().removesuffix(" ▾")
+        for texto, documento, _info in getattr(self, "_programas_selector", []):
             if texto == nombre:
                 for indice, candidato in enumerate(self.documentos):
                     if candidato == documento:
@@ -10811,7 +11457,7 @@ class Verificador(tk.Tk):
         elegido = elegir_programa_selector(
             self,
             carpeta,
-            self._estado_plantilla,
+            self._info_plantilla,
             titulo="Abrir otro programa",
         )
         if elegido is None:
