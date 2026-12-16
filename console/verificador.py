@@ -711,8 +711,10 @@ class _PopupProgramas(tk.Toplevel):
             anchor="w",
             font=("DejaVu Sans", 8),
         ).pack(fill="x", padx=6, pady=(5, 3))
+        caja_tabla = tk.Frame(interior, bg=BG)
+        caja_tabla.pack(fill="both", expand=True, padx=4)
         self.arbol = ttk.Treeview(
-            interior,
+            caja_tabla,
             columns=("estado", "archivo"),
             show="headings",
             selectmode="browse",
@@ -722,6 +724,31 @@ class _PopupProgramas(tk.Toplevel):
         self.arbol.heading("archivo", text="Programa")
         self.arbol.column("estado", width=170, stretch=False, anchor="w")
         self.arbol.column("archivo", width=400, stretch=True, anchor="w")
+        barra = ttk.Scrollbar(
+            caja_tabla, orient="vertical", command=self.arbol.yview
+        )
+        self.arbol.configure(yscrollcommand=barra.set)
+        barra.pack(side="right", fill="y")
+        self.arbol.pack(side="left", fill="both", expand=True)
+        for secuencia, paso in (
+            ("<Button-4>", -3),
+            ("<MouseWheel>", -3),
+            ("<Button-5>", 3),
+        ):
+            if secuencia == "<MouseWheel>":
+                self.arbol.bind(
+                    secuencia,
+                    lambda _e: self.arbol.yview_scroll(
+                        -3 if getattr(_e, "delta", 0) > 0 else 3, "units"
+                    ),
+                )
+            else:
+                self.arbol.bind(
+                    secuencia,
+                    lambda _e, pas=paso: self.arbol.yview_scroll(
+                        pas, "units"
+                    ),
+                )
         for indice, fila in enumerate(self._filas):
             etiqueta = f"f{indice}"
             self.arbol.tag_configure(
@@ -742,7 +769,6 @@ class _PopupProgramas(tk.Toplevel):
         if not self.arbol.selection() and self._filas:
             self.arbol.selection_set("0")
             self.arbol.focus("0")
-        self.arbol.pack(fill="both", expand=True, padx=4)
         self.arbol.bind("<Double-1>", lambda _e: self._elegir())
         self.arbol.bind("<Return>", lambda _e: self._elegir())
         pie = tk.Frame(interior, bg=BG)
