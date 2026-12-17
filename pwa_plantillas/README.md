@@ -63,15 +63,18 @@ defecto). Nada de eso se imprime ni se incluye en el frontend.
    publicada (deja backup); si el local cambió, guarda propuesta + conflicto en
    `verdad/propuestas/` y no toca el archivo local.
 
-## Asistente local de carga (`/asistente.html`)
+## Asistente de carga (raíz `/`; la revisión interna queda en `/revision`)
 
 Flujo para usuarios finales: suben un PDF o DOCX y un asistente con avatar
 flotante (DiceBear API gratuita, estilo Notionists) los guía con preguntas de a
-una. Todo el procesamiento pesado es local en el dispositivo:
+una. `/`, `/asistente`, `/asistente.html`, `/usuario` y `/subir` sirven el
+asistente; `/revision` y `/revision.html` sirven la PWA de revisión interna.
+Todo el procesamiento pesado es local en el dispositivo:
 
 - renderizado con PDF.js; DOCX con Mammoth; vista del documento con líneas
   clickeables para marcar ejemplos y candidatos;
-- OCR local opcional con Tesseract.js/WASM para páginas escaneadas;
+- OCR local automático con Tesseract.js/WASM sólo para páginas que son imagen,
+  sin exponer botones ni jerga técnica en la interfaz del usuario;
 - parser determinista local que detecta metadatos y usa las pistas del usuario
   (tipos de contenedor, ejemplo tocado, candidatos confirmados, inicio del
   contenido, tipos de bibliografía, ejemplo y ubicación — incluida la opción

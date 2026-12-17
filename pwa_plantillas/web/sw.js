@@ -1,5 +1,5 @@
-const CACHE = "fenix-plantillas-shell-v5";
-const SHELL = ["/", "/index.html", "/app.js", "/styles.css", "/manifest.webmanifest", "/icon.svg"];
+const CACHE = "fenix-plantillas-shell-v6";
+const SHELL = ["/", "/index.html", "/app.js", "/styles.css", "/manifest.webmanifest", "/icon.svg", "/asistente.html", "/asistente.css", "/asistente.js"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

@@ -595,7 +595,7 @@
           <button class="action-btn primary full" data-action="activate" id="activate-btn">Vincular este móvil</button>
           <div id="auth-error" class="error hidden"></div>
           <p class="small muted" style="margin:0">Pedí el código en la compu: <code>python tools/nube.py codigo --slot movil-1 --label "Mi móvil"</code>. Cada código sirve una sola vez y no vence.</p>
-          <p class="small" style="margin:12px 0 0"><a href="/asistente.html" style="color:var(--accent);font-weight:700">¿Tenés un programa de cátedra? Subilo al asistente local →</a></p>
+          <p class="small" style="margin:12px 0 0"><a href="/" style="color:var(--accent);font-weight:700">¿Tenés un programa de cátedra? Subilo al asistente →</a></p>
         </div>
       </div>`;
   }

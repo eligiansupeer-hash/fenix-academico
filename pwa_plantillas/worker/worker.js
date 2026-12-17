@@ -980,8 +980,12 @@ export class FenixDO {
 /* ------------------------------------------------------------------------- */
 
 function serveAsset(path, headOnly = false) {
-  let key = path === "/" ? "/index.html" : path;
-  if (key === "/asistente" || key === "/usuario" || key === "/subir") key = "/asistente.html";
+  let key = path;
+  if (path === "/" || path === "/asistente" || path === "/asistente.html" || path === "/usuario" || path === "/subir") {
+    key = "/asistente.html";
+  } else if (path === "/revision" || path === "/revision.html") {
+    key = "/index.html";
+  }
   const asset = Object.prototype.hasOwnProperty.call(ASSETS, key) ? ASSETS[key] : null;
   if (!asset) return null;
   return new Response(headOnly ? null : asset.body, {

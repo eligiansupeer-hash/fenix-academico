@@ -172,7 +172,7 @@
       state.pdfjs = mod;
       return mod;
     } catch (err) {
-      throw new Error("No se pudo cargar el motor PDF local (PDF.js). Revisá la conexión e intentá de nuevo.");
+      throw new Error("No pudimos abrir el documento. Revisá la conexión e intentá de nuevo.");
     }
   }
   function loadScriptOnce(url, globalName, existingCheck) {
@@ -300,7 +300,7 @@
     A.pdfDoc = pdf;
     const pages = [];
     for (let n = 1; n <= pdf.numPages; n += 1) {
-      updateProcessing(`Renderizando y extrayendo página ${n} de ${pdf.numPages}…`);
+      updateProcessing(`Preparando tu documento · página ${n} de ${pdf.numPages}…`);
       const page = await pdf.getPage(n);
       const viewport = page.getViewport({ scale: 1.5 });
       const tc = await page.getTextContent();
@@ -343,7 +343,7 @@
   }
 
   async function procesarDocx(file) {
-    updateProcessing("Convirtiendo DOCX en texto y vista previa local…");
+    updateProcessing("Preparando tu documento…");
     const mammoth = await loadMammoth();
     if (!mammoth) throw new Error("No se pudo cargar el lector DOCX local.");
     const buffer = await file.arrayBuffer();
@@ -384,10 +384,10 @@
     limpiarDocumentoLocal();
     resetWizard();
     W.receipt = null;
-    showProcessing("Preparando archivo en tu dispositivo…");
+    showProcessing("Preparando tu documento…");
     try {
       if (file.size > MAX_FILE_MB * 1024 * 1024) {
-        throw new Error(`El archivo pesa ${(file.size / 1024 / 1024).toFixed(1)} MB; el máximo para procesar localmente es ${MAX_FILE_MB} MB.`);
+        throw new Error(`El archivo pesa ${(file.size / 1024 / 1024).toFixed(1)} MB; el máximo es ${MAX_FILE_MB} MB.`);
       }
       const name = String(file.name || "programa");
       const ext = (name.toLowerCase().split(".").pop() || "");
@@ -401,8 +401,11 @@
       } else {
         throw new Error("Por ahora aceptamos PDF o DOCX. Si tenés otro formato, guardalo como PDF y volvé a intentar.");
       }
-      A.fileRef = null; // el original no se conserva en la PWA; sólo el documento renderizado/extraído en memoria
-      if (!A.pages.length) throw new Error("No se pudieron leer páginas del documento.");
+      A.fileRef = null; // el original no se conserva en la app; sólo lo necesario en memoria
+      if (!A.pages.length) throw new Error("No pudimos leer páginas del documento.");
+      // Las páginas que son sólo imagen se leen automáticamente en el dispositivo,
+      // sin exponer botones ni jerga técnica al usuario.
+      await autoOcrPages();
       A.detectedMeta = detectMetadata();
       A.ui.pageIndex = 0;
       A.ui.mode = null;
@@ -410,10 +413,8 @@
       W.metaIndex = 0;
       renderAll();
       await renderCurrentDocumentPage();
-      const ocrHint = A.pages.every((p) => wordCount(p.texto) < 8)
-        ? " Esta página parece escaneada: podés tocar «OCR local» en la barra del documento."
-        : "";
-      setWizardMessage("Documento listo: " + A.pages.length + " página(s) procesadas localmente." + ocrHint, "ok");
+      const paginas = A.pages.length === 1 ? "1 página" : `${A.pages.length} páginas`;
+      setWizardMessage(`Listo, ya tengo tu documento (${paginas}).`, "ok");
     } catch (err) {
       limpiarDocumentoLocal();
       resetWizard();
@@ -728,10 +729,9 @@
       upload.classList.remove("hidden");
       workspace.classList.add("hidden");
       receipt.classList.remove("hidden");
-      receipt.innerHTML = `<strong>✅ Enviado al sistema · original eliminado de la PWA</strong>
-        <div>Recibido en la bandeja de texto plano (ID <span class="meta-code">${esc(W.receipt.id)}</span>).</div>
-        <div class="small">${esc(W.receipt.mensaje || "Si la compu está encendida se retira automáticamente; si no, queda guardado en la nube.")}</div>
-        <div class="tiny" style="margin-top:5px">Se procesaron ${Number(W.receipt.resumen?.paginas || 0)} página(s) y ${Number(W.receipt.resumen?.palabras || 0)} palabra(s) de texto plano. No se subió el documento original.</div>`;
+      receipt.innerHTML = `<strong>✅ Recibido · tu programa ya está en camino</strong>
+        <div>Recibimos tu programa para analizarlo. Podés cerrar esta pantalla cuando quieras.</div>
+        <div class="tiny" style="margin-top:5px">El documento original no se subió ni se guardó en la app: sigue en tu teléfono.</div>`;
       $("upload-label").innerHTML = `<span>📂</span> Procesar otro programa`;
     } else if (A.pages.length) {
       upload.classList.add("hidden");
@@ -755,12 +755,11 @@
       return;
     }
     nameEl.textContent = A.fileName || "Documento";
-    const ocrPages = A.pages.filter((p) => p.ocr).length;
-    $("doc-meta").textContent = `${A.pages.length} página(s) · ${A.fileKind.toUpperCase()} · procesado localmente${ocrPages ? ` · OCR en ${ocrPages} pág.` : ""}`;
+    const paginas = A.pages.length === 1 ? "1 página" : `${A.pages.length} páginas`;
+    $("doc-meta").textContent = `${paginas} · ${A.fileKind.toUpperCase()}`;
     $("doc-page-indicator").textContent = `${A.ui.pageIndex + 1} / ${A.pages.length}`;
     $("doc-prev").disabled = A.ui.pageIndex <= 0;
     $("doc-next").disabled = A.ui.pageIndex >= A.pages.length - 1;
-    $("doc-ocr-btn").disabled = false;
   }
 
   function lineClasses(line) {
@@ -842,7 +841,7 @@
       host.innerHTML = `<div class="docx-wrap">
         <div class="docx-preview">${page.html || "<em>(Sin vista previa HTML; usá las líneas de abajo.)</em>"}</div>
         <div class="docx-lines">
-          <div class="docx-lines-title">Líneas extraídas localmente (tocá una para usarla como ejemplo):</div>
+          <div class="docx-lines-title">Líneas del documento (tocá una para usarla como ejemplo):</div>
           ${(page.lines || []).map((l) => `<div class="docx-line" data-line-id="${esc(l.id)}">${esc(l.texto)}</div>`).join("")}
         </div>
       </div>`;
@@ -861,68 +860,73 @@
     renderCurrentDocumentPage().then(updateOverlay);
   }
 
-  async function runOcrCurrentPage() {
-    if (!A.pages.length) return;
-    const page = A.pages[A.ui.pageIndex];
-    if (page.kind !== "pdf" || !$("doc-canvas")) {
-      toast("El OCR local está pensado para páginas PDF renderizadas.", "error");
-      return;
-    }
-    showProcessing("Cargando OCR local (la primera vez descarga el modelo de español)…");
+  async function ocrCanvasToLines(canvas, page) {
+    const Tesseract = await loadTesseract();
+    if (!Tesseract) throw new Error("No se pudo cargar el lector de imágenes");
+    const worker = await Tesseract.createWorker("spa", 1, {
+      workerPath: TESSERACT_WORKER_URL,
+      corePath: TESSERACT_CORE_URL,
+      langPath: TESSERACT_LANG_URL,
+      logger: (m) => {
+        if (m && m.status) updateProcessing("Leyendo una página que es imagen…");
+      },
+    });
+    let result;
     try {
-      const Tesseract = await loadTesseract();
-      if (!Tesseract) throw new Error("No se pudo cargar Tesseract.js");
-      updateProcessing("Aplicando OCR local a la página " + page.n + "…");
-      const worker = await Tesseract.createWorker("spa", 1, {
-        workerPath: TESSERACT_WORKER_URL,
-        corePath: TESSERACT_CORE_URL,
-        langPath: TESSERACT_LANG_URL,
-        logger: (m) => {
-          if (m && m.status) updateProcessing("OCR local · " + m.status + (m.progress ? ` ${Math.round(m.progress * 100)}%` : ""));
-        },
-      });
-      let result;
-      try {
-        result = await worker.recognize($("doc-canvas"));
-      } finally {
-        try { await worker.terminate(); } catch (_) {}
-      }
-      const text = String(result && result.data && result.data.text || "");
-      const rawLines = text.split(/\n+/).map((s) => s.replace(/\s+/g, " ").trim()).filter(Boolean);
-      if (!rawLines.length) throw new Error("El OCR no encontró texto legible en la página.");
-      const height = page.height || 1000;
-      const width = page.width || 800;
-      const lineH = (height * 0.86) / Math.max(1, rawLines.length);
-      const lines = rawLines.map((lineText, idx) => {
-        const letters = lineText.replace(/[^\p{L}]/gu, "");
-        return {
-          id: `p${page.n}-ocr${idx + 1}`,
-          page: page.n,
-          pageIndex: page.n - 1,
-          idx,
-          texto: lineText,
-          x: width * 0.06,
-          y: height * 0.06 + idx * lineH,
-          w: width * 0.88,
-          h: Math.max(8, lineH * 0.85),
-          font_size: round(Math.max(7, lineH * 0.45), 2),
-          upper: letters.length > 1 && letters === letters.toUpperCase(),
-          order: 0,
-        };
-      });
-      page.lines = lines;
-      page.ocr = true;
-      rebuildLineIndex();
-      if (A.ui.pageIndex === 0) A.detectedMeta = detectMetadata();
-      await renderCurrentDocumentPage();
-      updateOverlay();
-      renderWizard();
-      renderDocToolbar();
-      toast(`OCR local listo en página ${page.n} · ${lines.length} líneas`, "ok");
-    } catch (err) {
-      toast("OCR local falló: " + (err && err.message ? err.message : err), "error", 4500);
+      result = await worker.recognize(canvas);
     } finally {
-      hideProcessing();
+      try { await worker.terminate(); } catch (_) {}
+    }
+    const text = String(result && result.data && result.data.text || "");
+    const rawLines = text.split(/\n+/).map((s) => s.replace(/\s+/g, " ").trim()).filter(Boolean);
+    if (!rawLines.length) return [];
+    const height = page.height || 1000;
+    const width = page.width || 800;
+    const lineH = (height * 0.86) / Math.max(1, rawLines.length);
+    return rawLines.map((lineText, idx) => {
+      const letters = lineText.replace(/[^\p{L}]/gu, "");
+      return {
+        id: `p${page.n}-ocr${idx + 1}`,
+        page: page.n,
+        pageIndex: page.n - 1,
+        idx,
+        texto: lineText,
+        x: width * 0.06,
+        y: height * 0.06 + idx * lineH,
+        w: width * 0.88,
+        h: Math.max(8, lineH * 0.85),
+        font_size: round(Math.max(7, lineH * 0.45), 2),
+        upper: letters.length > 1 && letters === letters.toUpperCase(),
+        order: 0,
+      };
+    });
+  }
+
+  async function autoOcrPages() {
+    if (!A.pdfDoc) return;
+    const pendientes = A.pages.filter((p) => p.kind === "pdf" && wordCount(p.texto) < 4);
+    for (const page of pendientes) {
+      updateProcessing(`Leyendo una página que es imagen (${page.n} de ${A.pages.length})…`);
+      try {
+        const pdfPage = await A.pdfDoc.getPage(page.n);
+        const viewport = pdfPage.getViewport({ scale: 1.5 });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.floor(viewport.width);
+        canvas.height = Math.floor(viewport.height);
+        const ctx = canvas.getContext("2d", { alpha: false });
+        await pdfPage.render({ canvasContext: ctx, viewport }).promise;
+        const lines = await ocrCanvasToLines(canvas, page);
+        canvas.width = 1;
+        canvas.height = 1;
+        if (lines.length) {
+          page.lines = lines;
+          page.ocr = true;
+          page.texto = lines.map((l) => l.texto).join("\n");
+          rebuildLineIndex();
+        }
+      } catch (err) {
+        console.warn("No se pudo leer una página en imagen", page.n, err);
+      }
     }
   }
 
@@ -1038,9 +1042,9 @@
     switch (W.step) {
       case "upload":
         html = `<h2>¡Hola! Soy Fénix 👋</h2>
-          <p>Subí tu <strong>programa de cátedra</strong> y te voy a acompañar con preguntas cortas para que el parser local entienda tu documento.</p>
+          <p>Subí tu <strong>programa de cátedra</strong> y te voy a acompañar con preguntas cortas para que nuestros expertos neuronales entiendan tu documento.</p>
           <p class="hint">No tenés que llenar una plantilla enorme: vos me mostrás los datos y un ejemplo de cada parte; el resto lo propongo yo y vos confirmás.</p>
-          <p class="hint">Todo se procesa en tu dispositivo. El archivo original no se sube ni se queda guardado en la PWA.</p>`;
+          <p class="hint">Todo se procesa en tu dispositivo. El archivo original no se sube ni se queda guardado en la app.</p>`;
         break;
 
       case "metadatos": {
@@ -1061,10 +1065,10 @@
             </div>`;
         } else {
           html = `<h2>Mirá la página 1: ¿aparece ${esc(field.label.toLowerCase())}?</h2>
-            ${detected ? `<div class="detected"><span class="k">Detectado por el parser local</span>${esc(detected)}</div>` : `<p class="hint">No lo encontré automáticamente. Si aparece en el documento, escribilo o corregilo acá abajo; si no aparece, tocá «No aparece».</p>`}
+            ${detected ? `<div class="detected"><span class="k">Sugerido por Fénix</span>${esc(detected)}</div>` : `<p class="hint">No lo encontré automáticamente. Si aparece en el documento, escribilo o corregilo acá abajo; si no aparece, tocá «No aparece».</p>`}
             <div class="w-label">${esc(field.label)}</div>
             <input type="text" id="w-meta-input" value="${esc(value)}" placeholder="Escribí el dato tal como aparece en el documento…" autocomplete="off">
-            <p class="hint">Si el parser lo detectó mal, corregilo antes de confirmar. También podés movés entre páginas con ◀ ▶.</p>
+            <p class="hint">Si Fénix lo detectó mal, corregilo antes de confirmar. También podés moverte entre páginas con ◀ ▶.</p>
             <div class="wizard-actions">
               ${W.metaIndex > 0 ? `<button type="button" class="w-btn" data-a="meta-back">← Atrás</button>` : ""}
               <button type="button" class="w-btn" data-a="meta-absent">No aparece</button>
@@ -1208,7 +1212,7 @@
         html = `<h2>¿Dónde aparece la bibliografía ${esc(tipo)}?</h2>
           <p>Elegí una opción. Sólo te muestro los contenedores que marcaste antes.</p>
           <div class="w-scale">${opts.map((o) => `<button type="button" class="${loc === o.value ? "on" : ""}" data-a="biblio-loc-set" data-loc="${esc(o.value)}">${esc(o.label)}</button>`).join("")}</div>
-          <p class="hint">Si está debajo de cada ${contTypes[0] || "unidad"}, Fénix asocia cada bloque al contenedor anterior. Si está aparte, también queda registrado: más adelante el motor v3 puede vincular las citas por contenido.</p>
+          <p class="hint">Si está debajo de cada ${contTypes[0] || "unidad"}, Fénix lo asocia a ese contenedor. Si aparece en otro lugar, también lo tiene en cuenta.</p>
           <div class="wizard-actions">
             <button type="button" class="w-btn primary" data-a="biblio-loc-confirm" ${loc ? "" : "disabled"}>Confirmar ubicación</button>
           </div>`;
@@ -1218,11 +1222,11 @@
       case "materiales": {
         const mats = A.materialFiles || [];
         html = `<h2>Material de cátedra (opcional)</h2>
-          <p>Si querés, sumá también textos de cátedra, apuntes o documentos bibliográficos. Se convierten a <strong>texto plano localmente</strong>; el original no se sube ni se guarda.</p>
+          <p>Si querés, sumá también textos de cátedra, apuntes o documentos bibliográficos. Se procesan directamente en tu dispositivo; el original no se sube ni se guarda.</p>
           <div class="w-label">Agregar material (PDF, DOCX, TXT o MD)</div>
           <input type="file" id="material-input" multiple accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown">
           ${mats.length ? `<div class="w-summary">${mats.map((m) => `<div class="row-s"><div class="k">${esc(shortText(m.nombre, 30))}</div><div class="v">${m.palabras} palabras${m.tipo ? " · " + esc(m.tipo) : ""}</div></div>`).join("")}</div>` : `<p class="hint">Todavía no agregaste material. Podés continuar sin material y enviar sólo el programa.</p>`}
-          <p class="hint">Al enviar al sistema se manda únicamente este texto plano, tus pistas y el borrador. Los archivos originales quedan sólo en la carpeta de tu teléfono.</p>
+          <p class="hint">Al enviar, sólo se comparte la información necesaria para analizar tu programa. Tus archivos originales quedan en tu teléfono.</p>
           <div class="wizard-actions">
             <button type="button" class="w-btn primary" data-a="materials-continue">${mats.length ? "Continuar con " + mats.length + " material(es) →" : "Continuar sin material →"}</button>
           </div>`;
@@ -1237,18 +1241,17 @@
         const counts = {};
         for (const c of conts) counts[c.tipo] = (c.lineas || []).length + (counts[c.tipo] || 0);
         html = `<h2>Esto entendí del documento</h2>
-          <p>Revisá el resumen. Si algo no coincide, podés volver atrás; si está bien, enviámoslo al sistema.</p>
+          <p>Revisá el resumen. Si algo no coincide, podés volver atrás; si está bien, lo enviamos.</p>
           <div class="w-summary">
             <div class="row-s"><div class="k">Archivo</div><div class="v">${esc(A.fileName)} · ${A.pages.length} pág.</div></div>
-            <div class="row-s"><div class="k">Metadatos</div><div class="v">${Object.entries(meta).filter(([, v]) => v && v.confirmado).map(([k, v]) => `${esc(k)}: ${esc(v.aparece ? (v.valor || "—") : "no aparece")}`).join("<br>") || "Sin confirmar"}</div></div>
+            <div class="row-s"><div class="k">Metadatos</div><div class="v">${Object.entries(meta).filter(([, v]) => v && v.confirmado).map(([k, v]) => `${esc({institucion:"Universidad",facultad:"Facultad",catedra:"Cátedra / asignatura",carrera:"Carrera",anio:"Año",equipo:"Equipo docente",regimen:"Régimen / carga horaria",otros_visibles:"Otros datos"}[k] || k)}: ${esc(v.aparece ? (v.valor || "—") : "no aparece")}`).join("<br>") || "Sin confirmar"}</div></div>
             <div class="row-s"><div class="k">Contenedores</div><div class="v">${conts.length ? conts.map((c) => `${esc(c.tipo)}: ${(c.lineas || []).length}${c.padre_tipo ? ` (debajo de ${esc(c.padre_tipo)})` : ""}`).join("<br>") : "No se marcaron contenedores"}</div></div>
             <div class="row-s"><div class="k">Contenido</div><div class="v">${layout.containers.length} bloque(s) · ${layout.containers.reduce((n, c) => n + (c.contenido_lineas || 0), 0)} líneas de contenido</div></div>
-            <div class="row-s"><div class="k">Bibliografía</div><div class="v">${bibs.length ? bibs.map((b) => `${esc(b.etiqueta || b.tipo)}: ${(b.lineas || []).length} lugar(es) · ${esc((b.ubicacion && b.ubicacion.modo === "bajo_contenedor") ? "debajo de " + b.ubicacion.contenedor_tipo : (b.ubicacion && b.ubicacion.modo) || "sin ubicación")}`).join("<br>") : "No se marcó bibliografía"}</div></div>
-            <div class="row-s"><div class="k">Material extra</div><div class="v">${(A.materialFiles || []).length} archivo(s) convertidos a texto plano</div></div>
-            <div class="row-s"><div class="k">OCR local</div><div class="v">${layout.ocr_paginas.length ? "Aplicado en páginas " + layout.ocr_paginas.join(", ") : "No hizo falta"}</div></div>
+            <div class="row-s"><div class="k">Bibliografía</div><div class="v">${bibs.length ? bibs.map((b) => { const u = b.ubicacion || {}; const uTxt = u.modo === "bajo_contenedor" ? "debajo de " + (u.contenedor_tipo || "unidad") : u.modo === "final" ? "al final" : u.modo === "mixta" ? "en varios lugares" : "sin ubicación"; return `${esc(b.etiqueta || b.tipo)}: ${(b.lineas || []).length} lugar(es) · ${esc(uTxt)}`; }).join("<br>") : "No se marcó bibliografía"}</div></div>
+            <div class="row-s"><div class="k">Material extra</div><div class="v">${(A.materialFiles || []).length} archivo(s) adicionales</div></div>
           </div>
           ${W.sendError ? `<div class="w-message error">${esc(W.sendError)}</div>` : ""}
-          <p class="hint">Al enviar viaja <strong>sólo texto plano + pistas + borrador</strong> (nunca el PDF/DOCX original). Si la compu está apagada, el paquete queda en la bandeja en la nube; cuando se encienda, se retira automáticamente. Después del envío exitoso se libera la copia de trabajo de esta PWA.</p>
+          <p class="hint">Al enviar, tu archivo original queda en tu teléfono: no se sube ni se guarda en la aplicación.</p>
           <div class="wizard-actions">
             <button type="button" class="w-btn" data-a="back-to-materiales">← Material</button>
             <button type="button" class="w-btn primary" data-a="send" ${W.sending ? "disabled" : ""}>${W.sending ? "Enviando…" : "🚀 Enviar al sistema"}</button>
@@ -1258,8 +1261,8 @@
 
       case "enviado":
         html = `<h2>¡Listo! Recibido ✅</h2>
-          <p>El paquete de texto plano llegó a la bandeja de ingesta.</p>
-          <p class="hint">El documento original <strong>no</strong> se quedó en la PWA: ya liberamos la copia de trabajo y las páginas renderizadas. Tu archivo original sigue en tu teléfono, donde lo tenías guardado.</p>
+          <p>Recibimos tu programa. Ya está en camino para ser analizado.</p>
+          <p class="hint">El documento original no se guardó en la app: sigue en tu teléfono, donde lo tenías.</p>
           <div class="wizard-actions">
             <button type="button" class="w-btn primary" data-a="nuevo">Procesar otro programa</button>
           </div>`;
@@ -1574,11 +1577,11 @@
   }
 
   async function procesarMateriales(files) {
-    showProcessing("Convirtiendo material a texto plano localmente…");
+    showProcessing("Preparando el material…");
     try {
       for (const file of files) {
         try {
-          updateProcessing(`Procesando material: ${file.name}…`);
+          updateProcessing("Preparando el material…");
           const ext = (String(file.name).toLowerCase().split(".").pop() || "");
           let texto = "";
           let tipo = ext;
@@ -1698,7 +1701,7 @@
     W.sending = true;
     W.sendError = "";
     renderWizard();
-    showProcessing("Empaquetando texto plano y enviando a la bandeja…");
+    showProcessing("Enviando tu programa…");
     try {
       const payload = buildPayload();
       const resp = await fetch("/api/ingesta", {
@@ -1719,17 +1722,16 @@
         bytes: data.bytes,
         resumen: data.resumen || payload.meta,
       };
-      const nombreViejo = A.fileName;
       limpiarDocumentoLocal();
       resetWizard();
       W.receipt = receipt;
       W.step = "enviado";
       renderAll();
-      toast(`Enviado. Original liberado de la PWA (${nombreViejo}).`, "ok", 4200);
+      toast("Enviado. Tu documento original sigue en tu teléfono.", "ok", 4200);
     } catch (err) {
       const detail = String(err && err.message ? err.message : err);
       W.sendError = detail === "sin_conexion"
-        ? "No hay conexión con la bandeja. Tu documento sigue en esta sesión: probá de nuevo cuando vuelva la señal."
+        ? "No hay conexión. Tu documento sigue en esta sesión: probá de nuevo cuando vuelva la señal."
         : "No se pudo enviar: " + detail;
       W.sending = false;
       renderWizard();
@@ -1848,7 +1850,6 @@
     });
     $("doc-prev").addEventListener("click", () => setPage(A.ui.pageIndex - 1));
     $("doc-next").addEventListener("click", () => setPage(A.ui.pageIndex + 1));
-    $("doc-ocr-btn").addEventListener("click", () => runOcrCurrentPage());
     $("doc-page-host").addEventListener("click", (e) => {
       const el = e.target.closest("[data-line-id]");
       if (!el) return;
