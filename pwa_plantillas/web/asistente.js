@@ -1858,6 +1858,11 @@
     });
     $("wizard-content").addEventListener("click", handleWizardClick);
     $("wizard-content").addEventListener("change", handleWizardChange);
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("/sw.js").catch(() => {});
+      });
+    }
     renderAll();
   }
 
