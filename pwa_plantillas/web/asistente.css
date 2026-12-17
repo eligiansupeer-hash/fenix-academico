@@ -109,6 +109,7 @@
 .line-hit.clickable:hover { background: rgba(31,79,111,.10); border-color: rgba(31,79,111,.35); }
 .line-hit.heading { background: rgba(45,106,143,.10); border-color: rgba(45,106,143,.32); }
 .line-hit.biblio-heading { background: rgba(140,107,79,.13); border-color: rgba(140,107,79,.42); }
+.line-hit.content-range { background: rgba(43,122,85,.17); border-color: rgba(43,122,85,.34); }
 .line-hit.example { background: rgba(31,79,111,.25); border: 2px solid var(--accent); }
 .line-hit.candidate { background: rgba(224,180,76,.26); border: 1px solid #b08a2e; }
 .line-hit.candidate.selected { background: rgba(43,122,85,.22); border: 1px solid #2b7a55; }

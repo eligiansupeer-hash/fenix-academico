@@ -87,6 +87,17 @@ Todo el procesamiento pesado es local en el dispositivo:
   (tipos de contenedor, ejemplo tocado, candidatos confirmados, inicio del
   contenido, tipos de bibliografía, ejemplo y ubicación — incluida la opción
   «debajo de» sólo con los contenedores marcados);
+- jerarquía y patrón documental: antes de buscar candidatos se elige debajo de
+  qué contenedor va cada nivel; los candidatos se restringen a esos intervalos
+  padre y deben compartir el patrón del ejemplo (tipo/profundidad de marcador,
+  palabra de nivel o estilo/sangría). Si el ejemplo numera `1.1` dentro de
+  «UNIDAD 1», se aprende la relación número-padre y se descartan numeraciones
+  ajenas como `9.9` dentro de la Unidad 3;
+- contenido por coordenadas: el usuario puede marcar inicio y fin del contenido
+  de ejemplo (primera y última línea, resaltadas en el documento); ese rango se
+  respeta para el contenedor de ejemplo y su patrón de inicio/límite se aplica a
+  los demás contenedores confirmados. También existe la propuesta automática
+  explícita;
 - el original nunca se sube ni se persiste en IndexedDB/OPFS: vive en memoria
   durante la sesión y, tras el envío exitoso, se destruyen PDF.js, páginas,
   líneas y canvas (`limpiarDocumentoLocal`); la pantalla muestra el recibo y

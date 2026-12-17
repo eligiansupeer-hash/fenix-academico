@@ -89,7 +89,7 @@
       version: 1,
       metadatos: {},
       estructura: { contenedores: [] },
-      contenido: { inicio_offset: 1, rangos: [] },
+      contenido: { inicio_offset: 1, ejemplo_rango: null, rangos: [] },
       bibliografia: { tipos: [] },
       materiales: [],
     };
@@ -98,8 +98,11 @@
     return {
       exampleId: null,
       candidateIds: new Set(),
+      parentTipo: null,
       contentOffset: 1,
       contentAnchorId: null,
+      contentStartId: null,
+      contentEndId: null,
     };
   }
   function resetWizard() {
@@ -498,41 +501,126 @@
 
   function candidateKey(line) { return line.id; }
 
-  function findStructureCandidates(example, tipo) {
-    const lines = A.linesFlat || [];
-    const tipoNorm = norm(tipo);
-    const token = tipoNorm.split(" ")[0];
-    const direct = lines.filter((l) => {
-      if (l.id === example.id) return true;
-      if (l.texto.length > 170) return false;
-      const n = norm(l.texto);
-      return new RegExp("^" + escapeRegExp(token) + "(?:\\b|\\s|[:.\\-–—])").test(n);
-    });
-    if (direct.length > 1) return direct;
+  function headingMarker(text) {
+    const t = String(text || "").trim();
+    let m = t.match(/^(\d+(?:\.\d+)*)([).:\-–—])?\s+/);
+    if (m) return { kind: "num", depth: m[1].split(".").length, delim: m[2] || "", token: m[1] };
+    m = t.match(/^([IVXLCDM]+)([).:\-–—])?\s+/);
+    if (m) return { kind: "roman", depth: 1, delim: m[2] || "", token: m[1] };
+    m = t.match(/^([a-zA-Z])([).:\-–—])\s+/);
+    if (m) return { kind: "letter", depth: 1, delim: m[2], token: m[1].toLowerCase() };
+    m = t.match(/^([•●○▪▫◦·*\-–—])\s+/);
+    if (m) return { kind: "bullet", depth: 1, delim: m[1], token: m[1] };
+    return null;
+  }
 
-    const exLen = example.texto.length;
+  function headingKeyword(text) {
+    const n = norm(text);
+    const m = n.match(/^(unidad|modulo|parte|bloque|punto|subpunto|capitulo|eje|nucleo|tema|apartado|seccion|guia)\b/);
+    return m ? m[1] : null;
+  }
+
+  function parentIntervals(parentTipo) {
+    if (!parentTipo) return null;
+    const layout = computeLayout();
+    return layout.containers
+      .filter((c) => c.tipo === parentTipo)
+      .map((c) => ({ start: c.orden + 1, end: c.fin_orden }));
+  }
+
+  function inParentIntervals(line, parentTipo) {
+    if (!parentTipo) return true;
+    if (!line) return false;
+    const intervals = parentIntervals(parentTipo);
+    return Boolean(intervals && intervals.some((iv) => line.order >= iv.start && line.order <= iv.end));
+  }
+
+  function findStructureCandidates(example, tipo, parentTipo = null) {
+    // El ejemplo lo elige la persona: acá sólo se buscan líneas con el MISMO
+    // patrón documental (marcador/numeración, palabra de nivel, estilo y
+    // sangría) y, si hay jerarquía, únicamente dentro de los contenedores
+    // padre ya confirmados. Nunca se inventan puntos en cualquier lugar por
+    // tener "dos líneas de texto".
+    const confirmedHeadings = new Set();
+    for (const c of ((A.pistas.estructura && A.pistas.estructura.contenedores) || [])) {
+      for (const id of c.lineas || []) confirmedHeadings.add(id);
+    }
+    if (parentTipo && !inParentIntervals(example, parentTipo)) return [];
+    const parentRanges = parentTipo
+      ? computeLayout().containers.filter((c) => c.tipo === parentTipo).map((c) => ({ start: c.orden + 1, end: c.fin_orden }))
+      : null;
+    const inRange = (l) => !parentRanges || parentRanges.some((iv) => l.order >= iv.start && l.order <= iv.end);
+    const lines = (A.linesFlat || []).filter((l) => l.texto.length <= 190);
+    const exMarker = headingMarker(example.texto);
+    const exKeyword = headingKeyword(example.texto);
     const exFont = Number(example.font_size) || 0;
-    const exUpper = !!example.upper;
-    const exNum = (example.texto.trim().match(/^([IVXLCDM]+|\d+(?:\.\d+)*|[a-zA-Z])[).:\-–—]?\s/) || [])[1] || "";
-    const style = lines.filter((l) => {
-      if (l.id === example.id) return true;
-      if (l.texto.length < 2 || l.texto.length > Math.max(130, exLen * 2)) return false;
-      if (l.texto.length > 70 && /[.;,]$/.test(l.texto.trim())) return false;
-      if (exFont && l.font_size && Math.abs(Number(l.font_size) - exFont) > Math.max(1.4, exFont * 0.25)) return false;
-      if (exUpper && !l.upper) return false;
-      if (!exUpper && l.upper && l.texto.length > 55) return false;
-      if (exNum) {
-        const m = l.texto.trim().match(/^([IVXLCDM]+|\d+(?:\.\d+)*|[a-zA-Z])[).:\-–—]?\s/);
-        if (!m) return false;
-        const isRoman = (s) => /^[IVXLCDM]+$/.test(s);
-        const isNum = (s) => /^\d/.test(s);
-        const isLet = (s) => /^[a-zA-Z]$/.test(s);
-        const a = m[1];
-        if (!((isRoman(exNum) && isRoman(a)) || (isNum(exNum) && isNum(a)) || (isLet(exNum) && isLet(a)))) return false;
+    const exUpper = Boolean(example.upper);
+    const exPageW = (A.pages[example.pageIndex] && A.pages[example.pageIndex].width) || 800;
+    const exRelX = example.x / exPageW;
+
+    const matches = lines.filter((l) => {
+      if (l.id === example.id) return inRange(l);
+      if (!inRange(l)) return false;
+      if (confirmedHeadings.has(l.id)) return false;
+      if (!l.texto || l.texto.length < 2) return false;
+
+      const marker = headingMarker(l.texto);
+      if (exMarker) {
+        if (!marker) return false;
+        if (marker.kind !== exMarker.kind || marker.depth !== exMarker.depth) return false;
+        if (exMarker.delim && marker.delim !== exMarker.delim) return false;
+        if (l.texto.length > Math.max(150, example.texto.length * 2.2)) return false;
+        return true;
       }
+
+      if (exKeyword) {
+        return headingKeyword(l.texto) === exKeyword;
+      }
+
+      const page = A.pages[l.pageIndex];
+      const relX = l.x / ((page && page.width) || 800);
+      if (Math.abs(relX - exRelX) > 0.045) return false;
+      if (Boolean(l.upper) !== exUpper) return false;
+      if (exFont && l.font_size && Math.abs(Number(l.font_size) - exFont) > Math.max(1.2, exFont * 0.18)) return false;
+      const len = l.texto.length;
+      if (len > Math.max(130, example.texto.length * 1.8)) return false;
+      if (len > 45 && /[.;,]$/.test(l.texto.trim())) return false;
       return true;
     });
-    return style.slice(0, 120);
+
+    // Patrón de numeración jerárquica aprendido del ejemplo: si el ejemplo es
+    // "1.1" dentro de "UNIDAD 1" (el número mayor coincide con el del padre),
+    // y en todos los contenedores padre hay candidatos que respetan esa
+    // relación, se descartan numeraciones ajenas como "9.9" dentro de la
+    // Unidad 3. Si el documento numera de forma continua, no se fuerza.
+    let result = matches;
+    if (parentTipo && parentRanges && exMarker && exMarker.kind === "num" && exMarker.depth >= 2 && exMarker.token.includes(".")) {
+      const byOrder = new Map((A.linesFlat || []).map((l) => [l.order, l]));
+      const parentNumberOf = (iv) => {
+        const heading = byOrder.get(iv.start - 1);
+        if (!heading) return null;
+        const m = String(heading.texto).match(/(?:^|\D)(\d+)(?:\D|$)/);
+        return m ? Number(m[1]) : null;
+      };
+      const exIv = parentRanges.find((iv) => example.order >= iv.start && example.order <= iv.end);
+      const exMajor = Number(exMarker.token.split(".")[0]);
+      const exParentNum = exIv ? parentNumberOf(exIv) : null;
+      if (exParentNum !== null && exParentNum === exMajor) {
+        const affected = parentRanges.filter((iv) => result.some((l) => l.order >= iv.start && l.order <= iv.end));
+        const matching = result.filter((l) => {
+          const iv = parentRanges.find((r) => l.order >= r.start && l.order <= r.end);
+          if (!iv) return false;
+          const pn = parentNumberOf(iv);
+          const m = headingMarker(l.texto);
+          if (pn === null || !m) return false;
+          return Number(m.token.split(".")[0]) === pn;
+        });
+        if (affected.length && affected.every((iv) => matching.some((l) => l.order >= iv.start && l.order <= iv.end))) {
+          result = matching;
+        }
+      }
+    }
+    return result.slice(0, 80);
   }
 
   function findBiblioCandidates(example, tipoLabel) {
@@ -654,9 +742,18 @@
     }
 
     const offset = Math.max(1, Number((A.pistas.contenido && A.pistas.contenido.inicio_offset) || 1));
+    const ejRange = (A.pistas.contenido && A.pistas.contenido.ejemplo_rango) || null;
     const containersOut = containerOccs.map((occ) => {
-      const startOrder = occ.order + offset;
-      const endOrder = Math.max(occ.order, occ.endOrder);
+      let startOrder = occ.order + offset;
+      let endOrder = Math.max(occ.order, occ.endOrder);
+      if (ejRange && ejRange.contenedor_linea_id === occ.lineId && ejRange.inicio_linea_id && ejRange.fin_linea_id) {
+        const sLine = A.lineById.get(ejRange.inicio_linea_id);
+        const eLine = A.lineById.get(ejRange.fin_linea_id);
+        if (sLine && eLine && sLine.order > occ.order && eLine.order >= sLine.order) {
+          startOrder = sLine.order;
+          endOrder = Math.min(occ.endOrder, eLine.order);
+        }
+      }
       const lineasContenido = [];
       for (let o = startOrder; o <= endOrder; o += 1) {
         if (biblioExclude.some((r) => o >= r.start && o <= r.end)) continue;
@@ -779,7 +876,13 @@
       if (A.temp.exampleId === line.id) cls += " example";
       if (A.temp.candidateIds && A.temp.candidateIds.has(line.id)) cls += " candidate selected";
     } else if (mode === "content_anchor") {
-      if (A.temp.contentAnchorId === line.id) cls += " example";
+      const start = A.temp.contentStartId ? A.lineById.get(A.temp.contentStartId) : null;
+      const end = A.temp.contentEndId ? A.lineById.get(A.temp.contentEndId) : null;
+      if (start && !end && line.id === start.id) cls += " example";
+      if (start && end) {
+        if (line.order >= start.order && line.order <= end.order) cls += " content-range";
+        if (line.id === start.id || line.id === end.id) cls += " example";
+      }
     }
     if (isConfirmedContainerHeading(line.id)) cls += " heading";
     if (isConfirmedBiblioHeading(line.id)) cls += " biblio-heading";
@@ -957,7 +1060,20 @@
     A.temp.exampleId = line.id;
     if (W.step === "estructura_ejemplo") {
       const tipo = W.structTypes[W.structIndex] || "";
-      const matches = findStructureCandidates(line, tipo);
+      const prevTypes = uniq(((A.pistas.estructura && A.pistas.estructura.contenedores) || []).map((c) => c.tipo));
+      A.temp.candidateIds = new Set();
+      A.temp.parentTipo = null;
+      if (prevTypes.length) {
+        // Primero la jerarquía: recién después se buscan ejemplos dentro del
+        // contenedor padre elegido, nunca en cualquier parte del documento.
+        W.parentOptions = prevTypes;
+        W.parentChoice = "nivel_principal";
+        W.step = "estructura_padre";
+        renderWizard();
+        updateOverlay();
+        return;
+      }
+      const matches = findStructureCandidates(line, tipo, null);
       A.temp.candidateIds = new Set(matches.map((l) => l.id));
       W.step = "estructura_confirmar";
       renderWizard();
@@ -974,9 +1090,13 @@
 
   function toggleCandidate(lineId, jumpPage) {
     if (!A.temp.candidateIds) return;
+    const line = A.lineById.get(lineId);
+    if (!A.temp.candidateIds.has(lineId) && A.temp.parentTipo && !inParentIntervals(line, A.temp.parentTipo)) {
+      toast(`Esa línea no está dentro de ${A.temp.parentTipo}. Sólo se agregan líneas dentro del contenedor padre.`, "error", 3600);
+      return;
+    }
     if (A.temp.candidateIds.has(lineId)) A.temp.candidateIds.delete(lineId);
     else A.temp.candidateIds.add(lineId);
-    const line = A.lineById.get(lineId);
     if (jumpPage && line) {
       if (line.pageIndex !== A.ui.pageIndex) {
         A.ui.pageIndex = line.pageIndex;
@@ -996,12 +1116,35 @@
       toast("Tocá una línea del contenido, debajo del título de " + first.tipo + ".", "error");
       return;
     }
-    A.temp.contentOffset = Math.max(1, line.order - first.line.order);
-    A.temp.contentAnchorId = line.id;
-    A.pistas.contenido.inicio_offset = A.temp.contentOffset;
+    if (!A.temp.contentStartId || A.temp.contentEndId) {
+      A.temp.contentStartId = line.id;
+      A.temp.contentEndId = null;
+      A.temp.contentOffset = Math.max(1, line.order - first.line.order);
+      A.pistas.contenido.inicio_offset = A.temp.contentOffset;
+      A.pistas.contenido.ejemplo_rango = {
+        contenedor_linea_id: first.line.id,
+        inicio_linea_id: line.id,
+        fin_linea_id: null,
+      };
+      renderWizard();
+      updateOverlay();
+      toast("Inicio marcado. Ahora tocá la última línea del contenido.", "ok");
+      return;
+    }
+    const start = A.lineById.get(A.temp.contentStartId);
+    if (!start || line.order < start.order) {
+      toast("El fin debe estar en la misma línea o después del inicio.", "error");
+      return;
+    }
+    A.temp.contentEndId = line.id;
+    A.pistas.contenido.ejemplo_rango = {
+      contenedor_linea_id: first.line.id,
+      inicio_linea_id: start.id,
+      fin_linea_id: line.id,
+    };
     renderWizard();
     updateOverlay();
-    toast("Inicio de contenido ajustado. Se aplica a todos los contenedores.", "ok");
+    toast(`Rango marcado: ${line.order - start.order + 1} línea(s) de ejemplo.`, "ok");
   }
 
   /* ------------------------------------------------------------------ */
@@ -1135,14 +1278,15 @@
 
       case "estructura_confirmar": {
         const tipo = W.structTypes[W.structIndex] || "";
+        const parentTxt = A.temp.parentTipo ? ` dentro de ${esc(A.temp.parentTipo)}` : "";
         const lines = [...A.temp.candidateIds].map((id) => A.lineById.get(id)).filter(Boolean).sort((a, b) => a.order - b.order);
-        html = `<h2>Encontré ${lines.length} posible(s) ${esc(tipo)}</h2>
-          <p>Tocá una línea resaltada en el documento (o de la lista) para agregarla o quitarla. Cuando esté bien, confirmá.</p>
+        html = `<h2>Encontré ${lines.length} posible(s) ${esc(tipo)}${parentTxt}</h2>
+          <p>Comparé el patrón de tu ejemplo (numeración/etiqueta, formato, tamaño y ubicación). Tocá una línea resaltada en el documento o de la lista para agregarla o quitarla. Cuando esté bien, confirmá.</p>
           <div class="w-list">${lines.length ? lines.map((l) => `
             <button type="button" class="w-list-item on" data-a="toggle-candidate" data-line-id="${esc(l.id)}">
               <span class="box">☑</span><span>${esc(shortText(l.texto, 84))}</span><span class="pg">p. ${l.page}</span>
             </button>`).join("") : `<div class="w-message">No seleccionaste ninguna línea. Volvé a elegir un ejemplo o tocá una línea del documento.</div>`}</div>
-          <p class="hint">Las líneas que agregues desde el documento también cuentan como candidatas. El orden se toma del documento.</p>
+          <p class="hint">${A.temp.parentTipo ? `Sólo se muestran y agregan líneas dentro de <strong>${esc(A.temp.parentTipo)}</strong>; Fénix no inventa ${esc(tipo)} en otras secciones.` : "Sólo se muestran líneas con un patrón parecido al ejemplo que marcaste."} El orden se toma del documento.</p>
           <div class="wizard-actions">
             <button type="button" class="w-btn" data-a="struct-repick">Volver a elegir ejemplo</button>
             <button type="button" class="w-btn primary" data-a="struct-confirm" ${lines.length ? "" : "disabled"}>Confirmar estas ${lines.length}</button>
@@ -1152,16 +1296,15 @@
 
       case "estructura_padre": {
         const tipo = W.structTypes[W.structIndex] || "";
-        const currentParent = [...A.pistas.estructura.contenedores].reverse().find((c) => c.tipo === tipo && c.padre_tipo === W.parentChoice)?.padre_tipo;
         const options = [...W.parentOptions, "nivel_principal"];
         html = `<h2>¿${esc(tipo)} está debajo de qué?</h2>
-          <p>Ya marcaste: ${esc(W.parentOptions.join(", "))}. Decime la relación para armar la jerarquía.</p>
+          <p>Ya marcaste: ${esc(W.parentOptions.join(", "))}. Elegí dónde vive <strong>${esc(tipo)}</strong>; después buscamos el ejemplo y los parecidos <strong>sólo dentro</strong> de ese contenedor.</p>
           <div class="w-scale">${options.map((opt) => {
             const label = opt === "nivel_principal" ? "Es el nivel principal" : `Debajo de ${opt}`;
             const on = (W.parentChoice || "nivel_principal") === opt;
             return `<button type="button" class="${on ? "on" : ""}" data-a="struct-parent-set" data-parent="${esc(opt)}">${esc(label)}</button>`;
           }).join("")}</div>
-          <p class="hint">Sólo se muestran los niveles que ya marcaste. Si es un nivel principal, elegí «Es el nivel principal».</p>
+          <p class="hint">Sólo se muestran los niveles que ya marcaste. Un ${esc(tipo)} nunca se busca debajo de cualquier sección: respeta la jerarquía que elijas.</p>
           <div class="wizard-actions">
             <button type="button" class="w-btn primary" data-a="struct-parent-confirm">Confirmar jerarquía</button>
           </div>`;
@@ -1172,19 +1315,31 @@
         const layout = computeLayout();
         const first = firstContainerOccurrence();
         const firstTitle = first ? shortText(first.line.texto, 80) : "";
-        const firstPreview = layout.containers[0];
-        html = `<h2>Ahora el contenido</h2>
-          ${first ? `<p>Fénix ya ubicó los títulos. ¿Dónde empieza el contenido de <strong>${esc(first.tipo)}</strong> («${esc(firstTitle)}»)?</p>
-          <p>Tocá en el documento la <strong>primera línea del contenido</strong> de ese título. Si preferís la propuesta automática, tocá «Usar esta propuesta».</p>` : `<p>No hay contenedores confirmados; podés seguir con la bibliografía.</p>`}
+        const start = A.temp.contentStartId ? A.lineById.get(A.temp.contentStartId) : null;
+        const end = A.temp.contentEndId ? A.lineById.get(A.temp.contentEndId) : null;
+        let marksHtml = "";
+        if (first) {
+          if (!start) {
+            marksHtml = `<div class="w-message">Tocá en el documento la <strong>primera línea</strong> que querés que sea contenido de <strong>${esc(first.tipo)}</strong> («${esc(firstTitle)}»). Después te pido la última.</div>`;
+          } else if (!end) {
+            marksHtml = `<div class="w-message">Inicio marcado: «${esc(shortText(start.texto, 70))}». Ahora tocá la <strong>última línea</strong> del contenido que querés incluir.</div>`;
+          } else {
+            marksHtml = `<div class="w-message ok">Rango de ejemplo marcado: «${esc(shortText(start.texto, 45))}» → «${esc(shortText(end.texto, 45))}» · ${end.order - start.order + 1} línea(s).</div>`;
+          }
+        }
+        html = `<h2>Marcá el contenido de ejemplo</h2>
+          ${first ? `<p>Vos elegís las coordenadas del material: tocá la primera y la última línea del contenido de <strong>${esc(first.tipo)}</strong> («${esc(firstTitle)}»). Con ese rango de ejemplo, Fénix busca el mismo patrón en los demás contenedores confirmados.</p>${marksHtml}` : `<p>No hay contenedores confirmados; podés seguir con la bibliografía.</p>`}
           <div class="w-summary">
-            <div class="row-s"><div class="k">Contenedores detectados</div><div class="v">${layout.containers.length}</div></div>
-            <div class="row-s"><div class="k">Líneas de contenido</div><div class="v">${layout.containers.reduce((n, c) => n + (c.contenido_lineas || 0), 0)}</div></div>
-            ${firstPreview ? `<div class="row-s"><div class="k">Primer contenido</div><div class="v">${esc(shortText(firstPreview.texto_preview, 150))}</div></div>` : ""}
+            <div class="row-s"><div class="k">Contenedores confirmados</div><div class="v">${layout.containers.length}</div></div>
+            <div class="row-s"><div class="k">Líneas de contenido resultantes</div><div class="v">${layout.containers.reduce((n, c) => n + (c.contenido_lineas || 0), 0)}</div></div>
+            ${first ? `<div class="row-s"><div class="k">Rango de ejemplo</div><div class="v">${start && end ? `${start.order} → ${end.order} (${end.order - start.order + 1} líneas)` : "Sin terminar de marcar"}</div></div>` : ""}
           </div>
-          <p class="hint">El ajuste que hagas se aplica como desplazamiento inicial a todos los contenedores. Las bibliografías se excluyen del contenido cuando las marquemos.</p>
+          <p class="hint">Las líneas intermedias quedan dentro del rango. El resto de los contenedores usa tu ejemplo como patrón dentro de su propia jerarquía; las bibliografías se excluyen cuando las marquemos.</p>
           <div class="wizard-actions">
-            <button type="button" class="w-btn" data-a="content-auto">Usar propuesta automática</button>
-            <button type="button" class="w-btn primary" data-a="content-continue">Usar esta propuesta y seguir →</button>
+            ${start && end ? `<button type="button" class="w-btn primary" data-a="content-continue">Usar este rango y seguir →</button>
+              <button type="button" class="w-btn" data-a="content-reset">Reiniciar marcas</button>
+              <button type="button" class="w-btn ghost" data-a="content-auto">Usar propuesta automática</button>` : `${start ? `<button type="button" class="w-btn" data-a="content-reset">Reiniciar marcas</button>` : ""}
+              <button type="button" class="w-btn primary" data-a="content-auto">Usar propuesta automática</button>`}
           </div>`;
         break;
       }
@@ -1350,18 +1505,33 @@
     W.structIndex += 1;
     A.temp.exampleId = null;
     A.temp.candidateIds = new Set();
+    A.temp.parentTipo = null;
     if (W.structIndex >= W.structTypes.length) {
       if ((A.pistas.estructura.contenedores || []).length) {
         W.step = "contenido";
         A.temp.contentOffset = 1;
         A.temp.contentAnchorId = null;
+        A.temp.contentStartId = null;
+        A.temp.contentEndId = null;
         A.pistas.contenido.inicio_offset = 1;
+        A.pistas.contenido.ejemplo_rango = null;
       } else {
         W.step = "biblio_tipos";
       }
     } else {
       W.step = "estructura_ejemplo";
     }
+    renderAll();
+  }
+
+  function finishContentStep() {
+    A.pistas.contenido.rangos = computeLayout().containers.map((c) => ({
+      linea_id: c.linea_id,
+      inicio_linea_id: c.inicio_linea_id,
+      fin_linea_id: c.fin_linea_id,
+      lineas: c.contenido_lineas,
+    }));
+    W.step = "biblio_tipos";
     renderAll();
   }
 
@@ -1472,6 +1642,7 @@
       case "struct-repick":
         A.temp.exampleId = null;
         A.temp.candidateIds = new Set();
+        A.temp.parentTipo = null;
         W.step = "estructura_ejemplo";
         renderAll();
         break;
@@ -1486,23 +1657,14 @@
         const tipo = W.structTypes[W.structIndex] || "";
         const lines = [...A.temp.candidateIds].map((id) => A.lineById.get(id)).filter(Boolean).sort((a, b) => a.order - b.order);
         if (!lines.length) { toast("Agregá al menos una línea o volvé a elegir el ejemplo.", "error"); return; }
-        const prevTypes = uniq((A.pistas.estructura.contenedores || []).map((c) => c.tipo));
         A.pistas.estructura.contenedores.push({
           tipo,
           etiqueta: tipo,
           ejemplo_linea_id: A.temp.exampleId,
           lineas: lines.map((l) => l.id),
-          padre_tipo: null,
+          padre_tipo: A.temp.parentTipo || null,
         });
-        if (prevTypes.length) {
-          W.parentOptions = prevTypes;
-          W.parentChoice = "nivel_principal";
-          W.step = "estructura_padre";
-          // el tipo actual se identifica por W.structIndex; al confirmar se aplica al último agregado
-          renderAll();
-        } else {
-          advanceStructType();
-        }
+        advanceStructType();
         break;
       }
       case "struct-parent-set":
@@ -1510,26 +1672,62 @@
         renderAll();
         break;
       case "struct-parent-confirm": {
-        const last = [...(A.pistas.estructura.contenedores || [])].reverse().find((c) => c.tipo === (W.structTypes[W.structIndex] || ""));
-        if (last) last.padre_tipo = W.parentChoice === "nivel_principal" ? null : W.parentChoice;
-        advanceStructType();
+        const tipo = W.structTypes[W.structIndex] || "";
+        const parentTipo = W.parentChoice === "nivel_principal" ? null : W.parentChoice;
+        const example = A.temp.exampleId ? A.lineById.get(A.temp.exampleId) : null;
+        if (!example) { toast("Volvé a tocar un ejemplo en el documento.", "error"); return; }
+        if (parentTipo && !inParentIntervals(example, parentTipo)) {
+          toast(`Ese ejemplo no está dentro de ${parentTipo}. Tocá un ejemplo dentro de ${parentTipo}.`, "error", 3800);
+          A.temp.exampleId = null;
+          A.temp.candidateIds = new Set();
+          A.temp.parentTipo = null;
+          W.step = "estructura_ejemplo";
+          renderAll();
+          updateOverlay();
+          return;
+        }
+        A.temp.parentTipo = parentTipo;
+        const matches = findStructureCandidates(example, tipo, parentTipo);
+        A.temp.candidateIds = new Set(matches.map((l) => l.id));
+        W.step = "estructura_confirmar";
+        renderAll();
+        updateOverlay();
         break;
       }
       case "content-auto":
         A.temp.contentOffset = 1;
         A.temp.contentAnchorId = null;
+        A.temp.contentStartId = null;
+        A.temp.contentEndId = null;
         A.pistas.contenido.inicio_offset = 1;
-        renderAll();
+        A.pistas.contenido.ejemplo_rango = null;
+        finishContentStep();
         toast("Usando la propuesta automática de contenido.", "ok");
         break;
-      case "content-continue":
-        A.pistas.contenido.inicio_offset = Math.max(1, Number(A.temp.contentOffset || 1));
-        A.pistas.contenido.rangos = computeLayout().containers.map((c) => ({
-          linea_id: c.linea_id, inicio_linea_id: c.inicio_linea_id, fin_linea_id: c.fin_linea_id, lineas: c.contenido_lineas,
-        }));
-        W.step = "biblio_tipos";
-        renderAll();
+      case "content-reset":
+        A.temp.contentOffset = 1;
+        A.temp.contentStartId = null;
+        A.temp.contentEndId = null;
+        A.pistas.contenido.inicio_offset = 1;
+        A.pistas.contenido.ejemplo_rango = null;
+        renderWizard();
+        updateOverlay();
         break;
+      case "content-continue": {
+        const first = firstContainerOccurrence();
+        const start = A.temp.contentStartId ? A.lineById.get(A.temp.contentStartId) : null;
+        const end = A.temp.contentEndId ? A.lineById.get(A.temp.contentEndId) : null;
+        if (!first || !start || !end) { toast("Marcá primero la línea inicial y la última línea del contenido de ejemplo.", "error"); return; }
+        A.temp.contentOffset = Math.max(1, start.order - first.line.order);
+        A.pistas.contenido.inicio_offset = A.temp.contentOffset;
+        A.pistas.contenido.ejemplo_rango = {
+          contenedor_linea_id: first.line.id,
+          inicio_linea_id: start.id,
+          fin_linea_id: end.id,
+        };
+        finishContentStep();
+        break;
+      }
       case "biblio-back-types":
         W.step = "biblio_tipos";
         A.temp = defaultTemp();
