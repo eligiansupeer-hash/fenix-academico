@@ -77,9 +77,12 @@ Todo el procesamiento pesado es local en el dispositivo:
   sin exponer botones ni jerga técnica en la interfaz del usuario;
 - widget del avatar: en la portada sólo se ve el círculo redondo (58 px) anclado
   al borde inferior visible con `visualViewport`; la tarjeta con las primeras
-  indicaciones se despliega recién al cargar el documento, se puede colapsar a
-  la burbuja y arrastrar. La barra inferior de `/revision` usa el mismo anclaje
-  `--vv-top/--vv-height` para no quedar bajo la barra de Chrome;
+  indicaciones se despliega recién al cargar el documento, tiene scroll interno,
+  se puede arrastrar, colapsar a la burbuja y redimensionar con el tirador
+  diagonal superior izquierdo (conserva el tamaño al colapsar/reexpandir). La
+  barra inferior de `/revision` usa el mismo anclaje `--vv-top/--vv-height` para
+  no quedar bajo la barra de Chrome. En metadatos, la sugerencia se muestra
+  sólo como texto; la única caja de edición aparece al tocar «Corregir»;
 - parser determinista local que detecta metadatos y usa las pistas del usuario
   (tipos de contenedor, ejemplo tocado, candidatos confirmados, inicio del
   contenido, tipos de bibliografía, ejemplo y ubicación — incluida la opción

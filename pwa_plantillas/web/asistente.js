@@ -69,6 +69,7 @@
     biblioTypes: [],
     biblioIndex: 0,
     biblioLocChoice: "",
+    metaEditing: false,
     sendError: "",
     sending: false,
     receipt: null,
@@ -80,6 +81,7 @@
     tesseractPromise: null,
     toastTimer: null,
     processingDepth: 0,
+    avatarSize: null,
   };
 
   function defaultPistas() {
@@ -110,6 +112,7 @@
     W.biblioTypes = [];
     W.biblioIndex = 0;
     W.biblioLocChoice = "";
+    W.metaEditing = false;
     W.sendError = "";
     W.sending = false;
   }
@@ -1056,28 +1059,50 @@
         const field = META_FIELDS[Math.min(W.metaIndex, META_FIELDS.length - 1)];
         const saved = A.pistas.metadatos[field.key];
         const detected = A.detectedMeta[field.key] || "";
+        const savedIsCorrection = Boolean(saved && saved.confirmado && saved.aparece && typeof saved.valor === "string" && saved.valor.trim() && saved.valor !== detected);
         const value = saved && typeof saved.valor === "string" ? saved.valor : detected;
+        const hasValue = Boolean(String(value || "").trim());
+        const suggestionLabel = savedIsCorrection ? "Tu corrección" : "Sugerido por Fénix";
         if (field.libre) {
-          html = `<h2>¿Qué otro dato aparece?</h2>
-            <p>Además de los anteriores, mirá la portada. ¿Hay algún otro dato que Fénix debería tener en cuenta? (Podés escribirlo acá; si no hay nada más, tocá «No hay más datos»).</p>
-            <div class="w-label">Otros datos visibles en la portada</div>
-            <textarea id="w-meta-otros" rows="3" placeholder="Ej.: resolución, plan de estudios, cantidad de horas, observaciones…">${esc(value)}</textarea>
-            <div class="w-message">Podés escribir texto libre. Esto queda como pista tuya, no como verdad automática.</div>
+          if (W.metaEditing) {
+            html = `<h2>Agregar otro dato</h2>
+              <p>Escribilo acá. Si preferís no agregar nada, cancelá.</p>
+              <div class="w-label">Otros datos visibles en la portada</div>
+              <textarea id="w-meta-otros" rows="3" placeholder="Ej.: resolución, plan de estudios, cantidad de horas, observaciones…">${esc(value)}</textarea>
+              <div class="wizard-actions">
+                ${W.metaIndex > 0 ? `<button type="button" class="w-btn" data-a="meta-back">← Atrás</button>` : ""}
+                <button type="button" class="w-btn" data-a="meta-edit-cancel">Cancelar</button>
+                <button type="button" class="w-btn primary" data-a="meta-confirm">Guardar y continuar</button>
+              </div>`;
+          } else {
+            html = `<h2>¿Qué otro dato aparece?</h2>
+              <p>Además de los anteriores, mirá la portada. ¿Hay algún otro dato que Fénix debería tener en cuenta?</p>
+              ${hasValue ? `<div class="detected"><span class="k">Otros datos</span><span class="detected-value">${esc(value)}</span></div>` : `<p class="hint">No agregaste otros datos todavía.</p>`}
+              <div class="wizard-actions">
+                ${W.metaIndex > 0 ? `<button type="button" class="w-btn" data-a="meta-back">← Atrás</button>` : ""}
+                <button type="button" class="w-btn" data-a="meta-skip-otros">No hay más datos</button>
+                <button type="button" class="w-btn primary" data-a="meta-edit">✎ ${hasValue ? "Corregir" : "Agregar dato"}</button>
+              </div>`;
+          }
+        } else if (W.metaEditing) {
+          html = `<h2>Corregir ${esc(field.label.toLowerCase())}</h2>
+            <p>Escribí el dato tal como aparece en el documento y guardalo.</p>
+            <div class="w-label">${esc(field.label)}</div>
+            <input type="text" id="w-meta-input" value="${esc(value)}" placeholder="Escribí el dato tal como aparece en el documento…" autocomplete="off">
             <div class="wizard-actions">
-              <button type="button" class="w-btn" data-a="meta-back">← Atrás</button>
-              <button type="button" class="w-btn" data-a="meta-skip-otros">No hay más datos</button>
-              <button type="button" class="w-btn primary" data-a="meta-confirm">Guardar y continuar</button>
+              ${W.metaIndex > 0 ? `<button type="button" class="w-btn" data-a="meta-back">← Atrás</button>` : ""}
+              <button type="button" class="w-btn" data-a="meta-edit-cancel">Cancelar</button>
+              <button type="button" class="w-btn primary" data-a="meta-confirm">Guardar</button>
             </div>`;
         } else {
           html = `<h2>Mirá la página 1: ¿aparece ${esc(field.label.toLowerCase())}?</h2>
-            ${detected ? `<div class="detected"><span class="k">Sugerido por Fénix</span>${esc(detected)}</div>` : `<p class="hint">No lo encontré automáticamente. Si aparece en el documento, escribilo o corregilo acá abajo; si no aparece, tocá «No aparece».</p>`}
-            <div class="w-label">${esc(field.label)}</div>
-            <input type="text" id="w-meta-input" value="${esc(value)}" placeholder="Escribí el dato tal como aparece en el documento…" autocomplete="off">
-            <p class="hint">Si Fénix lo detectó mal, corregilo antes de confirmar. También podés moverte entre páginas con ◀ ▶.</p>
+            ${hasValue ? `<div class="detected"><span class="k">${esc(suggestionLabel)}</span><span class="detected-value">${esc(value)}</span></div>` : `<p class="hint">No encontramos una sugerencia automática. Podés escribir el dato o marcar que no aparece.</p>`}
+            <p class="hint">Si está bien, confirmalo. Si Fénix lo detectó mal o no aparece, usá las opciones de abajo.</p>
             <div class="wizard-actions">
               ${W.metaIndex > 0 ? `<button type="button" class="w-btn" data-a="meta-back">← Atrás</button>` : ""}
               <button type="button" class="w-btn" data-a="meta-absent">No aparece</button>
-              <button type="button" class="w-btn primary" data-a="meta-confirm">✓ Sí, es este</button>
+              <button type="button" class="w-btn" data-a="meta-edit">✎ ${hasValue ? "Corregir" : "Escribir dato"}</button>
+              ${hasValue ? `<button type="button" class="w-btn primary" data-a="meta-confirm">✓ Sí, es este</button>` : ""}
             </div>`;
         }
         break;
@@ -1309,6 +1334,7 @@
   /* ------------------------------------------------------------------ */
 
   function advanceMeta() {
+    W.metaEditing = false;
     W.metaIndex += 1;
     if (W.metaIndex >= META_FIELDS.length) {
       W.step = "estructura_tipos";
@@ -1360,10 +1386,17 @@
     switch (action) {
       case "meta-confirm": {
         const field = META_FIELDS[Math.min(W.metaIndex, META_FIELDS.length - 1)];
-        const input = field.libre ? $("w-meta-otros") : $("w-meta-input");
-        const val = String(input && input.value || "").trim();
-        if (!field.libre && !val) { toast("Escribí el dato o tocá «No aparece».", "error"); return; }
         const det = A.detectedMeta[field.key] || "";
+        let val = "";
+        if (W.metaEditing) {
+          const input = field.libre ? $("w-meta-otros") : $("w-meta-input");
+          val = String(input && input.value || "").trim();
+          if (!field.libre && !val) { toast("Escribí el dato o tocá «No aparece».", "error"); return; }
+        } else {
+          const saved = A.pistas.metadatos[field.key];
+          val = String(saved && typeof saved.valor === "string" ? saved.valor : det).trim();
+          if (!val) { toast("No hay un dato sugerido para confirmar. Tocá «Escribir dato» o «No aparece».", "error"); return; }
+        }
         A.pistas.metadatos[field.key] = {
           valor: val,
           aparece: Boolean(val),
@@ -1375,22 +1408,38 @@
           // además de guardar el texto libre, dejamos una pista legible
           A.pistas.metadatos[field.key].etiqueta = "otros_visibles";
         }
+        W.metaEditing = false;
         advanceMeta();
         break;
       }
+      case "meta-edit": {
+        W.metaEditing = true;
+        renderWizard();
+        setTimeout(() => {
+          const el = $("w-meta-input") || $("w-meta-otros");
+          if (el) { try { el.focus(); } catch (_) {} }
+        }, 40);
+        break;
+      }
+      case "meta-edit-cancel":
+        W.metaEditing = false;
+        renderWizard();
+        break;
       case "meta-absent": {
         const field = META_FIELDS[Math.min(W.metaIndex, META_FIELDS.length - 1)];
         A.pistas.metadatos[field.key] = { valor: "", aparece: false, confirmado: true, fuente: "usuario", pagina: 1 };
+        W.metaEditing = false;
         advanceMeta();
         break;
       }
       case "meta-skip-otros": {
         A.pistas.metadatos.otros_visibles = { valor: "", aparece: false, confirmado: true, fuente: "usuario", pagina: 1 };
+        W.metaEditing = false;
         advanceMeta();
         break;
       }
       case "meta-back": {
-        if (W.metaIndex > 0) { W.metaIndex -= 1; renderAll(); }
+        if (W.metaIndex > 0) { W.metaEditing = false; W.metaIndex -= 1; renderAll(); }
         break;
       }
       case "struct-types-continue": {
@@ -1810,6 +1859,11 @@
     card.style.top = "";
     card.style.right = "";
     card.style.bottom = "";
+    if (state.avatarSize) {
+      card.style.width = state.avatarSize.w + "px";
+      card.style.height = state.avatarSize.h + "px";
+      card.classList.add("resized");
+    }
     setAvatarToggleState(false);
     if (launch && wasCollapsed) {
       card.classList.remove("launching");
@@ -1822,12 +1876,17 @@
   function collapseAvatar() {
     const card = $("avatar-card");
     if (!card) return;
+    if (!card.classList.contains("collapsed") && card.classList.contains("resized")) {
+      state.avatarSize = { w: card.offsetWidth, h: card.offsetHeight };
+    }
     card.classList.add("collapsed");
-    card.classList.remove("detached", "launching", "dragging");
+    card.classList.remove("detached", "launching", "dragging", "resizing", "resized");
     card.style.left = "";
     card.style.top = "";
     card.style.right = "";
     card.style.bottom = "";
+    card.style.width = "";
+    card.style.height = "";
     setAvatarToggleState(true);
   }
 
@@ -1895,6 +1954,53 @@
       e.preventDefault();
       expandAvatar(true);
     });
+    const resize = $("avatar-resize");
+    if (resize) {
+      let resizing = null;
+      resize.addEventListener("pointerdown", (e) => {
+        if (card.classList.contains("collapsed")) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = card.getBoundingClientRect();
+        resizing = {
+          x: e.clientX, y: e.clientY,
+          w: rect.width, h: rect.height,
+          right: rect.right, bottom: rect.bottom,
+        };
+        card.classList.add("resizing");
+        try { resize.setPointerCapture(e.pointerId); } catch (_) {}
+      });
+      resize.addEventListener("pointermove", (e) => {
+        if (!resizing) return;
+        e.preventDefault();
+        const vv = window.visualViewport;
+        const visTop = vv ? vv.offsetTop : 0;
+        const dx = e.clientX - resizing.x;
+        const dy = e.clientY - resizing.y;
+        const minW = 250;
+        const minH = 190;
+        const maxW = Math.max(minW, Math.min(window.innerWidth - 8, resizing.right) - 8);
+        const maxH = Math.max(minH, resizing.bottom - visTop - 8);
+        const w = Math.min(maxW, Math.max(minW, resizing.w - dx));
+        const h = Math.min(maxH, Math.max(minH, resizing.h - dy));
+        card.classList.add("detached", "resized");
+        card.style.width = w + "px";
+        card.style.height = h + "px";
+        card.style.left = (resizing.right - w) + "px";
+        card.style.top = (resizing.bottom - h) + "px";
+        card.style.right = "auto";
+        card.style.bottom = "auto";
+      });
+      const endResize = (e) => {
+        if (!resizing) return;
+        resizing = null;
+        card.classList.remove("resizing");
+        state.avatarSize = { w: card.offsetWidth, h: card.offsetHeight };
+        try { resize.releasePointerCapture(e.pointerId); } catch (_) {}
+      };
+      resize.addEventListener("pointerup", endResize);
+      resize.addEventListener("pointercancel", endResize);
+    }
   }
 
   /* ------------------------------------------------------------------ */
