@@ -273,6 +273,15 @@ export class FenixDO {
         "slug TEXT NOT NULL, n INTEGER NOT NULL, ct TEXT NOT NULL, body BLOB NOT NULL, " +
         "PRIMARY KEY (slug, n))"
     );
+    // Bandeja de ingesta desde la PWA local: SOLO texto plano/JSON pequeño, nunca
+    // el archivo original. Si la compu está apagada, los paquetes quedan acá
+    // (almacenamiento SQLite del Durable Object, sin costo extra) hasta que el
+    // poller de la compu los retira y confirma con ack.
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS ingesta (" +
+        "id TEXT PRIMARY KEY, creado TEXT NOT NULL, estado TEXT NOT NULL, " +
+        "resumen TEXT NOT NULL, payload TEXT NOT NULL)"
+    );
   }
 
   /* ---- almacenamiento sincrónico ---- */
@@ -411,10 +420,122 @@ export class FenixDO {
     return json({ ok: true, token, slot: device.slot, label: device.label });
   }
 
+  /* ---- bandeja de ingesta de la PWA local (texto plano, sin originales) ---- */
+  async handleIngesta(request) {
+    let body;
+    try {
+      body = await readJson(request, 1_300_000);
+    } catch (e) {
+      const msg = String(e && e.message ? e.message : "Solicitud inválida");
+      if (msg === "payload_demasiado_grande") {
+        return fail("El texto plano supera el máximo de la bandeja (1,3 MB de caracteres)", 413);
+      }
+      return fail("Solicitud inválida", 400);
+    }
+    let serialized;
+    try {
+      serialized = JSON.stringify(body);
+    } catch (_) {
+      return fail("Paquete no serializable", 400);
+    }
+    if (textByteLength(serialized) > 1_500_000) {
+      return fail("El paquete de texto plano supera 1,5 MB; dividí el material o reducí páginas", 413);
+    }
+    // Defensa explícita: la PWA local manda texto/JSON; nunca binarios ni base64
+    // de documentos originales. Si aparece un campo de archivo, se rechaza.
+    if (
+      Object.prototype.hasOwnProperty.call(body, "archivo") ||
+      Object.prototype.hasOwnProperty.call(body, "original_base64") ||
+      Object.prototype.hasOwnProperty.call(body, "pdf_base64")
+    ) {
+      return fail("La bandeja sólo acepta texto plano, no documentos originales", 400);
+    }
+    const rowCount = [...this.sql.exec("SELECT COUNT(*) AS n FROM ingesta WHERE estado = 'pendiente'")];
+    const pendientes = Number(rowCount.length ? rowCount[0].n : 0);
+    if (pendientes >= 100) {
+      return fail("La bandeja de ingesta está llena; reintentá más tarde", 429);
+    }
+    const programa = body.programa && typeof body.programa === "object" ? body.programa : {};
+    const paginas = Array.isArray(programa.paginas) ? programa.paginas : [];
+    const texto = String(programa.texto_plano || "");
+    const palabras = texto.trim() ? texto.trim().split(/\s+/).length : 0;
+    const materiales = Array.isArray(body.materiales) ? body.materiales : [];
+    const pistas = programa.pistas && typeof programa.pistas === "object" ? programa.pistas : {};
+    const estructura = pistas.estructura && typeof pistas.estructura === "object" ? pistas.estructura : {};
+    const bibliografia = pistas.bibliografia && typeof pistas.bibliografia === "object" ? pistas.bibliografia : {};
+    const resumen = {
+      programa: String(programa.nombre_archivo || "programa"),
+      paginas: paginas.length,
+      palabras,
+      materiales: materiales.length,
+      contenedores: Array.isArray(estructura.contenedores) ? estructura.contenedores.length : 0,
+      bibliografias: Array.isArray(bibliografia.tipos) ? bibliografia.tipos.length : 0,
+    };
+    const id = "ing_" + Date.now().toString(36) + "_" + randomHex(4);
+    const creado = nowIso();
+    this.sql.exec(
+      "INSERT INTO ingesta (id, creado, estado, resumen, payload) VALUES (?, ?, ?, ?, ?)",
+      id,
+      creado,
+      "pendiente",
+      JSON.stringify(resumen),
+      serialized
+    );
+    return json({
+      ok: true,
+      id,
+      estado: "pendiente",
+      destino: "bandeja_nube",
+      creado,
+      bytes: textByteLength(serialized),
+      resumen,
+      mensaje: "Recibido en la bandeja de texto plano. Si la compu está encendida se retira automáticamente; si no, queda guardado en la nube para cuando vuelva.",
+    });
+  }
+
   /* ---- administración (compu) ---- */
   async handleAdmin(request, url) {
     if (!(await this.isAdmin(request))) return fail("No autorizado", 401);
     const path = url.pathname;
+    if (path === "/api/admin/ingesta/pendientes" && request.method === "GET") {
+      const rows = [...this.sql.exec(
+        "SELECT id, creado, estado, resumen FROM ingesta WHERE estado = 'pendiente' ORDER BY creado LIMIT 20"
+      )];
+      const pendientes = rows.map((r) => ({
+        id: r.id,
+        creado: r.creado,
+        estado: r.estado,
+        resumen: (() => {
+          try { return JSON.parse(r.resumen); } catch (_) { return {}; }
+        })(),
+      }));
+      return json({ pendientes, total: pendientes.length });
+    }
+    const ingestMatch = /^\/api\/admin\/ingesta\/([a-z0-9_]+)(?:\/(ack))?$/.exec(path);
+    if (ingestMatch) {
+      const id = ingestMatch[1];
+      const sub = ingestMatch[2] || "";
+      if (!sub && request.method === "GET") {
+        const rows = [...this.sql.exec(
+          "SELECT id, creado, estado, resumen, payload FROM ingesta WHERE id = ?",
+          id
+        )];
+        if (!rows.length) return fail("Ingesta inexistente", 404);
+        const r = rows[0];
+        let payload = null;
+        try { payload = JSON.parse(r.payload); } catch (_) { payload = null; }
+        let resumen = {};
+        try { resumen = JSON.parse(r.resumen); } catch (_) { resumen = {}; }
+        return json({ id: r.id, creado: r.creado, estado: r.estado, resumen, payload });
+      }
+      if (sub === "ack" && request.method === "POST") {
+        const rows = [...this.sql.exec("SELECT id FROM ingesta WHERE id = ?", id)];
+        if (!rows.length) return fail("Ingesta inexistente", 404);
+        this.sql.exec("DELETE FROM ingesta WHERE id = ?", id);
+        return json({ ok: true, id, eliminado_en_nube: true });
+      }
+      return fail("No encontrado", 404);
+    }
     if (path === "/api/admin/devices" && request.method === "GET") {
       const slots = {};
       for (const slot of SLOTS) {
@@ -828,6 +949,7 @@ export class FenixDO {
     const url = new URL(request.url);
     const path = url.pathname;
     if (request.method === "OPTIONS") return new Response(null, { status: 204 });
+    if (path === "/api/ingesta" && request.method === "POST") return await this.handleIngesta(request);
     if (path === "/api/activate" && request.method === "POST") return await this.handleActivate(request);
     if (path.startsWith("/api/admin/")) return await this.handleAdmin(request, url);
     if (
@@ -858,14 +980,21 @@ export class FenixDO {
 /* ------------------------------------------------------------------------- */
 
 function serveAsset(path, headOnly = false) {
-  const key = path === "/" ? "/index.html" : path;
+  let key = path === "/" ? "/index.html" : path;
+  if (key === "/asistente" || key === "/usuario" || key === "/subir") key = "/asistente.html";
   const asset = Object.prototype.hasOwnProperty.call(ASSETS, key) ? ASSETS[key] : null;
   if (!asset) return null;
   return new Response(headOnly ? null : asset.body, {
     headers: {
       "content-type": asset.type,
       "cache-control":
-        key === "/sw.js" || key === "/index.html" || key === "/app.js" || key === "/styles.css"
+        key === "/sw.js" ||
+        key === "/index.html" ||
+        key === "/app.js" ||
+        key === "/styles.css" ||
+        key === "/asistente.html" ||
+        key === "/asistente.js" ||
+        key === "/asistente.css"
           ? "no-cache"
           : "public, max-age=300",
       "x-content-type-options": "nosniff",
@@ -881,7 +1010,7 @@ function withSecurity(resp) {
   if (!headers.has("content-security-policy")) {
     headers.set(
       "content-security-policy",
-      "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+      "default-src 'self'; img-src 'self' data: blob: https://api.dicebear.com; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; connect-src 'self' https://cdn.jsdelivr.net https://tessdata.projectnaptha.com; manifest-src 'self'; worker-src 'self' blob: https://cdn.jsdelivr.net; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     );
   }
   headers.set("permissions-policy", "camera=(), microphone=(), geolocation=()");

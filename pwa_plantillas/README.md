@@ -63,8 +63,44 @@ defecto). Nada de eso se imprime ni se incluye en el frontend.
    publicada (deja backup); si el local cambió, guarda propuesta + conflicto en
    `verdad/propuestas/` y no toca el archivo local.
 
+## Asistente local de carga (`/asistente.html`)
+
+Flujo para usuarios finales: suben un PDF o DOCX y un asistente con avatar
+flotante (DiceBear API gratuita, estilo Notionists) los guía con preguntas de a
+una. Todo el procesamiento pesado es local en el dispositivo:
+
+- renderizado con PDF.js; DOCX con Mammoth; vista del documento con líneas
+  clickeables para marcar ejemplos y candidatos;
+- OCR local opcional con Tesseract.js/WASM para páginas escaneadas;
+- parser determinista local que detecta metadatos y usa las pistas del usuario
+  (tipos de contenedor, ejemplo tocado, candidatos confirmados, inicio del
+  contenido, tipos de bibliografía, ejemplo y ubicación — incluida la opción
+  «debajo de» sólo con los contenedores marcados);
+- el original nunca se sube ni se persiste en IndexedDB/OPFS: vive en memoria
+  durante la sesión y, tras el envío exitoso, se destruyen PDF.js, páginas,
+  líneas y canvas (`limpiarDocumentoLocal`); la pantalla muestra el recibo y
+  ofrece «Procesar otro programa».
+
+### Bandeja de ingesta en la nube y poller de la compu
+
+`POST /api/ingesta` (público, sólo prototipo) acepta únicamente JSON con texto
+plano + pistas + borrador: rechaza campos `archivo`/`*_base64`, limita a 1,3 MB
+de caracteres / 1,5 MB en bytes, y guarda hasta 100 pendientes en la tabla
+SQLite del Durable Object (sin sumar credenciales ni salir del tier gratuito).
+`GET /api/admin/ingesta/pendientes`, `GET /api/admin/ingesta/<id>` y
+`POST /api/admin/ingesta/<id>/ack` son los endpoints admin que usa la compu.
+
+`tools/ingesta_poller.py` retira paquetes pendientes cada 15 s, los guarda
+atómicamente en `$FENIX_HOME/ingesta/<id>.json` y confirma el ack (la nube borra
+el payload). Si la compu está apagada, los paquetes quedan en la bandeja hasta
+que vuelva. Servicio de usuario instalado:
+`~/.config/systemd/user/fenix-ingesta-poller.service`
+(`systemctl --user status fenix-ingesta-poller`).
+
+Pruebas: `pytest -q tests/test_ingesta_poller.py tests/test_nube.py`.
+
 ## Pruebas
 
-- `pytest -q tests/test_nube.py`: hash canónico, firma al traer, conflictos y
-  activos embebidos.
+- `pytest -q tests/test_nube.py tests/test_ingesta_poller.py`: hash canónico,
+  firma al traer, conflictos, activos embebidos y retiro/ack de la bandeja.
 - `pytest -q`: suite completa del proyecto.

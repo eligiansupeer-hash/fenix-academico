@@ -1,0 +1,15 @@
+[Unit]
+Description=Fenix - poller de bandeja de ingesta (solo texto plano)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/eli/proyectos/fenix-academico
+ExecStart=/home/eli/proyectos/fenix-academico/.venv/bin/python /home/eli/proyectos/fenix-academico/tools/ingesta_poller.py --loop --interval 15
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

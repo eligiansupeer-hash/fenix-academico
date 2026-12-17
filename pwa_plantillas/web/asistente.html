@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1f4f6f">
+  <title>Fénix · Subí tu programa</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/asistente.css">
+  <script type="module" src="/asistente.js"></script>
+</head>
+<body class="asistente-body">
+  <header class="a-topbar">
+    <a class="a-brand" href="/asistente.html">
+      <span class="a-brand-mark">F</span>
+      <span>
+        <strong>Fénix · Asistente local</strong>
+        <small>Procesá tu programa de cátedra en tu dispositivo</small>
+      </span>
+    </a>
+    <a class="a-link" href="/">Revisión</a>
+  </header>
+
+  <main id="a-main">
+    <section id="upload-screen" class="upload-screen">
+      <div class="upload-card">
+        <div class="upload-illo" aria-hidden="true">📄✨</div>
+        <h1>Subí tu programa de cátedra para ser procesado</h1>
+        <p class="upload-lead">Fénix te acompaña paso a paso: vos marcás los datos importantes y el parser local arma el borrador en tu dispositivo.</p>
+        <div id="upload-receipt" class="upload-receipt hidden"></div>
+        <label class="upload-btn" for="file-input" id="upload-label">
+          <span>📂</span> Elegir archivo (PDF o DOCX)
+        </label>
+        <input id="file-input" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
+        <p class="upload-note">El archivo se renderiza, se lee y —si hace falta— se le aplica OCR <strong>localmente en este dispositivo</strong>. No se sube el original: cuando lo enviás al sistema sólo viaja texto plano y tus pistas. Después del envío, la copia de trabajo de la PWA se elimina; tu archivo original queda en la carpeta de tu teléfono.</p>
+        <p class="upload-credit">Avatar por <a href="https://www.dicebear.com/" target="_blank" rel="noopener">DiceBear</a> (estilo Notionists, API gratuita open source).</p>
+      </div>
+    </section>
+
+    <section id="workspace" class="workspace hidden">
+      <div class="doc-toolbar">
+        <div class="doc-toolbar-info">
+          <strong id="doc-name" class="doc-name">—</strong>
+          <span id="doc-meta" class="doc-meta">—</span>
+        </div>
+        <div class="doc-toolbar-controls">
+          <button id="doc-prev" class="doc-nav-btn" type="button" title="Página anterior" aria-label="Página anterior">◀</button>
+          <span id="doc-page-indicator" class="doc-page-indicator">1 / 1</span>
+          <button id="doc-next" class="doc-nav-btn" type="button" title="Página siguiente" aria-label="Página siguiente">▶</button>
+          <button id="doc-ocr-btn" class="doc-nav-btn doc-ocr-btn" type="button" title="Aplicar OCR local a esta página">OCR local</button>
+        </div>
+      </div>
+      <div id="doc-status" class="doc-status"></div>
+      <div id="doc-page-host" class="doc-page-host">
+        <div class="doc-empty">Cargando documento…</div>
+      </div>
+    </section>
+  </main>
+
+  <aside id="avatar-card" class="avatar-card" aria-live="polite">
+    <div class="avatar-head" id="avatar-drag-handle" title="Arrastrame para mover esta ventana">
+      <div class="avatar-face">
+        <img id="avatar-img" alt="Avatar de Fénix">
+      </div>
+      <div class="avatar-title">
+        <strong>Fénix</strong>
+        <span id="avatar-state">Asistente local</span>
+      </div>
+      <button id="avatar-toggle" class="avatar-toggle" type="button" aria-label="Minimizar o expandir asistente">—</button>
+    </div>
+    <div class="avatar-body" id="avatar-body">
+      <div id="wizard-progress" class="wizard-progress"></div>
+      <div id="wizard-content" class="wizard-content"></div>
+    </div>
+  </aside>
+
+  <div id="processing" class="processing hidden" role="status" aria-live="polite">
+    <div class="processing-box">
+      <div class="spinner"></div>
+      <div id="processing-text">Procesando en tu dispositivo…</div>
+    </div>
+  </div>
+  <div id="a-toast" class="a-toast hidden" role="status"></div>
+</body>
+</html>
