@@ -4,14 +4,19 @@
   --vv-height: 100dvh;
   --avatar-size: 58px;
 }
-.file-input-hidden {
-  position: absolute !important;
-  width: 1px !important;
-  height: 1px !important;
-  opacity: 0 !important;
-  overflow: hidden !important;
-  pointer-events: none !important;
-  left: -9999px !important;
+.file-input-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-height: 0;
+  cursor: pointer;
+  z-index: 2;
+  font-size: 0;
 }
 .asistente-body {
   padding-bottom: 0;
@@ -50,11 +55,13 @@
 .upload-card h1 { font-size: 22px; line-height: 1.2; margin: 0 0 8px; color: var(--accent); }
 .upload-lead { font-size: 14px; color: var(--muted); margin: 0 0 16px; }
 .upload-btn {
+  position: relative; overflow: hidden;
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   width: 100%; min-height: 56px; padding: 12px 16px; border-radius: 14px;
   background: var(--accent); color: #fff; font-size: 16px; font-weight: 800; cursor: pointer;
   box-shadow: var(--shadow); margin: 4px 0 14px;
 }
+.upload-btn > span { pointer-events: none; }
 .upload-btn:active { transform: translateY(1px); }
 .upload-note { font-size: 12px; color: var(--muted); text-align: left; line-height: 1.5; margin: 0 0 10px; }
 .upload-credit { font-size: 10px; color: var(--muted); margin: 0; }

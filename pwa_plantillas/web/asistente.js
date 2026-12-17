@@ -740,7 +740,7 @@
       receipt.innerHTML = `<strong>✅ Recibido · tu programa ya está en camino</strong>
         <div>Recibimos tu programa para analizarlo. Podés cerrar esta pantalla cuando quieras.</div>
         <div class="tiny" style="margin-top:5px">El documento original no se subió ni se guardó en la app: sigue en tu teléfono.</div>`;
-      $("upload-label").innerHTML = `<span>📂</span> Procesar otro programa`;
+      $("upload-label-content").innerHTML = `<span>📂</span> Procesar otro programa`;
     } else if (A.pages.length) {
       upload.classList.add("hidden");
       workspace.classList.remove("hidden");
@@ -749,7 +749,7 @@
       upload.classList.remove("hidden");
       workspace.classList.add("hidden");
       receipt.classList.add("hidden");
-      $("upload-label").innerHTML = `<span>📂</span> Elegir archivo (PDF o DOCX)`;
+      $("upload-label-content").innerHTML = `<span>📂</span> Elegir archivo (PDF o DOCX)`;
     }
   }
 

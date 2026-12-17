@@ -1,4 +1,4 @@
-const CACHE = "fenix-plantillas-shell-v8";
+const CACHE = "fenix-plantillas-shell-v9";
 const SHELL = ["/", "/index.html", "/app.js", "/styles.css", "/manifest.webmanifest", "/icon.svg", "/asistente.html", "/asistente.css", "/asistente.js"];
 
 self.addEventListener("install", (event) => {
