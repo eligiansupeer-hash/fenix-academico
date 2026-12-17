@@ -60,6 +60,9 @@
     section: "documento",
     expanded: new Set(),
     notesFilter: "all",
+    notesCardFilter: null,
+    modalParentIdent: null,
+    perteneceCardIdent: null,
     online: navigator.onLine !== false,
     syncing: false,
     conflict: null,
@@ -95,6 +98,75 @@
   function nowIso() { return new Date().toISOString(); }
   function $(sel) { return document.querySelector(sel); }
   function uid(prefix) { return prefix + Math.random().toString(36).slice(2, 9); }
+  function uniq(values) { return [...new Set(values.filter((v) => v !== null && v !== undefined && String(v) !== ""))]; }
+  function textoCorto(value, max = 220) {
+    const s = String(value ?? "").replace(/\s+/g, " ").trim();
+    return s.length > max ? s.slice(0, max - 1) + "…" : s;
+  }
+  function valorVisible(value) {
+    if (value === null || value === undefined) return "—";
+    const s = String(value);
+    return s.trim() ? s : "—";
+  }
+  function datalistHtml(id, values) {
+    return `<datalist id="${esc(id)}">${uniq(values).map((v) => `<option value="${esc(v)}"></option>`).join("")}</datalist>`;
+  }
+  function allCardCategories() {
+    const cards = (S.truth && S.truth.tarjetas_ui) || [];
+    return uniq([
+      ...CONTENT_CATS,
+      ...STRUCT_LEVELS,
+      ...cards.flatMap((c) => [c && c.categoria, c && c.categoria_estructura]),
+      ...((S.truth && S.truth.orden_corpus) || []).flatMap((o) => [o && o.categoria_contenido, o && o.categoria_estructura]),
+    ].map((v) => String(v || "").trim()));
+  }
+  function antiSuggestions(card) {
+    return uniq([
+      "no contiene material útil", "otro", "cita", "tabla", "tabla_cronograma",
+      "cronograma", "portada_metadatos", "portada", "encabezado repetido",
+      "encabezado_repetido", "pie_repetido", "pie de página repetido",
+      "figura_imagen", "firma", "encabezado_tabla", "leyenda_tabla",
+      ...CONTENT_CATS,
+      card && card.categoria,
+      card && card.anti_tipo,
+      ...((S.truth && S.truth.tarjetas_ui) || []).map((c) => c && c.anti_tipo),
+    ]);
+  }
+  function nodeIdForCard(card) {
+    return String(card.id || ("t" + card.ident));
+  }
+  function nodeLabelForCard(card) {
+    return `[${TYPE_LABELS[card.tipo] || card.tipo || "?"}] ${nodeIdForCard(card)} · ${textoCorto(card.texto, 70)}`;
+  }
+  function refsForCard(card) {
+    if (!card || !Array.isArray(card.pertenece_a)) return [];
+    return card.pertenece_a.map((v) => String(v)).filter(Boolean);
+  }
+  function refsSummary(card) {
+    const refs = refsForCard(card);
+    if (!refs.length) return "sin nodo (bibliografía general)";
+    const cards = (S.truth && S.truth.tarjetas_ui) || [];
+    return refs.map((ref) => {
+      const node = cards.find((c) => c && c.tipo !== "cita" && nodeIdForCard(c) === ref);
+      return node ? `[${TYPE_LABELS[node.tipo] || node.tipo}] ${textoCorto(node.texto, 38)} (${ref})` : ref;
+    }).join(" · ");
+  }
+  function syncViewportInsets() {
+    // En Chrome Android la barra inferior del navegador puede superponerse al
+    // elemento fixed bottom:0. Calculamos cuánto ocupa el área visible real y
+    // levantamos la barra de navegación por encima de ella. Con teclado abierto
+    // (delta grande) no aplicamos el corrimiento.
+    let bottom = 0;
+    const vv = window.visualViewport;
+    if (vv) {
+      const zoom = Number(vv.scale || 1);
+      if (Math.abs(zoom - 1) < 0.02) {
+        const gap = window.innerHeight - (vv.offsetTop + vv.height);
+        if (gap > 0 && gap <= 150) bottom = gap;
+      }
+    }
+    document.documentElement.style.setProperty("--browser-bottom", `${Math.round(bottom)}px`);
+  }
 
   /* ---------------- IndexedDB cache ---------------- */
   function openDb() {
@@ -628,8 +700,13 @@
 
   /* ---------------- document / cards ---------------- */
   function cardPageStart(card) {
-    const m = String(card.pagina ?? "").match(/\d+/);
-    if (m) return Number(m[0]);
+    const raw = card.pagina;
+    if (raw !== null && raw !== undefined && String(raw).trim() !== "") {
+      const m = String(raw).match(/\d+/);
+      return m ? Number(m[0]) : null;
+    }
+    // Si la humana borró explícitamente la página (cadena vacía), se respeta.
+    if (raw !== null && raw !== undefined && String(raw).trim() === "") return null;
     // Las plantillas más viejas no guardan pagina en la tarjeta, pero sí en
     // orden_corpus (misma tarjeta_id). Se usa como página efectiva sin mutar
     // la verdad hasta que la humana edite la tarjeta.
@@ -746,40 +823,50 @@
     const expanded = S.expanded.has(ident);
     const reviewed = !!card.revisada;
     const tipo = card.tipo || "nodo";
-    const preview = String(card.texto || "").replace(/\s+/g, " ").slice(0, 190);
+    const rawText = String(card.texto || "");
+    const preview = textoCorto(rawText.replace(/\s+/g, " "), 190);
     const notesCount = noteCountForCard(card);
     const isCita = tipo === "cita";
-    const catList = isCita ? CITA_CATS : CONTENT_CATS;
+    const catList = isCita ? CITA_CATS : allCardCategories();
     const currentCat = String(card.categoria ?? "");
     const currentEst = String(card.categoria_estructura ?? "");
     const effectivePage = cardPageStart(card);
+    const ownNote = String(card.nota || "");
+    const refs = refsForCard(card);
     const typeOptions = CARD_TYPES.map(([value, label]) => `<option value="${esc(value)}" ${value === tipo ? "selected" : ""}>${esc(label)}</option>`).join("");
+    const catListId = `cat-list-${ident}`;
+    const estListId = `est-list-${ident}`;
+    const antiListId = `anti-list-${ident}`;
     return `
       <div class="article-card type-${esc(tipo)} ${reviewed ? "reviewed" : ""}" data-card-wrap="${esc(ident)}">
         <div class="card-head">
           <div class="card-summary" data-action="toggle-card" data-ident="${esc(ident)}">
             <span class="type-badge t-${esc(tipo)}">${esc(TYPE_LABELS[tipo] || "?")}</span>
             <div class="grow">
-              <div class="card-title-preview">${esc(expanded ? (String(card.texto || "").slice(0, 160) || "—") : (preview || "—"))}${!expanded && String(card.texto || "").length > 190 ? "…" : ""}</div>
+              <div class="card-title-preview">${esc(expanded ? (textoCorto(rawText, 160) || "—") : (preview || "—"))}</div>
               <div class="card-sub">
                 ${card.categoria ? `cont: ${esc(card.categoria)}` : ""}
                 ${card.categoria_estructura ? ` · estr: ${esc(card.categoria_estructura)}` : ""}
                 ${effectivePage !== null ? ` · pág. ${esc(effectivePage)}` : (card.pagina ? ` · pág. ${esc(card.pagina)}` : "")}
                 ${card.anti ? ` · ⛔ anti (${esc(card.anti_tipo || "otro")})` : ""}
+                ${card.solo_anti ? " · sólo anti" : ""}
+                ${isCita ? ` · pertenece_a: ${esc(refs.length ? refs.join(", ") : "general")}` : ""}
               </div>
+              ${ownNote ? `<div class="card-note-preview">📝 Nota de la tarjeta: ${esc(textoCorto(ownNote, expanded ? 700 : 230))}</div>` : ""}
             </div>
             <span class="tiny muted">${expanded ? "▴" : "▾"}</span>
           </div>
           <div class="card-actions">
             <button class="review-toggle ${reviewed ? "on" : ""}" data-action="toggle-review" data-ident="${esc(ident)}">${reviewed ? "✓ Revisada" : "○ Marcar revisada"}</button>
-            <button class="note-chip" data-action="add-note-card" data-ident="${esc(ident)}">📝 ${notesCount ? `Notas (${notesCount})` : "+ nota"}</button>
+            ${notesCount ? `<button class="note-chip" data-action="show-card-notes" data-ident="${esc(ident)}">📝 Ver notas (${notesCount})</button>` : ""}
+            <button class="note-chip" data-action="add-note-card" data-ident="${esc(ident)}">${notesCount ? "＋ nota" : "📝 + nota"}</button>
           </div>
         </div>
         ${expanded ? `
           <div class="card-editor">
             <div class="field">
               <label>Texto de la tarjeta</label>
-              <textarea rows="4" data-card-field="texto" data-ident="${esc(ident)}">${esc(card.texto || "")}</textarea>
+              <textarea rows="4" data-card-field="texto" data-ident="${esc(ident)}">${esc(rawText)}</textarea>
             </div>
             <div class="grid2">
               <div class="field">
@@ -788,22 +875,26 @@
               </div>
               <div class="field">
                 <label>Página (ej. 3 o 1-2)</label>
-                <input type="text" inputmode="numeric" data-card-field="pagina" data-ident="${esc(ident)}" value="${esc(card.pagina ?? (effectivePage !== null ? effectivePage : ""))}">
+                <input type="text" inputmode="numeric" data-card-field="pagina" data-ident="${esc(ident)}" value="${esc(card.pagina ?? (effectivePage !== null ? effectivePage : ""))}" placeholder="sin página">
               </div>
             </div>
             <div class="grid2">
               <div class="field">
-                <label>${isCita ? "Categoría de cita" : "Categoría de contenido"}</label>
-                <select data-card-field="categoria" data-ident="${esc(ident)}">${optionList(catList, currentCat)}</select>
+                <label>${isCita ? "Categoría de cita (editable)" : "Categoría de contenido (editable)"}</label>
+                <input type="text" list="${esc(catListId)}" data-card-field="categoria" data-ident="${esc(ident)}" value="${esc(currentCat)}" placeholder="elegí o escribí una categoría">
               </div>
               <div class="field">
-                <label>Categoría estructural</label>
-                <select data-card-field="categoria_estructura" data-ident="${esc(ident)}"><option value="" ${currentEst ? "" : "selected"}>—</option>${optionList(STRUCT_LEVELS, currentEst)}</select>
+                <label>Categoría estructural (editable)</label>
+                <input type="text" list="${esc(estListId)}" data-card-field="categoria_estructura" data-ident="${esc(ident)}" value="${esc(currentEst)}" placeholder="—">
               </div>
             </div>
             <div class="field">
               <label>Pertenece a / padre</label>
               <select data-card-field="padre" data-ident="${esc(ident)}">${parentOptions(card)}</select>
+              ${isCita ? `
+                <button class="action-btn small-btn full" style="margin-top:6px" data-action="open-pertenece" data-ident="${esc(ident)}">Pertenece a (varios nodos): ${esc(refsSummary(card))}</button>
+                <div class="tiny muted" style="margin-top:4px">En citas, «padre» es el primer nodo de pertenece_a; si no hay ninguno queda en bibliografía general.</div>` :
+                (refs.length ? `<div class="tiny muted" style="margin-top:4px">pertenece_a: ${esc(refs.join(", "))}</div>` : "")}
             </div>
             <div class="anti-box">
               <div class="check-row">
@@ -811,69 +902,162 @@
                 <label for="anti-${esc(ident)}">anti: no es contenido/estructura útil</label>
               </div>
               <div class="field" style="margin-top:6px">
-                <label>Tipo de anti</label>
-                <input type="text" data-card-field="anti_tipo" data-ident="${esc(ident)}" value="${esc(card.anti_tipo || "")}" placeholder="cita, punto, no contiene material útil…">
+                <label>Tipo de anti (editable)</label>
+                <input type="text" list="${esc(antiListId)}" data-card-field="anti_tipo" data-ident="${esc(ident)}" value="${esc(card.anti_tipo || "")}" placeholder="no contiene material útil, otro, tabla, cita…">
+                <div class="help">«otro» suele ser encabezado, pie o metadato de portada; mirá la nota interna para saber por qué se marcó.</div>
+              </div>
+              <div class="check-row" style="margin-top:4px">
+                <input type="checkbox" id="soloanti-${esc(ident)}" data-card-field="solo_anti" data-ident="${esc(ident)}" ${card.solo_anti ? "checked" : ""}>
+                <label for="soloanti-${esc(ident)}">solo_anti: tarjeta creada sólo como anti (no se exporta al árbol)</label>
               </div>
             </div>
-            <div class="row wrap" style="margin-top:9px">
-              <span class="tiny muted grow">ID ${esc(card.id || ident)} · tipo ${esc(tipo)}</span>
-              <button class="danger-link" data-action="delete-card" data-ident="${esc(ident)}">Borrar tarjeta</button>
+            <div class="field" style="margin-top:9px">
+              <label>Nota interna de la tarjeta (explica el razonamiento / por qué es anti)</label>
+              <textarea rows="3" data-card-field="nota" data-ident="${esc(ident)}" placeholder="Sin nota interna">${esc(ownNote)}</textarea>
             </div>
+            <datalist id="${esc(catListId)}">${uniq(catList).map((v) => `<option value="${esc(v)}"></option>`).join("")}</datalist>
+            <datalist id="${esc(estListId)}">${uniq(STRUCT_LEVELS).map((v) => `<option value="${esc(v)}"></option>`).join("")}</datalist>
+            <datalist id="${esc(antiListId)}">${antiSuggestions(card).map((v) => `<option value="${esc(v)}"></option>`).join("")}</datalist>
+            <div class="editor-actions">
+              <button class="action-btn small-btn" data-action="move-card" data-dir="-1" data-ident="${esc(ident)}">↑ Subir</button>
+              <button class="action-btn small-btn" data-action="move-card" data-dir="1" data-ident="${esc(ident)}">↓ Bajar</button>
+              <button class="action-btn small-btn" data-action="add-child-card" data-ident="${esc(ident)}" data-page="${esc(effectivePage ?? 1)}">＋ tarjeta hija</button>
+              <button class="action-btn small-btn red" data-action="delete-card" data-ident="${esc(ident)}">Borrar tarjeta</button>
+            </div>
+            <div class="tiny muted" style="margin-top:7px">ident ${esc(ident)} · id ${esc(card.id || "—")} · tipo ${esc(tipo)}${reviewed ? " · revisada" : ""}</div>
           </div>` : ""}
       </div>`;
   }
 
   /* ---------------- notes ---------------- */
   function renderNotas() {
-    const notes = (S.truth && S.truth.notas) || [];
-    const filtered = notes.filter((n) => {
+    const allNotes = (S.truth && S.truth.notas) || [];
+    const filterCard = S.notesCardFilter ? getCard(S.notesCardFilter) : null;
+    const baseNotes = filterCard ? linkedNotes(filterCard) : allNotes;
+    const filtered = baseNotes.filter((n) => {
       const answered = !!String(n.respuesta_humana || "").trim();
       if (S.notesFilter === "pending") return !answered;
       if (S.notesFilter === "answered") return answered;
       return true;
     });
-    const pending = notes.filter((n) => !String(n.respuesta_humana || "").trim()).length;
+    const pending = baseNotes.filter((n) => !String(n.respuesta_humana || "").trim()).length;
+    const cardBanner = S.notesCardFilter ? `
+      <div class="banner info">
+        <div class="row wrap" style="justify-content:space-between">
+          <div class="grow small">${filterCard ? `Mostrando sólo notas de la tarjeta: <span class="bold">${esc(textoCorto(filterCard.texto, 120))}</span> · pág. ${esc(cardPageStart(filterCard) ?? "—")}` : "La tarjeta filtrada ya no existe."}</div>
+          <button class="action-btn small-btn" data-action="clear-notes-card-filter">Ver todas las notas</button>
+        </div>
+      </div>` : "";
     return `
       <div class="row" style="justify-content:space-between;margin-bottom:4px">
-        <div class="section-title" style="margin:0">Notas del documento (${notes.length})</div>
+        <div class="section-title" style="margin:0">Notas del documento (${baseNotes.length}${filterCard ? ` de ${allNotes.length}` : ""})</div>
         <button class="action-btn small-btn primary" data-action="add-note">+ nota</button>
       </div>
+      ${cardBanner}
       <div class="filter-row">
-        <button class="${S.notesFilter === "all" ? "active" : ""}" data-action="set-note-filter" data-filter="all">Todas</button>
+        <button class="${S.notesFilter === "all" ? "active" : ""}" data-action="set-note-filter" data-filter="all">Todas (${baseNotes.length})</button>
         <button class="${S.notesFilter === "pending" ? "active" : ""}" data-action="set-note-filter" data-filter="pending">Pendientes (${pending})</button>
-        <button class="${S.notesFilter === "answered" ? "active" : ""}" data-action="set-note-filter" data-filter="answered">Con respuesta (${notes.length - pending})</button>
+        <button class="${S.notesFilter === "answered" ? "active" : ""}" data-action="set-note-filter" data-filter="answered">Con respuesta (${baseNotes.length - pending})</button>
       </div>
       ${!filtered.length ? `<div class="panel center muted">No hay notas en este filtro. Podés agregar una con “+ nota”.</div>` : ""}
       ${filtered.map(renderNoteCard).join("")}`;
   }
 
+  function noteRefPreview(n) {
+    if (!n || !n.referencia) return "";
+    if (typeof n.referencia === "string") return n.referencia;
+    if (typeof n.referencia === "object") {
+      return [n.referencia.tarjeta_id, n.referencia.texto, n.referencia.pagina ? "pág. " + n.referencia.pagina : ""].filter(Boolean).join(" · ");
+    }
+    return "";
+  }
+
   function renderNoteCard(n) {
     const id = String(n.id || "");
     const answered = !!String(n.respuesta_humana || "").trim();
-    const ref = n.referencia && typeof n.referencia === "object"
-      ? [n.referencia.tarjeta_id, n.referencia.texto, n.referencia.pagina ? "pág. " + n.referencia.pagina : ""].filter(Boolean).join(" · ")
-      : (n.referencia || "");
+    const refObj = n.referencia && typeof n.referencia === "object" && !Array.isArray(n.referencia) ? n.referencia : null;
+    const refStr = typeof n.referencia === "string" ? n.referencia : "";
+    const knownRef = new Set(["tarjeta_id", "texto", "pagina"]);
+    const extraRef = refObj ? Object.keys(refObj).filter((k) => !knownRef.has(k)) : [];
+    const refInputs = refStr
+      ? `<div class="field"><label>Referencia (texto)</label><input type="text" data-note-id="${esc(id)}" data-note-ref-string value="${esc(refStr)}"></div>`
+      : `<div class="note-fields">
+          <div class="field"><label>Referencia · tarjeta_id</label><input type="text" data-note-id="${esc(id)}" data-note-ref-field="tarjeta_id" value="${esc(refObj ? (refObj.tarjeta_id ?? "") : "")}" placeholder="n1 / t1"></div>
+          <div class="field"><label>Referencia · página</label><input type="text" inputmode="numeric" data-note-id="${esc(id)}" data-note-ref-field="pagina" value="${esc(refObj ? (refObj.pagina ?? "") : "")}" placeholder="1"></div>
+        </div>
+        <div class="field"><label>Referencia · texto</label><input type="text" data-note-id="${esc(id)}" data-note-ref-field="texto" value="${esc(refObj ? (refObj.texto ?? "") : "")}" placeholder="texto o título de referencia"></div>`;
     return `
       <div class="card note-card ${answered ? "answered" : "pending"}" data-note-card="${esc(id)}">
         <div class="note-head">
-          <div class="bold small">${esc(id || "nota")}${n.tipo ? ` · ${esc(n.tipo)}` : ""}</div>
+          <div class="bold small">${esc(id || "nota")}${noteRefPreview(n) ? ` · ref: ${esc(textoCorto(noteRefPreview(n), 70))}` : ""}</div>
           <span class="chip ${answered ? "status-validado_humano status-pill" : "status-faltan_datos status-pill"}">${answered ? "Respondida" : "Pendiente"}</span>
         </div>
-        ${ref ? `<div class="tiny muted" style="margin-bottom:4px">Ref: ${esc(ref)}</div>` : ""}
-        <div class="note-block"><span class="k">Qué vi</span>${esc(n.que_vi || "—")}</div>
-        <div class="note-block"><span class="k">Motivo / por qué</span>${esc(n.motivo || "—")}</div>
-        <div class="note-block"><span class="k">Contenido que demanda</span>${esc(n.contenido_demandado || "—")}</div>
-        <div class="field" style="margin-top:9px">
+        <div class="note-fields">
+          <div class="field">
+            <label>Tipo</label>
+            <input type="text" data-note-id="${esc(id)}" data-note-field="tipo" value="${esc(n.tipo || "")}" placeholder="metadato_ausente, anti_ejemplo, texto_parser…">
+          </div>
+          <div class="field">
+            <label>ID (estable)</label>
+            <input type="text" value="${esc(id)}" disabled>
+          </div>
+        </div>
+        ${refInputs}
+        ${extraRef.length ? `<div class="tiny muted" style="margin-bottom:6px">Otras claves de referencia: <span class="meta-code">${esc(JSON.stringify(Object.fromEntries(extraRef.map((k) => [k, refObj[k]]))))}</span></div>` : ""}
+        <div class="field">
+          <label>Qué vi</label>
+          <textarea rows="3" data-note-id="${esc(id)}" data-note-field="que_vi" placeholder="Lo observado en el documento/parser">${esc(n.que_vi || "")}</textarea>
+        </div>
+        <div class="field">
+          <label>Motivo / por qué</label>
+          <textarea rows="3" data-note-id="${esc(id)}" data-note-field="motivo" placeholder="Por qué se tomó esta decisión">${esc(n.motivo || "")}</textarea>
+        </div>
+        <div class="field">
+          <label>Contenido que demanda</label>
+          <textarea rows="2" data-note-id="${esc(id)}" data-note-field="contenido_demandado" placeholder="Qué confirmación o corrección se pide">${esc(n.contenido_demandado || "")}</textarea>
+        </div>
+        <div class="field">
           <label>Respuesta humana</label>
           <textarea class="note-response" rows="3" data-note-id="${esc(id)}" data-note-field="respuesta_humana" placeholder="Escribí tu respuesta para la IA…">${esc(n.respuesta_humana || "")}</textarea>
+        </div>
+        <div class="row wrap" style="justify-content:flex-end">
+          <button class="action-btn small-btn red" data-action="delete-note" data-note-id="${esc(id)}">Borrar nota</button>
         </div>
       </div>`;
   }
 
   /* ---------------- datos ---------------- */
+  function infoRow(label, value) {
+    return `<div class="info-row"><div class="k">${esc(label)}</div><div class="v">${esc(valorVisible(value))}</div></div>`;
+  }
+
   function renderDatos() {
-    const meta = (S.truth && S.truth.metadatos) || {};
+    const truth = S.truth || {};
+    const meta = truth.metadatos || {};
     const filled = METADATA_FIELDS.filter(([k]) => String(meta[k] || "").trim()).length;
+    const val = truth.validacion || {};
+    const prov = truth.provenance || {};
+    const cards = Array.isArray(truth.tarjetas_ui) ? truth.tarjetas_ui : [];
+    const notes = Array.isArray(truth.notas) ? truth.notas : [];
+    const byType = cards.reduce((acc, c) => {
+      const k = (c && c.tipo) || "sin tipo";
+      acc[k] = (acc[k] || 0) + 1;
+      return acc;
+    }, {});
+    const tiposResumen = Object.entries(byType).map(([k, n]) => `${TYPE_LABELS[k] || k}: ${n}`).join(" · ");
+    const antiCount = cards.filter((c) => c && (c.anti || c.solo_anti)).length;
+    const soloAntiCount = cards.filter((c) => c && c.solo_anti).length;
+    const revisadas = cards.filter((c) => c && c.revisada === true).length;
+    const respondidas = notes.filter((n) => n && String(n.respuesta_humana || "").trim()).length;
+    const esperado = truth.esperado;
+    const esperadoTxt = esperado === undefined ? "" : JSON.stringify(esperado, null, 2);
+    const validacionTxt = JSON.stringify(val, null, 2);
+    const provenanceTxt = JSON.stringify(prov, null, 2);
+    const extraKeys = Object.keys(truth).filter((k) => ![
+      "esquema", "plantilla_version", "documento", "proyecto", "metadatos",
+      "observaciones", "formato", "nodos", "citas_generales", "orden_corpus",
+      "anti_ejemplos", "notas", "validacion", "provenance", "tarjetas_ui", "esperado",
+    ].includes(k));
     return `
       <div class="section-title">Metadatos de la cátedra · ${filled}/11</div>
       <div class="panel">
@@ -885,7 +1069,40 @@
       </div>
       <div class="section-title" style="margin-top:14px">Observaciones para el sistema</div>
       <div class="panel">
-        <textarea rows="4" data-obs placeholder="Resumen libre para el sistema/humana">${esc((S.truth && S.truth.observaciones) || "")}</textarea>
+        <textarea rows="4" data-obs placeholder="Resumen libre para el sistema/humana">${esc(truth.observaciones || "")}</textarea>
+      </div>
+
+      <div class="section-title" style="margin-top:14px">Información de la plantilla (todo visible)</div>
+      <div class="panel info-panel">
+        ${infoRow("Documento", truth.documento)}
+        ${infoRow("Proyecto", truth.proyecto || S.slug)}
+        ${infoRow("Esquema / versión plantilla", `${valorVisible(truth.esquema)} / ${valorVisible(truth.plantilla_version)}`)}
+        ${infoRow("Formato", truth.formato)}
+        ${infoRow("Tarjetas", `${cards.length} · ${tiposResumen}`)}
+        ${infoRow("Marcas anti", `${antiCount} (solo_anti: ${soloAntiCount})`)}
+        ${infoRow("Revisadas / notas", `${revisadas}/${cards.length} tarjetas · ${respondidas}/${notes.length} notas respondidas`)}
+        ${infoRow("Origen de la validación", val.origen)}
+        ${infoRow("Validado por humano", val.validado_por_humano === true ? "Sí" : "No")}
+        ${infoRow("Validado por", val.validado_por)}
+        ${infoRow("Fecha de validación", val.fecha_validacion)}
+        ${infoRow("Requiere revalidación", val.requiere_revalidacion === true ? "Sí" : "No")}
+        ${infoRow("Firma SHA-256", val.firma || "— (se sella al traer a la compu)")}
+        ${infoRow("Modelo generador", val.modelo_generador)}
+        ${infoRow("Fecha de generación", val.fecha_generacion)}
+        ${infoRow("Provenance · fecha", prov.fecha)}
+        ${infoRow("Provenance · autor", prov.autor)}
+        ${infoRow("Provenance · nota", prov.nota)}
+        ${extraKeys.length ? infoRow("Otras claves de la verdad", extraKeys.join(", ")) : ""}
+        ${infoRow("Estructura técnica", `nodos: ${Array.isArray(truth.nodos) ? truth.nodos.length : "—"} · citas_generales: ${Array.isArray(truth.citas_generales) ? truth.citas_generales.length : "—"} · orden_corpus: ${Array.isArray(truth.orden_corpus) ? truth.orden_corpus.length : "—"} · anti_ejemplos: ${Array.isArray(truth.anti_ejemplos) ? truth.anti_ejemplos.length : "—"} · esperado: ${Array.isArray(esperado) ? esperado.length + " elementos" : valorVisible(esperado)}`)}
+        <details class="raw-details">
+          <summary>Ver validación completa (JSON)</summary>
+          <pre>${esc(validacionTxt)}</pre>
+        </details>
+        <details class="raw-details">
+          <summary>Ver provenance completo (JSON)</summary>
+          <pre>${esc(provenanceTxt)}</pre>
+        </details>
+        ${esperadoTxt ? `<details class="raw-details"><summary>Ver esperado técnico (${Array.isArray(esperado) ? esperado.length + " elementos" : "JSON"})</summary><pre>${esc(esperadoTxt)}</pre></details>` : ""}
       </div>`;
   }
 
@@ -958,11 +1175,15 @@
     S.modal = null;
   }
 
-  function openAddCardModal(page) {
+  function openAddCardModal(page, parentIdent = null) {
     S.modalPage = page;
-    const options = CARD_TYPES.map(([t, label]) => `<option value="${t}">${esc(label)}</option>`).join("");
+    S.modalParentIdent = parentIdent;
+    const defaultType = parentIdent ? "nodo" : "punto";
+    const options = CARD_TYPES.map(([t, label]) => `<option value="${t}" ${t === defaultType ? "selected" : ""}>${esc(label)}</option>`).join("");
     const overlay = openModal();
-    overlay.querySelector("#modal-title").textContent = `Nueva tarjeta · página ${page}`;
+    overlay.querySelector("#modal-title").textContent = parentIdent
+      ? `Nueva tarjeta hija · página ${page}`
+      : `Nueva tarjeta · página ${page}`;
     overlay.querySelector("#modal-body").innerHTML = `
       <div class="stack">
         <div><label for="new-card-type">Tipo de tarjeta</label><select id="new-card-type">${options}</select></div>
@@ -988,8 +1209,12 @@
         }
       }
       parentSel.innerHTML = `<option value="">raíz (sin padre)</option><option value="general">bibliografía general</option>` +
-        cards.map((c) => `<option value="${esc(c.ident)}">[${esc(TYPE_LABELS[c.tipo] || c.tipo)}] ${esc(String(c.texto || "").slice(0, 52).replace(/\s+/g, " "))}</option>`).join("");
-      parentSel.value = def;
+        cards.map((c) => `<option value="${esc(c.ident)}">[${esc(TYPE_LABELS[c.tipo] || c.tipo)}] ${esc(textoCorto(c.texto, 52))}</option>`).join("");
+      if (S.modalParentIdent && [...parentSel.options].some((o) => o.value === String(S.modalParentIdent))) {
+        parentSel.value = String(S.modalParentIdent);
+      } else {
+        parentSel.value = def;
+      }
     };
     typeSel.addEventListener("change", fillParents);
     fillParents();
@@ -1003,14 +1228,47 @@
     overlay.querySelector("#modal-title").textContent = title;
     overlay.querySelector("#modal-body").innerHTML = `
       <div class="stack">
-        ${card ? `<div class="banner info small">Tarjeta: ${esc(String(card.texto || "").slice(0, 120))}${card.pagina ? " · pág. " + esc(card.pagina) : ""}</div>` : ""}
-        <div><label for="new-note-tipo">Tipo (opcional)</label><input id="new-note-tipo" type="text" value="otro" placeholder="ambiguedad_estructura, formato_vinetas, texto_parser…"></div>
+        ${card ? `<div class="banner info small">Tarjeta: ${esc(textoCorto(card.texto, 140))}${card.pagina ? " · pág. " + esc(card.pagina) : ""}</div>` : `
+        <div><label for="new-note-ref-texto">Referencia · texto (opcional)</label><input id="new-note-ref-texto" type="text" placeholder="título, sección o texto de referencia"></div>
+        <div><label for="new-note-ref-pagina">Referencia · página (opcional)</label><input id="new-note-ref-pagina" type="text" inputmode="numeric" placeholder="1"></div>`}
+        <div><label for="new-note-tipo">Tipo (opcional)</label><input id="new-note-tipo" type="text" value="otro" placeholder="metadato_ausente, ambiguidad_estructura, formato_vinetas, texto_parser…"></div>
         <div><label for="new-note-quevi">Qué vi</label><textarea id="new-note-quevi" rows="2"></textarea></div>
         <div><label for="new-note-motivo">Motivo / por qué</label><textarea id="new-note-motivo" rows="2"></textarea></div>
         <div><label for="new-note-demanda">Contenido que demanda</label><textarea id="new-note-demanda" rows="2"></textarea></div>
         <div class="row">
           <button class="action-btn full" data-action="close-modal">Cancelar</button>
           <button class="action-btn primary full" data-action="save-new-note">Guardar nota</button>
+        </div>
+      </div>`;
+  }
+
+  function openPerteneceModal(cardIdent) {
+    const card = getCard(cardIdent);
+    if (!card) return;
+    S.perteneceCardIdent = cardIdent;
+    const cards = (S.truth && S.truth.tarjetas_ui) || [];
+    const nodes = cards.filter((c) => c && c.tipo !== "cita");
+    const selected = refsForCard(card);
+    const body = nodes.length
+      ? nodes.map((node) => {
+          const nodeId = nodeIdForCard(node);
+          const on = selected.includes(nodeId);
+          return `<button type="button" class="pertenece-row ${on ? "on" : ""}" data-action="toggle-pertenece-node" data-ident="${esc(cardIdent)}" data-node-id="${esc(nodeId)}">
+            <span class="box">${on ? "☑" : "☐"}</span>
+            <span class="txt">${esc(nodeLabelForCard(node))}</span>
+          </button>`;
+        }).join("")
+      : `<div class="panel center muted">No hay nodos todavía. La cita quedará en bibliografía general.</div>`;
+    const overlay = openModal();
+    overlay.querySelector("#modal-title").textContent = "Pertenece a (varios nodos)";
+    overlay.querySelector("#modal-body").innerHTML = `
+      <div class="stack">
+        <div class="banner info small">Cita: ${esc(textoCorto(card.texto, 160))}</div>
+        <div class="small muted">El orden en que marcás los nodos es el orden de <span class="bold">pertenece_a</span>; el primero queda como padre. Sin nodos marcados va a bibliografía general.</div>
+        <div>${body}</div>
+        <button class="action-btn full" data-action="pertenece-general" data-ident="${esc(cardIdent)}">Dejar en bibliografía general (sin nodo)</button>
+        <div class="row">
+          <button class="action-btn primary full" data-action="close-modal">Listo</button>
         </div>
       </div>`;
   }
@@ -1100,41 +1358,137 @@
     const card = getCard(target.dataset.ident);
     if (!card) return;
     const field = target.dataset.cardField;
-    let value;
-    if (target.type === "checkbox") value = !!target.checked;
-    else value = target.value;
-    if (field === "padre") value = parseParentValue(value);
-    card[field] = value;
-    if (field === "revisada") {
-      S.expanded.delete(String(card.ident));
+    const ident = String(card.ident);
+    if (field === "anti") {
+      if (target.checked) {
+        card.anti = true;
+        if (!String(card.anti_tipo || "").trim()) {
+          card.anti_tipo = card.tipo === "cita" ? "cita" : (String(card.categoria || "").trim() || "otro");
+        }
+      } else {
+        delete card.anti;
+        delete card.anti_tipo;
+      }
+      markTruthEdited(true);
+      return;
+    }
+    if (field === "solo_anti") {
+      if (target.checked) card.solo_anti = true;
+      else delete card.solo_anti;
+      markTruthEdited(true);
+      return;
+    }
+    if (field === "nota") {
+      if (String(target.value || "").trim()) card.nota = target.value;
+      else delete card.nota;
+      markTruthEdited(true);
+      return;
+    }
+    if (field === "padre") {
+      let pv = parseParentValue(target.value);
+      if (card.tipo === "cita") {
+        if (pv === null || pv === undefined) pv = "general";
+        card.padre = pv;
+        if (typeof pv === "number") {
+          const cards = (S.truth && S.truth.tarjetas_ui) || [];
+          const parent = cards.find((c) => c && Number(c.ident) === pv);
+          card.pertenece_a = parent ? [nodeIdForCard(parent)] : [];
+        } else {
+          card.pertenece_a = [];
+        }
+      } else {
+        card.padre = pv;
+      }
+      markTruthEdited(true);
+      render();
+      return;
+    }
+    if (field === "tipo") {
+      card.tipo = target.value;
+      if (card.tipo === "cita") {
+        if (!Array.isArray(card.pertenece_a)) card.pertenece_a = [];
+        if (!card.pertenece_a.length) {
+          const pv = parseParentValue(card.padre);
+          const cards = (S.truth && S.truth.tarjetas_ui) || [];
+          const parentCard = typeof pv === "number" ? cards.find((c) => c && Number(c.ident) === pv) : null;
+          if (parentCard) card.pertenece_a = [nodeIdForCard(parentCard)];
+        }
+        if (card.padre === null || card.padre === undefined || card.padre === "raiz") card.padre = "general";
+      } else if (card.padre === "general" && !refsForCard(card).length) {
+        card.padre = null;
+      }
+      markTruthEdited(true);
+      render();
+      return;
     }
     if (field === "texto") {
+      card.texto = target.value;
       const wrap = target.closest("[data-card-wrap]");
       const preview = wrap && wrap.querySelector(".card-title-preview");
-      if (preview && !S.expanded.has(String(card.ident))) preview.textContent = String(value || "").slice(0, 190);
+      if (preview && !S.expanded.has(ident)) preview.textContent = textoCorto(String(target.value || ""), 160);
+      if (document.getElementById("validation-banner")) updateValidationBanner();
+      markTruthEdited(true);
+      return;
     }
-    if (field !== "revisada") markTruthEdited(true);
-    if (field === "tipo" || field === "padre" || field === "categoria" || field === "categoria_estructura") {
-      // Estos campos cambian la insignia, el árbol o el resumen: redibujar.
-      render();
+    if (field === "categoria" || field === "categoria_estructura" || field === "anti_tipo" || field === "pagina") {
+      const v = String(target.value ?? "");
+      if (field === "categoria_estructura" || field === "anti_tipo") {
+        if (v.trim()) card[field] = v;
+        else delete card[field];
+      } else {
+        card[field] = v;
+      }
+      markTruthEdited(true);
+      return;
     }
+    // Campo genérico de texto/checkbox no listado.
+    if (target.type === "checkbox") {
+      if (target.checked) card[field] = true;
+      else delete card[field];
+    } else {
+      card[field] = target.value;
+    }
+    markTruthEdited(true);
   }
   function updateNoteField(target) {
     const note = getNote(target.dataset.noteId);
     if (!note) return;
     const field = target.dataset.noteField;
     note[field] = target.value;
-    const card = target.closest(".note-card");
-    const answered = !!String(note.respuesta_humana || "").trim();
-    if (card) {
-      card.classList.toggle("answered", answered);
-      card.classList.toggle("pending", !answered);
-      const pill = card.querySelector(".chip");
-      if (pill) {
-        pill.className = "chip status-pill " + (answered ? "status-validado_humano" : "status-faltan_datos");
-        pill.textContent = answered ? "Respondida" : "Pendiente";
+    if (field === "respuesta_humana") {
+      const card = target.closest(".note-card");
+      const answered = !!String(note.respuesta_humana || "").trim();
+      if (card) {
+        card.classList.toggle("answered", answered);
+        card.classList.toggle("pending", !answered);
+        const pill = card.querySelector(".chip");
+        if (pill) {
+          pill.className = "chip status-pill " + (answered ? "status-validado_humano" : "status-faltan_datos");
+          pill.textContent = answered ? "Respondida" : "Pendiente";
+        }
       }
     }
+    markTruthEdited(true);
+  }
+  function updateNoteRefField(target) {
+    const note = getNote(target.dataset.noteId);
+    if (!note) return;
+    const key = target.dataset.noteRefField;
+    const ref = note.referencia && typeof note.referencia === "object" && !Array.isArray(note.referencia)
+      ? { ...note.referencia }
+      : {};
+    const value = target.value.trim();
+    if (value) ref[key] = value;
+    else delete ref[key];
+    if (Object.keys(ref).length) note.referencia = ref;
+    else delete note.referencia;
+    markTruthEdited(true);
+  }
+  function updateNoteRefString(target) {
+    const note = getNote(target.dataset.noteId);
+    if (!note) return;
+    if (target.value.trim()) note.referencia = target.value;
+    else delete note.referencia;
     markTruthEdited(true);
   }
   function updateMetaField(target) {
@@ -1211,6 +1565,11 @@
     S.slug = slug;
     S.section = "documento";
     S.expanded = new Set();
+    S.notesFilter = "all";
+    S.notesCardFilter = null;
+    S.modalCardIdent = null;
+    S.modalParentIdent = null;
+    S.perteneceCardIdent = null;
     S.conflict = null;
     S.pageUrls = new Map();
     S.pageWaiters = new Map();
@@ -1278,6 +1637,8 @@
       await syncActive();
     }
     S.slug = null; S.truth = null; S.record = null; S.conflict = null;
+    S.notesCardFilter = null;
+    S.expanded = new Set();
     S.tabPrograms = "unassigned";
     render();
     if (S.online) {
@@ -1340,11 +1701,73 @@
       case "go-programs": await goPrograms(); break;
       case "set-section":
         S.section = el.dataset.section || "documento";
-        if (S.section === "notas") S.notesFilter = S.notesFilter || "all";
+        if (S.section === "notas") {
+          S.notesFilter = S.notesFilter || "all";
+          S.notesCardFilter = null;
+        }
         render();
         break;
       case "set-note-filter":
         S.notesFilter = el.dataset.filter || "all"; render(); break;
+      case "show-card-notes": {
+        S.section = "notas";
+        S.notesCardFilter = String(el.dataset.ident || "");
+        S.notesFilter = "all";
+        render();
+        break;
+      }
+      case "clear-notes-card-filter":
+        S.notesCardFilter = null;
+        render();
+        break;
+      case "open-pertenece":
+        openPerteneceModal(String(el.dataset.ident || ""));
+        break;
+      case "toggle-pertenece-node": {
+        const ident = String(el.dataset.ident || "");
+        const card = getCard(ident);
+        if (!card) break;
+        const nodeId = String(el.dataset.nodeId || "");
+        const refs = refsForCard(card);
+        const nextRefs = refs.includes(nodeId) ? refs.filter((r) => r !== nodeId) : [...refs, nodeId];
+        card.pertenece_a = nextRefs;
+        const cards = (S.truth && S.truth.tarjetas_ui) || [];
+        const firstNode = nextRefs.length
+          ? cards.find((c) => c && c.tipo !== "cita" && nodeIdForCard(c) === nextRefs[0])
+          : null;
+        card.padre = firstNode ? firstNode.ident : "general";
+        markTruthEdited(true);
+        render();
+        openPerteneceModal(ident);
+        break;
+      }
+      case "pertenece-general": {
+        const ident = String(el.dataset.ident || "");
+        const card = getCard(ident);
+        if (!card) break;
+        card.pertenece_a = [];
+        card.padre = "general";
+        markTruthEdited(true);
+        render();
+        openPerteneceModal(ident);
+        break;
+      }
+      case "move-card": {
+        const ident = String(el.dataset.ident || "");
+        const dir = Number(el.dataset.dir || 0);
+        const cards = S.truth && S.truth.tarjetas_ui;
+        if (!Array.isArray(cards) || !dir) break;
+        const idx = cards.findIndex((c) => String(c.ident) === ident);
+        const target = idx + dir;
+        if (idx < 0 || target < 0 || target >= cards.length) {
+          showToast(dir < 0 ? "Ya está al principio." : "Ya está al final.");
+          break;
+        }
+        [cards[idx], cards[target]] = [cards[target], cards[idx]];
+        markTruthEdited(true);
+        render();
+        break;
+      }
       case "toggle-card": {
         const ident = String(el.dataset.ident || "");
         if (S.expanded.has(ident)) S.expanded.delete(ident); else S.expanded.add(ident);
@@ -1376,35 +1799,51 @@
         if (!window.confirm("¿Borrar esta tarjeta de la plantilla?")) break;
         S.truth.tarjetas_ui = (S.truth.tarjetas_ui || []).filter((c) => String(c.ident) !== ident);
         S.expanded.delete(ident);
+        if (S.notesCardFilter === ident) S.notesCardFilter = null;
         markTruthEdited(true);
         render();
         break;
       }
-      case "add-card": openAddCardModal(el.dataset.page || "1"); break;
+      case "add-card": openAddCardModal(el.dataset.page || "1", null); break;
+      case "add-child-card":
+        openAddCardModal(el.dataset.page || "1", el.dataset.ident || null);
+        break;
       case "save-new-card": {
         const overlay = S.modal;
         if (!overlay) break;
         const type = overlay.querySelector("#new-card-type").value;
         const text = overlay.querySelector("#new-card-text").value.trim();
         if (!text) { showToast("Escribí el texto de la tarjeta.", "error"); break; }
-        const parent = parseParentValue(overlay.querySelector("#new-card-parent").value);
+        let parent = parseParentValue(overlay.querySelector("#new-card-parent").value);
         const defs = CARD_TYPES.find((x) => x[0] === type) || ["nodo", "", "nodo", ""];
         const ident = nextCardIdent();
-        const ids = (S.truth.tarjetas_ui || []).map((c) => c.id);
+        const cards = Array.isArray(S.truth.tarjetas_ui) ? S.truth.tarjetas_ui : [];
+        const ids = cards.map((c) => c.id);
         const id = "n" + nextNumericSuffix("n", ids);
         const card = {
           ident, id, tipo: type,
           texto: text,
-          categoria: defs[2],
-          categoria_estructura: defs[3],
+          categoria: defs[2] || "",
+          categoria_estructura: defs[3] || "",
           pagina: S.modalPage === "sin-pagina" ? "" : String(S.modalPage || "1"),
-          padre: parent,
-          pertenece_a: [],
-          anti: false,
-          anti_tipo: "",
-          nota: "",
           revisada: false,
         };
+        if (type === "cita") {
+          let refs = [];
+          if (typeof parent === "number") {
+            const parentCard = cards.find((c) => c && Number(c.ident) === parent);
+            if (parentCard) {
+              refs = [nodeIdForCard(parentCard)];
+              parent = parentCard.ident;
+            } else {
+              parent = "general";
+            }
+          } else {
+            parent = "general";
+          }
+          card.pertenece_a = refs;
+        }
+        if (parent !== null && parent !== undefined) card.padre = parent;
         if (!Array.isArray(S.truth.tarjetas_ui)) S.truth.tarjetas_ui = [];
         S.truth.tarjetas_ui.push(card);
         closeModal();
@@ -1415,6 +1854,19 @@
       }
       case "add-note": openAddNoteModal(null); break;
       case "add-note-card": openAddNoteModal(el.dataset.ident || null); break;
+      case "delete-note": {
+        const noteId = String(el.dataset.noteId || "");
+        const notes = (S.truth && S.truth.notas) || [];
+        const idx = notes.findIndex((n) => String(n.id) === noteId);
+        if (idx < 0) break;
+        if (!window.confirm("¿Borrar esta nota de la plantilla?")) break;
+        notes.splice(idx, 1);
+        S.truth.notas = notes;
+        markTruthEdited(true);
+        render();
+        showToast("Nota borrada.");
+        break;
+      }
       case "save-new-note": {
         const overlay = S.modal;
         if (!overlay) break;
@@ -1429,20 +1881,32 @@
           id: nid, tipo, que_vi: queVi, motivo, contenido_demandado: demanda,
           respuesta_humana: "",
         };
-        if (S.modalCardIdent) {
-          const card = getCard(S.modalCardIdent);
+        const fromCard = S.modalCardIdent;
+        if (fromCard) {
+          const card = getCard(fromCard);
           if (card) {
             note.referencia = {
               tarjeta_id: card.id || "t" + card.ident,
               texto: String(card.texto || "").slice(0, 180),
             };
-            if (card.pagina) note.referencia.pagina = String(card.pagina);
+            const effectivePage = cardPageStart(card);
+            if (effectivePage !== null) note.referencia.pagina = String(effectivePage);
+          }
+        } else {
+          const refTexto = overlay.querySelector("#new-note-ref-texto") ? overlay.querySelector("#new-note-ref-texto").value.trim() : "";
+          const refPagina = overlay.querySelector("#new-note-ref-pagina") ? overlay.querySelector("#new-note-ref-pagina").value.trim() : "";
+          if (refTexto || refPagina) {
+            note.referencia = {};
+            if (refTexto) note.referencia.texto = refTexto;
+            if (refPagina) note.referencia.pagina = refPagina;
           }
         }
         if (!Array.isArray(S.truth.notas)) S.truth.notas = [];
         S.truth.notas.push(note);
         closeModal();
+        S.modalCardIdent = null;
         S.section = "notas";
+        S.notesCardFilter = fromCard ? String(fromCard) : null;
         S.notesFilter = "all";
         markTruthEdited(true);
         render();
@@ -1498,8 +1962,12 @@
     if (!(t instanceof Element)) return;
     if (t.matches("textarea[data-card-field], input[data-card-field]")) {
       if (t.type !== "checkbox" && t.tagName !== "SELECT") updateCardField(t);
-    } else if (t.matches("textarea[data-note-field]")) {
+    } else if (t.matches("textarea[data-note-field], input[data-note-field]")) {
       updateNoteField(t);
+    } else if (t.matches("[data-note-ref-field]")) {
+      updateNoteRefField(t);
+    } else if (t.matches("[data-note-ref-string]")) {
+      updateNoteRefString(t);
     } else if (t.matches("[data-meta-field]")) {
       updateMetaField(t);
     } else if (t.matches("[data-obs]")) {
@@ -1542,6 +2010,14 @@
       persistLocalNow();
     }
   });
+
+  window.addEventListener("resize", syncViewportInsets);
+  window.addEventListener("orientationchange", () => setTimeout(syncViewportInsets, 250));
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", syncViewportInsets);
+    window.visualViewport.addEventListener("scroll", syncViewportInsets);
+  }
+  syncViewportInsets();
 
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", () => {

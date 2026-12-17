@@ -10,6 +10,8 @@ Object SQLite (`FenixDO`) para estado atómico, verdades y páginas renderizadas
   `/api/*` (admin con token; dispositivos con token propio; activación con código).
 - `web/`: PWA instalable mobile-first (vanilla JS, sin build). IndexedDB para la
   verdad/registro local, Cache API para las páginas, service worker para el shell.
+  La barra inferior se ajusta con `visualViewport` para no quedar tapada por la
+  barra del navegador de Chrome Android.
 - `../tools/nube.py`: despliegue, códigos de vinculación, publicación y retiro
   firmado con verificación de semilla y conflictos.
 
@@ -40,10 +42,14 @@ defecto). Nada de eso se imprime ni se incluye en el frontend.
 3. El primer cambio en un programa sin asignar lo bloquea para ese móvil en el
    Durable Object (atómico). Mientras tanto, el otro móvil recibe 403 y no lo ve.
 4. Documento muestra la página original y las tarjetas de esa página; se puede
-   ampliar la imagen, editar texto, tipo, categorías, padre, página, anti y marcar
-   `revisada`, agregar/borrar tarjetas y agregar notas.
-5. Notas permite responder `respuesta_humana`; Datos edita los 11 metadatos y las
-   observaciones. Todo se autoguarda local y se sincroniza con `base_version`; un
+   ampliar la imagen, editar texto, tipo, categorías, padre, página, `nota`
+   interna, `solo_anti`, `pertenece_a` múltiple de citas, anti/marcar `revisada`,
+   reordenar, agregar tarjetas hijas, borrar tarjetas y ver/agregar notas.
+5. Notas permite ver y editar todos los campos (`tipo`, `que_vi`, `motivo`,
+   `contenido_demandado`, `respuesta_humana`, `referencia`), borrar y filtrar por
+   tarjeta; Datos edita los 11 metadatos y las observaciones y muestra toda la
+   información técnica de la plantilla (validación, firma, modelo, provenance y
+   JSON de esperado). Todo se autoguarda local y se sincroniza con `base_version`; un
    409 ofrece recargar la nube o conservar la copia local sin pisar a ciegas.
 6. «Validado por humano» requiere conexión, registra el dispositivo y libera la
    asignación; si después se edita contenido, el servidor invalida la validación y
