@@ -153,19 +153,29 @@
   }
   function syncViewportInsets() {
     // En Chrome Android la barra inferior del navegador puede superponerse al
-    // elemento fixed bottom:0. Calculamos cuánto ocupa el área visible real y
-    // levantamos la barra de navegación por encima de ella. Con teclado abierto
-    // (delta grande) no aplicamos el corrimiento.
-    let bottom = 0;
+    // layout viewport. Anclamos la nav al borde visible real con
+    // visualViewport (top + height) y calculamos el inset inferior del layout
+    // con una sonda de 100vh para el padding del contenido y los avisos.
     const vv = window.visualViewport;
+    const top = vv ? vv.offsetTop : 0;
+    const height = vv ? vv.height : window.innerHeight;
+    const root = document.documentElement;
+    root.style.setProperty("--vv-top", `${Math.round(top)}px`);
+    root.style.setProperty("--vv-height", `${Math.round(height)}px`);
+    let bottom = 0;
     if (vv) {
-      const zoom = Number(vv.scale || 1);
-      if (Math.abs(zoom - 1) < 0.02) {
-        const gap = window.innerHeight - (vv.offsetTop + vv.height);
-        if (gap > 0 && gap <= 150) bottom = gap;
+      let probe = document.getElementById("fenix-vh-probe");
+      if (!probe) {
+        probe = document.createElement("div");
+        probe.id = "fenix-vh-probe";
+        probe.style.cssText = "position:fixed;left:-9999px;top:0;width:1px;height:100vh;visibility:hidden;pointer-events:none;";
+        document.body.appendChild(probe);
       }
+      const layoutH = probe.getBoundingClientRect().height;
+      const visibleBottom = vv.offsetTop + vv.height;
+      bottom = Math.max(0, Math.min(180, Math.round(layoutH - visibleBottom)));
     }
-    document.documentElement.style.setProperty("--browser-bottom", `${Math.round(bottom)}px`);
+    root.style.setProperty("--browser-bottom", `${bottom}px`);
   }
 
   /* ---------------- IndexedDB cache ---------------- */

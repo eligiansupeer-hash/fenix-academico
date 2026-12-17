@@ -1,4 +1,18 @@
 /* Fénix · Asistente local de carga de programas */
+:root {
+  --vv-top: 0px;
+  --vv-height: 100dvh;
+  --avatar-size: 58px;
+}
+.file-input-hidden {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  opacity: 0 !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+  left: -9999px !important;
+}
 .asistente-body {
   padding-bottom: 0;
   min-height: 100dvh;
@@ -24,8 +38,9 @@
 
 /* Pantalla de subida */
 .upload-screen {
-  min-height: calc(100dvh - 62px);
-  display: flex; align-items: center; justify-content: center; padding: 18px 14px 260px;
+  min-height: calc(var(--vv-height, 100dvh) - 62px);
+  display: flex; align-items: flex-start; justify-content: center;
+  padding: 26px 14px 108px;
 }
 .upload-card {
   width: 100%; max-width: 520px; background: #fff; border: 1px solid var(--line);
@@ -52,7 +67,7 @@
 .upload-receipt strong { display: block; margin-bottom: 2px; }
 
 /* Workspace documento */
-.workspace { padding: 8px 10px 260px; }
+.workspace { padding: 8px 10px 160px; }
 .doc-toolbar {
   position: sticky; top: 56px; z-index: 15;
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -115,15 +130,27 @@
 
 /* Tarjeta flotante del avatar */
 .avatar-card {
-  position: fixed; right: 12px; bottom: 12px; z-index: 80;
+  position: fixed; right: 12px; z-index: 80;
+  /* Anclada al borde inferior REALMENTE visible (visualViewport), no al
+     layout viewport que queda tapado por la barra de Chrome en Android. */
+  top: calc(var(--vv-top, 0px) + var(--vv-height, 100dvh));
+  bottom: auto;
+  transform: translateY(calc(-100% - 12px));
   width: min(380px, calc(100vw - 24px));
   max-height: min(76dvh, 620px);
   display: flex; flex-direction: column;
   background: #fff; border: 1px solid var(--line); border-radius: 18px;
   box-shadow: 0 10px 34px rgba(15,25,35,.22), 0 2px 8px rgba(15,25,35,.12);
   overflow: hidden;
+  transition: box-shadow .18s;
 }
+.avatar-card.detached { transform: none; }
 .avatar-card.dragging { user-select: none; opacity: .97; }
+.avatar-card.launching { animation: a-card-launch .34s cubic-bezier(.2,.85,.25,1); }
+@keyframes a-card-launch {
+  from { opacity: .25; transform: translateY(calc(-100% - 12px)) scale(.72); transform-origin: bottom right; }
+  to { opacity: 1; transform: translateY(calc(-100% - 12px)) scale(1); transform-origin: bottom right; }
+}
 .avatar-head {
   display: flex; align-items: center; gap: 9px; padding: 9px 10px;
   background: linear-gradient(135deg, #1f4f6f, #2d6a8f); color: #fff;
@@ -140,11 +167,21 @@
   border-radius: 999px; font-size: 18px; line-height: 1; flex: 0 0 auto;
 }
 .avatar-body { overflow: auto; padding: 11px 12px 13px; background: var(--bg); flex: 1; min-height: 0; }
-.avatar-card.collapsed { width: auto; max-width: calc(100vw - 24px); }
+.avatar-card.collapsed {
+  width: var(--avatar-size); height: var(--avatar-size);
+  max-width: none; max-height: none;
+  border-radius: 50%; border: 2px solid #fff; background: transparent;
+  box-shadow: 0 6px 20px rgba(15,25,35,.28);
+  overflow: visible; cursor: pointer;
+}
 .avatar-card.collapsed .avatar-body { display: none; }
-.avatar-card.collapsed .avatar-head { padding: 7px 9px 7px 7px; }
-.avatar-card.collapsed .avatar-face { width: 42px; height: 42px; }
-.avatar-card.collapsed .avatar-title span { display: none; }
+.avatar-card.collapsed .avatar-head {
+  width: 100%; height: 100%; padding: 0; border-radius: 50%;
+  background: transparent; cursor: pointer; justify-content: center;
+}
+.avatar-card.collapsed .avatar-face { width: 100%; height: 100%; border: 0; background: #fff; }
+.avatar-card.collapsed .avatar-title,
+.avatar-card.collapsed .avatar-toggle { display: none; }
 .wizard-progress { margin-bottom: 8px; }
 .wizard-progress .wp-text { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); font-weight: 700; margin-bottom: 4px; }
 .wizard-progress .wp-bar { height: 5px; background: #e6e1d7; border-radius: 99px; overflow: hidden; }
@@ -218,7 +255,9 @@
 #processing-text { font-size: 13px; color: var(--ink); line-height: 1.4; }
 @keyframes a-spin { to { transform: rotate(360deg); } }
 .a-toast {
-  position: fixed; left: 12px; right: 12px; bottom: calc(84px + env(safe-area-inset-bottom));
+  position: fixed; left: 12px; right: 12px;
+  top: calc(var(--vv-top, 0px) + var(--vv-height, 100dvh) - 18px);
+  transform: translateY(-100%);
   max-width: 420px; margin: 0 auto; z-index: 140; background: #20252b; color: #fff;
   border-radius: 12px; padding: 10px 12px; font-size: 13px; text-align: center; box-shadow: var(--shadow);
 }
@@ -226,9 +265,9 @@
 .a-toast.ok { background: #1e5c3d; }
 
 @media (min-width: 760px) {
-  .workspace { padding-bottom: 40px; }
-  .upload-screen { padding-bottom: 200px; }
-  .avatar-card { right: 18px; bottom: 18px; }
+  .workspace { padding-bottom: 80px; }
+  .upload-screen { padding-top: 46px; padding-bottom: 118px; }
+  .avatar-card { right: 18px; }
 }
 @media (max-width: 420px) {
   .doc-toolbar { top: 52px; }

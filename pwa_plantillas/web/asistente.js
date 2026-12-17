@@ -384,6 +384,7 @@
     limpiarDocumentoLocal();
     resetWizard();
     W.receipt = null;
+    collapseAvatar();
     showProcessing("Preparando tu documento…");
     try {
       if (file.size > MAX_FILE_MB * 1024 * 1024) {
@@ -415,12 +416,16 @@
       await renderCurrentDocumentPage();
       const paginas = A.pages.length === 1 ? "1 página" : `${A.pages.length} páginas`;
       setWizardMessage(`Listo, ya tengo tu documento (${paginas}).`, "ok");
+      // Recién ahora, con el documento cargado, se despliega la tarjeta del
+      // avatar con las primeras indicaciones.
+      expandAvatar(true);
     } catch (err) {
       limpiarDocumentoLocal();
       resetWizard();
       W.receipt = null;
       renderAll();
       setWizardMessage(String(err && err.message ? err.message : err), "error");
+      expandAvatar(true);
       toast(String(err && err.message ? err.message : err), "error", 4500);
     } finally {
       hideProcessing();
@@ -1559,6 +1564,7 @@
         W.receipt = null;
         resetWizard();
         A.temp = defaultTemp();
+        collapseAvatar();
         renderAll();
         break;
       default:
@@ -1727,6 +1733,7 @@
       W.receipt = receipt;
       W.step = "enviado";
       renderAll();
+      collapseAvatar();
       toast("Enviado. Tu documento original sigue en tu teléfono.", "ok", 4200);
     } catch (err) {
       const detail = String(err && err.message ? err.message : err);
@@ -1778,6 +1785,52 @@
   /* Avatar (DiceBear API gratuita) y arrastre de la tarjeta             */
   /* ------------------------------------------------------------------ */
 
+  function syncVisualViewport() {
+    const vv = window.visualViewport;
+    const top = vv ? vv.offsetTop : 0;
+    const height = vv ? vv.height : window.innerHeight;
+    const root = document.documentElement.style;
+    root.setProperty("--vv-top", `${Math.round(top)}px`);
+    root.setProperty("--vv-height", `${Math.round(height)}px`);
+  }
+
+  function setAvatarToggleState(collapsed) {
+    const toggle = $("avatar-toggle");
+    if (!toggle) return;
+    toggle.textContent = collapsed ? "▢" : "—";
+    toggle.setAttribute("aria-label", collapsed ? "Expandir asistente" : "Minimizar asistente");
+  }
+
+  function expandAvatar(launch = true) {
+    const card = $("avatar-card");
+    if (!card) return;
+    const wasCollapsed = card.classList.contains("collapsed");
+    card.classList.remove("collapsed", "detached");
+    card.style.left = "";
+    card.style.top = "";
+    card.style.right = "";
+    card.style.bottom = "";
+    setAvatarToggleState(false);
+    if (launch && wasCollapsed) {
+      card.classList.remove("launching");
+      void card.offsetWidth;
+      card.classList.add("launching");
+      setTimeout(() => card.classList.remove("launching"), 420);
+    }
+  }
+
+  function collapseAvatar() {
+    const card = $("avatar-card");
+    if (!card) return;
+    card.classList.add("collapsed");
+    card.classList.remove("detached", "launching", "dragging");
+    card.style.left = "";
+    card.style.top = "";
+    card.style.right = "";
+    card.style.bottom = "";
+    setAvatarToggleState(true);
+  }
+
   function initAvatar() {
     let seed = "";
     try { seed = localStorage.getItem("fenix_asistente_avatar_seed") || ""; } catch (_) {}
@@ -1793,8 +1846,11 @@
     const card = $("avatar-card");
     const handle = $("avatar-drag-handle");
     if (!card || !handle) return;
+    card.classList.add("collapsed");
+    setAvatarToggleState(true);
     let drag = null;
     handle.addEventListener("pointerdown", (e) => {
+      if (card.classList.contains("collapsed")) return;
       if (e.target.closest("button")) return;
       const rect = card.getBoundingClientRect();
       drag = { x: e.clientX, y: e.clientY, rect };
@@ -1803,12 +1859,16 @@
     });
     handle.addEventListener("pointermove", (e) => {
       if (!drag) return;
+      if (!card.classList.contains("detached")) card.classList.add("detached");
       const w = card.offsetWidth;
       const h = card.offsetHeight;
+      const vv = window.visualViewport;
+      const visTop = vv ? vv.offsetTop : 0;
+      const visBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
       const maxLeft = Math.max(0, window.innerWidth - w);
-      const maxTop = Math.max(0, window.innerHeight - 60);
+      const maxTop = Math.max(visTop, visBottom - h);
       const left = Math.min(maxLeft, Math.max(0, drag.rect.left + e.clientX - drag.x));
-      const top = Math.min(maxTop, Math.max(0, drag.rect.top + e.clientY - drag.y));
+      const top = Math.min(maxTop, Math.max(visTop, drag.rect.top + e.clientY - drag.y));
       card.style.left = left + "px";
       card.style.top = top + "px";
       card.style.right = "auto";
@@ -1826,11 +1886,15 @@
     if (toggle) {
       toggle.addEventListener("click", (e) => {
         e.stopPropagation();
-        const collapsed = card.classList.toggle("collapsed");
-        toggle.textContent = collapsed ? "▢" : "—";
-        toggle.setAttribute("aria-label", collapsed ? "Expandir asistente" : "Minimizar asistente");
+        if (card.classList.contains("collapsed")) expandAvatar(true);
+        else collapseAvatar();
       });
     }
+    card.addEventListener("click", (e) => {
+      if (!card.classList.contains("collapsed")) return;
+      e.preventDefault();
+      expandAvatar(true);
+    });
   }
 
   /* ------------------------------------------------------------------ */
@@ -1838,6 +1902,13 @@
   /* ------------------------------------------------------------------ */
 
   function init() {
+    syncVisualViewport();
+    window.addEventListener("resize", syncVisualViewport);
+    window.addEventListener("orientationchange", () => setTimeout(syncVisualViewport, 250));
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", syncVisualViewport);
+      window.visualViewport.addEventListener("scroll", syncVisualViewport);
+    }
     initAvatar();
     $("file-input").addEventListener("change", (e) => {
       const file = e.target.files && e.target.files[0];

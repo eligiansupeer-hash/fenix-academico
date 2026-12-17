@@ -75,6 +75,11 @@ Todo el procesamiento pesado es local en el dispositivo:
   clickeables para marcar ejemplos y candidatos;
 - OCR local automático con Tesseract.js/WASM sólo para páginas que son imagen,
   sin exponer botones ni jerga técnica en la interfaz del usuario;
+- widget del avatar: en la portada sólo se ve el círculo redondo (58 px) anclado
+  al borde inferior visible con `visualViewport`; la tarjeta con las primeras
+  indicaciones se despliega recién al cargar el documento, se puede colapsar a
+  la burbuja y arrastrar. La barra inferior de `/revision` usa el mismo anclaje
+  `--vv-top/--vv-height` para no quedar bajo la barra de Chrome;
 - parser determinista local que detecta metadatos y usa las pistas del usuario
   (tipos de contenedor, ejemplo tocado, candidatos confirmados, inicio del
   contenido, tipos de bibliografía, ejemplo y ubicación — incluida la opción

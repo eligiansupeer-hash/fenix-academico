@@ -33,7 +33,7 @@
         <label class="upload-btn" for="file-input" id="upload-label">
           <span>📂</span> Elegir archivo (PDF o DOCX)
         </label>
-        <input id="file-input" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
+        <input id="file-input" class="file-input-hidden" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" aria-hidden="true" tabindex="-1">
         <p class="upload-note">Tu archivo se procesa directamente en tu dispositivo. Al enviarlo, sólo se comparte la información necesaria para analizarlo; el documento original queda en tu teléfono y no se guarda en la aplicación.</p>
         <p class="upload-credit">Avatar: <a href="https://www.dicebear.com/" target="_blank" rel="noopener">DiceBear</a> · Notionists</p>
       </div>
@@ -58,7 +58,7 @@
     </section>
   </main>
 
-  <aside id="avatar-card" class="avatar-card" aria-live="polite">
+  <aside id="avatar-card" class="avatar-card collapsed" aria-live="polite">
     <div class="avatar-head" id="avatar-drag-handle" title="Arrastrame para mover esta ventana">
       <div class="avatar-face">
         <img id="avatar-img" alt="Avatar de Fénix">
@@ -67,7 +67,7 @@
         <strong>Fénix</strong>
         <span id="avatar-state">Tu asistente</span>
       </div>
-      <button id="avatar-toggle" class="avatar-toggle" type="button" aria-label="Minimizar o expandir asistente">—</button>
+      <button id="avatar-toggle" class="avatar-toggle" type="button" aria-label="Minimizar o expandir asistente">▢</button>
     </div>
     <div class="avatar-body" id="avatar-body">
       <div id="wizard-progress" class="wizard-progress"></div>
