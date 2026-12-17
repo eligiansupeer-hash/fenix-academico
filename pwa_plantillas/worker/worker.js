@@ -380,7 +380,9 @@ export class FenixDO {
     if (!code) return fail("Ingresá el código de vinculación", 400);
     const first = this.kvGet(`activation:${code}`);
     if (!first) return fail("Código inválido o ya usado", 404);
-    if (Date.parse(first.expires_at || 0) < Date.now()) {
+    // Los códigos nuevos no vencen (expires_at null). Se conserva el chequeo
+    // sólo para códigos viejos que hubieran quedado con vencimiento.
+    if (first.expires_at && Date.parse(first.expires_at) < Date.now()) {
       this.kvDel(`activation:${code}`);
       return fail("El código venció; pedí uno nuevo", 410);
     }
@@ -391,7 +393,7 @@ export class FenixDO {
     // Releer después del await: el código es de un solo uso y el cupo es único.
     const act = this.kvGet(`activation:${code}`);
     if (!act) return fail("Código inválido o ya usado", 404);
-    if (Date.parse(act.expires_at || 0) < Date.now()) {
+    if (act.expires_at && Date.parse(act.expires_at) < Date.now()) {
       this.kvDel(`activation:${code}`);
       return fail("El código venció; pedí uno nuevo", 410);
     }
@@ -418,7 +420,13 @@ export class FenixDO {
       for (const slot of SLOTS) {
         const d = this.kvGet(`device:${slot}`);
         slots[slot] = d
-          ? { slot, label: d.label, activated_at: d.activated_at, last_seen: d.last_seen }
+          ? {
+              slot,
+              label: d.label,
+              activated_at: d.activated_at,
+              last_seen: d.last_seen,
+              rotated_at: d.rotated_at || null,
+            }
           : null;
       }
       return json({ slots });
@@ -434,22 +442,38 @@ export class FenixDO {
       if (!SLOTS.includes(slot)) return fail("slot inválido (movil-1 o movil-2)", 400);
       if (this.kvGet(`device:${slot}`)) return fail("Ese cupo ya está activado; revocalo primero", 409);
       const code = randomCode(8);
-      const expires = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
       const label = sanitizeLabel(body.label);
+      const created = nowIso();
       // Un código nuevo invalida cualquier código anterior pendiente del mismo cupo.
+      // Los códigos de vinculación son de un solo uso y NO vencen por tiempo:
+      // quedan vigentes hasta que se usan o se reemplazan por otro código.
       const index = this.kvGet("index:activation-codes") || [];
       for (const old of Array.isArray(index) ? index : []) {
         const rec = this.kvGet(`activation:${old}`);
         if (rec && rec.slot === slot) this.kvDel(`activation:${old}`);
       }
-      this.kvPut(`activation:${code}`, { slot, label, expires_at: expires });
+      this.kvPut(`activation:${code}`, {
+        slot,
+        label,
+        created_at: created,
+        expires_at: null,
+        sin_vencimiento: true,
+      });
       const codes = (Array.isArray(index) ? index : []).filter((c) => {
         const rec = this.kvGet(`activation:${c}`);
-        return rec && Date.parse(rec.expires_at || 0) >= Date.now();
+        return Boolean(rec) && (!rec.expires_at || Date.parse(rec.expires_at) >= Date.now());
       });
       codes.push(code);
       this.kvPut("index:activation-codes", codes.slice(-20));
-      return json({ ok: true, code, slot, label, expires_at: expires });
+      return json({
+        ok: true,
+        code,
+        slot,
+        label,
+        created_at: created,
+        expires_at: null,
+        sin_vencimiento: true,
+      });
     }
     if (path === "/api/admin/revoke" && request.method === "POST") {
       let body;
@@ -598,7 +622,41 @@ export class FenixDO {
       device.last_seen = nowIso();
       this.kvPut(`device:${device.slot}`, device);
       return json({
-        device: { slot: device.slot, label: device.label, activated_at: device.activated_at },
+        device: {
+          slot: device.slot,
+          label: device.label,
+          activated_at: device.activated_at,
+          rotated_at: device.rotated_at || null,
+        },
+      });
+    }
+    if (path === "/api/me/rotate" && request.method === "POST") {
+      // El móvil renueva su propio código interno de acceso sin perder la
+      // vinculación, el cupo ni los programas asignados. El token anterior
+      // deja de servir inmediatamente.
+      const previousHash = device.token_hash;
+      const newToken = randomHex(32);
+      const newHash = await sha256hex(newToken);
+      const fresh = this.kvGet(`device:${device.slot}`);
+      if (!fresh || fresh.token_hash !== previousHash) {
+        return fail("Móvil no autorizado", 401);
+      }
+      const now = nowIso();
+      fresh.token_hash = newHash;
+      fresh.last_seen = now;
+      fresh.rotated_at = now;
+      this.kvPut(`device:${fresh.slot}`, fresh);
+      return json({
+        ok: true,
+        token: newToken,
+        slot: fresh.slot,
+        label: fresh.label,
+        device: {
+          slot: fresh.slot,
+          label: fresh.label,
+          activated_at: fresh.activated_at,
+          rotated_at: fresh.rotated_at,
+        },
       });
     }
     if (path === "/api/programs" && request.method === "GET") {
@@ -772,7 +830,12 @@ export class FenixDO {
     if (request.method === "OPTIONS") return new Response(null, { status: 204 });
     if (path === "/api/activate" && request.method === "POST") return await this.handleActivate(request);
     if (path.startsWith("/api/admin/")) return await this.handleAdmin(request, url);
-    if (path === "/api/me" || path === "/api/programs" || path.startsWith("/api/programs/")) {
+    if (
+      path === "/api/me" ||
+      path.startsWith("/api/me/") ||
+      path === "/api/programs" ||
+      path.startsWith("/api/programs/")
+    ) {
       return await this.handleDevice(request, url);
     }
     return fail("No encontrado", 404);

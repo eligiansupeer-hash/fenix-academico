@@ -703,8 +703,13 @@ def cmd_codigo(args: argparse.Namespace) -> int:
         print(json.dumps(resp, ensure_ascii=False, indent=2))
     else:
         print(f"Código para {resp.get('slot')} ({resp.get('label')}): {resp.get('code')}")
-        print(f"Vence: {resp.get('expires_at')} · sirve una sola vez")
+        vence = resp.get("expires_at")
+        if vence:
+            print(f"Vence: {vence} · sirve una sola vez")
+        else:
+            print("Sin vencimiento · sirve una sola vez (queda vigente hasta usarlo o reemplazarlo)")
         print("En el móvil: abrí la PWA, ingresá el código y tocá «Vincular este móvil».")
+        print("Ya vinculado, desde la PWA podés cambiar el código de acceso del móvil sin perder la vinculación.")
     return 0
 
 

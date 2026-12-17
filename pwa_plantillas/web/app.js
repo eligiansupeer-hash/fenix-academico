@@ -1135,6 +1135,8 @@
         <div class="name">📱 ${esc(dev.label || "Móvil")}</div>
         <div class="small muted">Cupo: ${esc(dev.slot || "—")} · Este es el móvil que está auditando y validando.</div>
         <div class="small" style="margin-top:4px">${asignacionTexto}</div>
+        <button class="action-btn small-btn" style="margin-top:8px" data-action="rotate-token">🔄 Cambiar código de acceso de este móvil</button>
+        <div class="tiny muted" style="margin-top:4px">Renueva el código interno de este móvil sin perder la vinculación ni los programas asignados; el código anterior deja de servir.</div>
       </div>
       <div class="row" style="margin-bottom:8px">
         <span class="chip status-pill status-${esc(estado)}">${esc(rec.etiqueta || stats.etiqueta || STATE_LABELS[estado] || estado)}</span>
@@ -1647,6 +1649,38 @@
     }
   }
 
+  async function rotateDeviceToken() {
+    if (!S.online) {
+      showToast("Necesitás conexión para cambiar el código de acceso.", "error");
+      return;
+    }
+    const label = (S.device && S.device.label) || "este móvil";
+    const ok = window.confirm(`¿Cambiar el código de acceso de ${label}?\n\nEl código anterior deja de servir de inmediato. Este móvil sigue vinculado en el mismo cupo y conserva sus programas asignados.`);
+    if (!ok) return;
+    try {
+      const resp = await apiJson("/api/me/rotate", { method: "POST", body: JSON.stringify({}) });
+      S.token = resp.token;
+      localStorage.setItem("fenix_mobile_token", S.token);
+      if (resp.device) {
+        S.device = { ...(S.device || {}), ...resp.device };
+        writeJsonLocal("fenix_mobile_device", S.device);
+      }
+      showToast("Código de acceso renovado. Este móvil sigue vinculado.", "ok", 3400);
+      render();
+    } catch (e) {
+      if (e.status === 0) {
+        S.online = false;
+        updateSyncUi();
+        showToast("Sin conexión: no se cambió el código.", "error");
+      } else if (e.status === 401) {
+        logoutDevice();
+        showToast("La sesión ya no era válida; vinculá este móvil de nuevo.", "error");
+      } else {
+        showToast((e.data && e.data.error) || "No se pudo cambiar el código de acceso.", "error");
+      }
+    }
+  }
+
   async function validateHuman() {
     if (!S.online) { showToast("Necesitás conexión para validar.", "error"); return; }
     if (!S.truth || !S.record) return;
@@ -1918,6 +1952,7 @@
       case "viewer-zoom": adjustViewerZoom(Number(el.dataset.delta || 0)); break;
       case "close-modal": closeModal(); break;
       case "validate-human": await validateHuman(); break;
+      case "rotate-token": await rotateDeviceToken(); break;
       case "conflict-reload":
         if (!S.slug) break;
         try {

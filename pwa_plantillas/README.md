@@ -35,8 +35,12 @@ defecto). Nada de eso se imprime ni se incluye en el frontend.
 
 ## Flujo de revisión
 
-1. Dos cupos como máximo: `movil-1` y `movil-2`. El código de vinculación vence a
-   las 24 h y se usa una vez; el teléfono guarda su token en `localStorage`.
+1. Dos cupos como máximo: `movil-1` y `movil-2`. El código de vinculación es de
+   un solo uso y no vence por tiempo: queda vigente hasta usarlo o reemplazarlo
+   por otro código del mismo cupo. El teléfono guarda su token en `localStorage`.
+   Ya vinculado, desde la pestaña Validar se puede usar «Cambiar código de acceso
+   de este móvil», que rota el token sin perder el cupo ni los programas asignados
+   (el token anterior deja de servir).
 2. La lista muestra «Sin asignar» y «Asignados a este móvil», con estado por
    color (rojo IA pendiente, amarillo faltan datos, verde validado humano).
 3. El primer cambio en un programa sin asignar lo bloquea para ese móvil en el
